@@ -83,6 +83,31 @@ export function Select(props: any) {
   return <select {...props} className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 ${props.className ?? ''}`} />;
 }
 
+export function SortSelect({ key, sortConfig, handleSort, getSortIndicator, options = ['asc', 'desc', 'none'] }: {
+  key: string;
+  sortConfig: { key: string | number | symbol; direction: 'asc' | 'desc' | 'none' };
+  handleSort: (key: string) => void;
+  getSortIndicator: (key: string) => string;
+  options?: string[];
+}) {
+  const isActive = sortConfig.key === key;
+  const currentDirection = isActive ? sortConfig.direction : 'none';
+
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <span className="text-xs uppercase tracking-wide text-slate-500 cursor-pointer select-none hover:text-slate-300 transition-colors"
+            onClick={() => handleSort(key)}>
+        {options.map((opt) => (
+          <span key={opt} className={`mx-1 cursor-pointer select-none transition-colors ${currentDirection === opt ? 'text-cyan-400 font-medium' : 'text-slate-500 hover:text-slate-300'}`}
+                onClick={(e) => { e.stopPropagation(); handleSort(key); }}>
+            {opt === 'asc' ? '↑' : opt === 'desc' ? '↓' : '⇅'}
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
 export function Card({ title, action, children, className = '' }: { title?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <div className={`rounded-xl border border-slate-800 bg-slate-900/60 ${className}`}>

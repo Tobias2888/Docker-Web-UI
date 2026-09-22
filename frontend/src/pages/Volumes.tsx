@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth';
-import { Badge, Button, Card, Input, Modal, PageHeader, toast } from '../ui';
+import { Badge, Button, Card, Input, Modal, PageHeader, SortSelect, toast } from '../ui';
 import { useSort } from '../hooks/useSort';
 
 export default function Volumes() {
@@ -67,25 +67,33 @@ export default function Volumes() {
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="pb-2 cursor-pointer hover:text-slate-300 select-none flex flex-col items-center gap-0.5"
-                    onClick={() => handleSort('Name')}>
-                  <span>Name</span>
-                  <span className="text-xs opacity-70">{getSortIndicator('Name')}</span>
+                <th className="pb-2">
+                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
+                       onClick={() => handleSort('Name')}>
+                    <span>Name</span>
+                    <SortSelect key="Name" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
+                  </div>
                 </th>
-                <th className="pb-2 cursor-pointer hover:text-slate-300 select-none flex flex-col items-center gap-0.5"
-                    onClick={() => handleSort('Driver')}>
-                  <span>Driver</span>
-                  <span className="text-xs opacity-70">{getSortIndicator('Driver')}</span>
+                <th className="pb-2">
+                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
+                       onClick={() => handleSort('Driver')}>
+                    <span>Driver</span>
+                    <SortSelect key="Driver" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
+                  </div>
                 </th>
-                <th className="pb-2 cursor-pointer hover:text-slate-300 select-none flex flex-col items-center gap-0.5"
-                    onClick={() => handleSort('size')}>
-                  <span>Size</span>
-                  <span className="text-xs opacity-70">{getSortIndicator('size')}</span>
+                <th className="pb-2">
+                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
+                       onClick={() => handleSort('size')}>
+                    <span>Size</span>
+                    <SortSelect key="size" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
+                  </div>
                 </th>
-                {canManage && <th className="pb-2 cursor-pointer hover:text-slate-300 select-none flex flex-col items-center gap-0.5"
-                    onClick={() => handleSort('refCount')}>
-                  <span>In Use</span>
-                  <span className="text-xs opacity-70">{getSortIndicator('refCount')}</span>
+                {canManage && <th className="pb-2">
+                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
+                       onClick={() => handleSort('refCount')}>
+                    <span>In Use</span>
+                    <SortSelect key="refCount" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
+                  </div>
                 </th>}
                 {canManage && <th className="pb-2 text-right">Actions</th>}
               </tr>
