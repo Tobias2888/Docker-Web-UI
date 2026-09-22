@@ -1,0 +1,61 @@
+import path from 'node:path';
+
+export type Config = {
+  port: number;
+  nodeEnv: string;
+  dataDir: string;
+  stacksDir: string;
+  appSecret: string;
+  databaseUrl: string;
+  sessionTtlHours: number;
+  sessionIdleHours: number;
+  cookieSecure: boolean;
+  trustProxy: number;
+  dockerSocket: string;
+  sessionCookieName: string;
+  allowedPortRange: [number, number];
+  publicRegistries: string[];
+  isProd: boolean;
+};
+
+function int(v: string | undefined, def: number): number {
+  if (!v) return def;
+  const n = Number.parseInt(v, 10);
+  return Number.isFinite(n) ? n : def;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const dataDir = env.DATA_DIR || '/data';
+  const appSecret = env.APP_SECRET || 'dev-insecure-secret-change-me';
+  if (appSecret === 'dev-insecure-secret-change-me' && env.NODE_ENV === 'production') {
+    throw new Error('APP_SECRET must be set in production');
+  }
+  return {
+    port: int(env.PORT, 3000),
+    nodeEnv: env.NODE_ENV || 'development',
+    dataDir,
+    stacksDir: path.join(dataDir, 'stacks'),
+    appSecret,
+    databaseUrl: env.DATABASE_URL || 'postgres://dwuwu:dwuwu@localhost:5432/dwudb',
+    sessionTtlHours: int(env.SESSION_TTL_HOURS, 168),
+    sessionIdleHours: int(env.SESSION_IDLE_HOURS, 72),
+    cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : env.NODE_ENV === 'production',
+    trustProxy: int(env.TRUST_PROXY, 0),
+    dockerSocket: env.DOCKER_SOCKET || (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),
+    sessionCookieName: 'dwu_session',
+    allowedPortRange: [1024, 65535],
+    publicRegistries: [
+      'docker.io',
+      'index.docker.io',
+      'registry-1.docker.io',
+      'ghcr.io',
+      'quay.io',
+      'gcr.io',
+      'registry.gitlab.com',
+      'public.ecr.aws'
+    ],
+    isProd: env.NODE_ENV === 'production'
+  };
+}
+
+export const config = loadConfig();

@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dwui}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dwui}
+      POSTGRES_DB: ${POSTGRES_DB:-dwui}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-dwui} -d ${POSTGRES_DB:-dwui}']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - dwui
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /data
+      DOCKER_SOCKET: /var/run/docker.sock
+      DATABASE_URL: postgres://${POSTGRES_USER:-dwui}:${POSTGRES_PASSWORD:-dwui}@db:5432/${POSTGRES_DB:-dwui}
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET in your .env (e.g. openssl rand -hex 32)}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+      SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-72}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    ports:
+      - '${PORT:-3000}:3000'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - appdata:/data
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/healthz']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - dwui
+
+volumes:
+  pgdata:
+  appdata:
+
+networks:
+  dwui:

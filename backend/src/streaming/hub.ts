@@ -1,0 +1,74 @@
+import type { WebSocket } from 'ws';
+import type { PublicUser } from '../db/repos/users';
+import { listStacksForUser, levelForUser } from '../db/repos/stacks';
+
+interface Client {
+  id: number;
+  ws: WebSocket;
+  user: PublicUser;
+  globalAll: boolean;
+  allowedStacks: Set<string>;
+}
+
+export class Hub {
+  private clients = new Map<number, Client>();
+  private nextId = 1;
+
+  add(ws: WebSocket, user: PublicUser): number {
+    const id = this.nextId++;
+    const globalAll = user.role !== 'stack_member';
+    const client: Client = { id, ws, user, globalAll, allowedStacks: new Set() };
+    if (!globalAll) void this.loadAllowed(user, client);
+    this.clients.set(id, client);
+    return id;
+  }
+
+  private async loadAllowed(user: PublicUser, client: Client) {
+    const stacks = await listStacksForUser(user.id, false);
+    for (const s of stacks) {
+      const lvl = await levelForUser(s.id, user.id);
+      if (lvl) client.allowedStacks.add(s.name);
+    }
+  }
+
+  remove(id: number) {
+    this.clients.delete(id);
+  }
+
+  isAllowed(client: Client, message: any): boolean {
+    if (client.globalAll) return true;
+    const project = message?.project ?? message?.data?.project ?? null;
+    if (project) return client.allowedStacks.has(String(project));
+    return false;
+  }
+
+  sendTo(item: { user: PublicUser; project?: string | null }, message: any): void {
+    for (const c of this.clients.values()) {
+      if (c.user.id === item.user.id) {
+        c.ws.send(JSON.stringify(message));
+      }
+    }
+  }
+
+  broadcast(message: any): void {
+    const filtered = { message, checked: false };
+    void filtered;
+    for (const c of this.clients.values()) {
+      if (this.isAllowed(c, message)) {
+        c.ws.send(JSON.stringify(message));
+      }
+    }
+  }
+
+  broadcastToAll(message: any): void {
+    for (const c of this.clients.values()) {
+      c.ws.send(JSON.stringify(message));
+    }
+  }
+
+  count(): number {
+    return this.clients.size;
+  }
+}
+
+export const hub = new Hub();

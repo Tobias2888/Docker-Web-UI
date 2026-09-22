@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "es2022",
+    "moduleResolution": "node",
+    "rootDir": "..",
+    "types": ["node"]
+  },
+  "include": ["../src", "../tests"]
+}

@@ -1,0 +1,140 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import fastify, { type FastifyInstance } from 'fastify';
+import helmet from '@fastify/helmet';
+import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
+import { AppError } from './lib/errors';
+import { pingDb } from './db/pool';
+import { config } from './config';
+import contextPlugin from './plugins/context';
+import csrfPlugin from './plugins/csrf';
+import authRoutes from './routes/auth';
+import dockerRoutes from './routes/docker';
+import stackRoutes from './routes/stacks';
+import registryRoutes from './routes/registries';
+import webhookRoutes from './routes/webhooks';
+import webhookHandlers from './routes/webhookHandlers';
+import adminRoutes from './routes/admin';
+import v1Routes from './routes/v1';
+import wsRoutes from './streaming/routes';
+
+export async function findFrontendDist(): Promise<string | null> {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'frontend', 'dist'),
+    path.resolve(__dirname, '..', '..', '..', 'frontend', 'dist'),
+    path.resolve(process.cwd(), 'frontend', 'dist'),
+    path.resolve(process.cwd(), 'dist-frontend')
+  ];
+  for (const c of candidates) {
+    try {
+      const st = await fs.stat(c);
+      if (st.isDirectory()) {
+        try {
+          await fs.access(path.join(c, 'index.html'));
+          return c;
+        } catch {
+          continue;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export async function buildApp(): Promise<any> {
+  const app = fastify({
+    logger: {
+      level: config.nodeEnv === 'production' ? 'info' : 'debug',
+      redact: {
+        paths: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-stack-token"]'],
+        censor: '[REDACTED]'
+      }
+    },
+    trustProxy: config.trustProxy > 0 ? (String(config.trustProxy) as any) : false,
+    bodyLimit: 2 * 1024 * 1024
+  });
+
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'", 'ws:', 'wss:'],
+        workerSrc: ["'self'", 'blob:'],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"]
+      }
+    },
+    crossOriginResourcePolicy: { policy: 'same-site' }
+  });
+
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    global: true,
+    max: 300,
+    timeWindow: 60_000,
+    errorResponseBuilder: () => ({ error: { code: 'RATE_LIMITED', message: 'Too many requests' } })
+  });
+  await app.register(websocket, {
+    options: { maxPayload: 1024 * 1024 }
+  });
+
+  const dist = await findFrontendDist();
+  if (dist) {
+    await app.register(fastifyStatic, { root: dist, wildcard: false, index: ['index.html'] });
+  }
+
+  await app.register(contextPlugin);
+  await app.register(csrfPlugin);
+
+  app.get('/healthz', async (req, reply) => {
+    try {
+      await pingDb();
+      return { status: 'ok', db: 'up' };
+    } catch {
+      return reply.code(503).send({ status: 'degraded', db: 'down' });
+    }
+  });
+
+  await app.register(authRoutes);
+  await app.register(dockerRoutes);
+  await app.register(stackRoutes);
+  await app.register(registryRoutes);
+  await app.register(webhookRoutes);
+  await app.register(webhookHandlers);
+  await app.register(adminRoutes);
+  await app.register(v1Routes);
+  await app.register(wsRoutes);
+
+  app.setErrorHandler((err: any, req, reply) => {
+    if (err instanceof AppError) {
+      try { require('node:fs').writeFileSync('/tmp/opencode/server-side-apperror.json', JSON.stringify({ code: err.code, body: err.toBody() }, null, 2)); } catch {}
+      return reply.code(err.status).send(err.toBody());
+    }
+    if (err && err.statusCode && err.statusCode < 500) {
+      return reply.code(err.statusCode).send({ error: { code: 'BAD_REQUEST', message: err.message } });
+    }
+    if (err && err.validation) {
+      return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Request validation failed' } });
+    }
+    req.log.error({ err }, 'unhandled error');
+    return reply.code(500).send({ error: { code: 'INTERNAL', message: config.nodeEnv === 'production' ? 'Internal server error' : String(err?.message ?? err) } });
+  });
+
+  if (dist) {
+    app.setNotFoundHandler((req, reply) => {
+      if (req.raw.url?.startsWith('/api')) {
+        return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Not found' } });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  return app;
+}
