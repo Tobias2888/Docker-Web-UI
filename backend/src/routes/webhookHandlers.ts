@@ -1,96 +1,118 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { decryptSecret, hmacVerify, timingSafeEqual } from '../lib/crypto';
 import { config } from '../config';
 import { unauthorized } from '../lib/errors';
 import * as inboundRepo from '../db/repos/webhooks';
+import type { InboundWebhook } from '../db/repos/webhooks';
 import { getStackByName } from '../db/repos/stacks';
 import { startJob } from '../compose/jobs';
 import { audit } from '../audit';
 
+/** Only the hook's config is needed to decide whether a payload matches. */
+type HookConfigOnly = Pick<InboundWebhook, 'config'>;
+
+/** The fields we read from GitHub `push` / `release` payloads. */
+interface GithubPayload {
+  ref?: string;
+  release?: { tag_name?: string };
+}
+
+/** The fields we read from Docker Hub push payloads. */
+export interface DockerHubPayload {
+  token?: string;
+  push_data?: { tag?: string; token?: string };
+  repository?: { repo_name?: string };
+}
+
+const tokenQuery = z.object({ token: z.string().optional() });
+const nameParam = z.object({ name: z.string().min(1) });
+
+function rawBody(body: unknown): Buffer {
+  return Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body ?? {}));
+}
+
+/** Parses a JSON webhook body; malformed bodies yield an empty object. */
+function parsePayload<T extends object>(raw: Buffer): T {
+  try {
+    const parsed: unknown = JSON.parse(raw.toString('utf8'));
+    return (typeof parsed === 'object' && parsed !== null ? parsed : {}) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
 export default async function webhookHandlers(app: FastifyInstance): Promise<void> {
   app.register(async (instance) => {
+    // Keep the raw body: signatures are computed over the exact bytes received.
     instance.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => {
       done(null, body as Buffer);
     });
 
-    // GitHub webhook
-    instance.post('/api/v1/webhooks/github', async (req, reply) => {
-      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
+    instance.post('/api/v1/webhooks/github', async (req) => {
+      const raw = rawBody(req.body);
       const sigHeader = String(req.headers['x-hub-signature-256'] ?? '');
       const event = String(req.headers['x-github-event'] ?? '');
       const hooks = (await inboundRepo.listInbound()).filter((h) => h.kind === 'github' && h.enabled);
       let verified = false;
-      let handled = 0;
-      const matched = [];
+      const matched: InboundWebhook[] = [];
       for (const hook of hooks) {
         const secret = hook.secret_hash ? decryptSecretSafe(hook.secret_hash) : null;
-        if (secret && sigHeader.startsWith('sha256=')) {
-          if (hmacVerify(secret, raw, sigHeader.slice('sha256='.length))) {
-            verified = true;
-            if (hookMatches(hook, event, raw)) {
-              handled++;
-              matched.push(hook);
-            }
-          }
-        }
+        if (!secret || !sigHeader.startsWith('sha256=')) continue;
+        if (!hmacVerify(secret, raw, sigHeader.slice('sha256='.length))) continue;
+        verified = true;
+        if (hookMatches(hook, event, raw)) matched.push(hook);
       }
       if (hooks.length > 0 && !verified) throw unauthorized('Invalid webhook signature');
       for (const hook of matched) {
-        await triggerStack(hook, event, raw, req.ip);
+        await triggerGithub(hook, event, raw, req.ip);
       }
-      void reply;
-      return { verified, handled, event };
+      return { verified, handled: matched.length, event };
     });
 
-    // Docker Hub webhook
-    instance.post('/api/v1/webhooks/dockerhub', async (req, reply) => {
-      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
-      let payload: any = {};
-      try {
-        payload = JSON.parse(raw.toString('utf8'));
-      } catch {}
+    instance.post('/api/v1/webhooks/dockerhub', async (req) => {
+      const payload = parsePayload<DockerHubPayload>(rawBody(req.body));
       const hooks = (await inboundRepo.listInbound()).filter((h) => h.kind === 'dockerhub' && h.enabled);
-      let handled = 0;
-      const matched: any[] = [];
-      const queryToken = String((req.query as any).token ?? '');
-      const bodyToken = String(payload?.push_data?.token ?? payload?.token ?? '');
-      for (const hook of hooks) {
-        if (!hookMatchesDockerHub(hook, payload, queryToken || bodyToken)) continue;
-        handled++;
-        matched.push(hook);
-      }
+      const queryToken = tokenQuery.parse(req.query).token ?? '';
+      const bodyToken = String(payload.push_data?.token ?? payload.token ?? '');
+      const matched = hooks.filter((hook) => hookMatchesDockerHub(hook, payload, queryToken || bodyToken));
       for (const hook of matched) {
-        const envOverride = dockerOverrides(hook, payload);
-        await triggerDeploy(hook.stack_name ?? String(hook.stack_id), envOverride, req.ip);
+        await triggerDeploy(hook.stack_name ?? String(hook.stack_id), dockerOverrides(hook, payload), req.ip);
       }
-      void reply;
-      return { handled };
+      return { handled: matched.length };
     });
 
     // Generic per-stack deploy webhook
     instance.post('/api/v1/webhooks/deploy/:name', async (req, reply) => {
-      const name = String((req.params as any).name);
-      const hooks = (await inboundRepo.listInbound()).filter((h) => h.kind === 'generic' && h.stack_name === name && h.enabled);
-      const hook = hooks[0];
+      const { name } = nameParam.parse(req.params);
+      const hook = (await inboundRepo.listInbound()).find(
+        (h) => h.kind === 'generic' && h.stack_name === name && h.enabled
+      );
       if (!hook || !hook.secret_hash) {
         return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'hook not found' } });
       }
-      const provided = String(req.headers['x-stack-token'] ?? (req.query as any).token ?? '');
+      const provided = String(req.headers['x-stack-token'] ?? tokenQuery.parse(req.query).token ?? '');
       const expected = decryptSecretSafe(hook.secret_hash);
       if (!expected || !provided || !timingSafeEqual(provided, expected)) {
         return reply.code(401).send({ error: { code: 'UNAUTHORIZED', message: 'invalid token' } });
       }
-      const envOverride = hook.config?.env ?? {};
-      await triggerDeploy(name, envOverride, req.ip);
+      await triggerDeploy(name, hook.config?.env ?? {}, req.ip);
       await inboundRepo.markInboundTriggered(hook.id);
-      await audit({ actorType: 'system', actorLabel: 'webhook:generic', action: 'webhook.generic.deploy', resource: 'stack', resourceId: name, ip: req.ip });
+      await audit({
+        actorType: 'system',
+        actorLabel: 'webhook:generic',
+        action: 'webhook.generic.deploy',
+        resource: 'stack',
+        resourceId: name,
+        ip: req.ip
+      });
       return { ok: true };
     });
   });
 }
 
-async function triggerDeploy(stackName: string, envOverride: Record<string, string>, ip: string) {
-  const stack = await getStackByName(stackName);
+async function triggerDeploy(stackName: string, envOverride: Record<string, string>, ip: string): Promise<void> {
+  await getStackByName(stackName); // 404s for unknown stacks before anything is audited
   await audit({
     actorType: 'system',
     actorLabel: 'webhook',
@@ -101,51 +123,46 @@ async function triggerDeploy(stackName: string, envOverride: Record<string, stri
     detail: { envKeys: Object.keys(envOverride) }
   });
   try {
-    await startJob(stackName, 'up', { id: null, label: 'webhook' }, { env: envOverride });
-    void stack;
-  } catch (err: any) {
+    await startJob(stackName, 'up', { type: 'system', id: null, label: 'webhook', ip }, { env: envOverride });
+  } catch {
     // concurrent deploy or validation failure - surfaced in deploy_jobs history
-    void err;
   }
 }
 
-async function triggerStack(hook: any, event: string, raw: Buffer, ip: string): Promise<void> {
-  const envOverride: Record<string, string> = {};
-  let payload: any = {};
-  try {
-    payload = JSON.parse(raw.toString('utf8'));
-  } catch {}
+async function triggerGithub(hook: InboundWebhook, event: string, raw: Buffer, ip: string): Promise<void> {
+  const payload = parsePayload<GithubPayload>(raw);
   const cfg = hook.config ?? {};
-  if (event === 'release') {
-    if (cfg.injectTagFromRelease !== false && payload?.release?.tag_name) envOverride.IMAGE_TAG = String(payload.release.tag_name);
+  const envOverride: Record<string, string> = {};
+  if (event === 'release' && cfg.injectTagFromRelease !== false && payload.release?.tag_name) {
+    envOverride.IMAGE_TAG = String(payload.release.tag_name);
   }
-  if (cfg.env) Object.assign(envOverride, cfg.env);
+  Object.assign(envOverride, cfg.env ?? {});
+  const stackName = hook.stack_name ?? String(hook.stack_id);
   await inboundRepo.markInboundTriggered(hook.id);
-  await audit({ actorType: 'system', actorLabel: 'webhook:github', action: 'webhook.github.' + event, resource: 'stack', resourceId: hook.stack_name, ip });
-  await triggerDeploy(hook.stack_name, envOverride, ip);
+  await audit({
+    actorType: 'system',
+    actorLabel: 'webhook:github',
+    action: `webhook.github.${event}`,
+    resource: 'stack',
+    resourceId: stackName,
+    ip
+  });
+  await triggerDeploy(stackName, envOverride, ip);
 }
 
-export function hookMatches(hook: any, event: string, raw: Buffer): boolean {
+export function hookMatches(hook: HookConfigOnly, event: string, raw: Buffer): boolean {
   const cfg = hook.config ?? {};
   if (!event) return false;
-  const allowedEvents = cfg.events && Array.isArray(cfg.events) ? cfg.events : ['push', 'release'];
+  const allowedEvents = Array.isArray(cfg.events) ? cfg.events : ['push', 'release'];
   if (!allowedEvents.includes(event)) return false;
-  if (event === 'push') {
-    const branch = cfg.branch;
-    if (branch) {
-      let payload: any = {};
-      try {
-        payload = JSON.parse(raw.toString('utf8'));
-      } catch {}
-      const ref = String(payload?.ref ?? '');
-      const refBranch = ref.replace(/^refs\/heads\//, '');
-      if (refBranch !== branch) return false;
-    }
+  if (event === 'push' && cfg.branch) {
+    const refBranch = String(parsePayload<GithubPayload>(raw).ref ?? '').replace(/^refs\/heads\//, '');
+    if (refBranch !== cfg.branch) return false;
   }
   return true;
 }
 
-export function hookMatchesDockerHub(hook: any, payload: any, providedToken: string): boolean {
+export function hookMatchesDockerHub(hook: HookConfigOnly, payload: DockerHubPayload, providedToken: string): boolean {
   const cfg = hook.config ?? {};
   if (cfg.token) {
     if (!providedToken) return false;
@@ -153,7 +170,7 @@ export function hookMatchesDockerHub(hook: any, payload: any, providedToken: str
     if (expected && !timingSafeEqual(providedToken, expected)) return false;
   }
   if (cfg.repo) {
-    const repoName = String(payload?.repository?.repo_name ?? '');
+    const repoName = String(payload.repository?.repo_name ?? '');
     if (!repoName) return false;
     const [ns, img] = parseRepo(cfg.repo);
     const [pns, pimg] = parseRepo(repoName);
@@ -163,11 +180,10 @@ export function hookMatchesDockerHub(hook: any, payload: any, providedToken: str
   return true;
 }
 
-export function dockerOverrides(hook: any, payload: any): Record<string, string> {
+export function dockerOverrides(hook: HookConfigOnly, payload: DockerHubPayload): Record<string, string> {
   const cfg = hook.config ?? {};
-  const env: Record<string, string> = {};
-  Object.assign(env, cfg.env ?? {});
-  const tag = payload?.push_data?.tag;
+  const env: Record<string, string> = { ...cfg.env };
+  const tag = payload.push_data?.tag;
   if (tag && cfg.injectImageTag !== false) env.IMAGE_TAG = String(tag);
   return env;
 }

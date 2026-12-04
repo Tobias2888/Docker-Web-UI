@@ -1,24 +1,24 @@
 import { useEffect, useState } from 'react';
-import { api, fmtSize, timeAgo } from '../api';
-import { useAuth } from '../auth';
-import { Badge, Button, Card, PageHeader, Spinner, Progress, Input } from '../ui';
 import { Link } from 'react-router-dom';
+import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
+import { usePermissions } from '../auth';
+import { Badge, Button, Card, PageHeader, Spinner, Progress, Input } from '../ui';
+import type { ContainerSummary, StatsMap, SystemUsage } from '../types';
 
 export default function System() {
-  const { user } = useAuth();
-  const [usage, setUsage] = useState<any>(null);
-  const [containers, setContainers] = useState<any[]>([]);
-  const [stats, setStats] = useState<Record<string, any>>({});
+  const { canManage } = usePermissions();
+  const [usage, setUsage] = useState<SystemUsage | null>(null);
+  const [containers, setContainers] = useState<ContainerSummary[]>([]);
+  const [stats, setStats] = useState<StatsMap>({});
   const [filter, setFilter] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const canManage = user?.role === 'admin' || user?.role === 'global_operator';
 
   async function load() {
     try {
       const [u, cs, s] = await Promise.all([
-        api.get<any>('/api/system/usage'),
-        api.get<any[]>('/api/containers'),
-        api.get<Record<string, any>>('/api/containers/stats')
+        api.get<SystemUsage>('/api/system/usage'),
+        api.get<ContainerSummary[]>('/api/containers'),
+        api.get<StatsMap>('/api/containers/stats')
       ]);
       setUsage(u);
       setContainers(cs);
@@ -31,32 +31,21 @@ export default function System() {
 
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load().catch(() => {}), 5000);
+    const t = setInterval(() => void load(), 5000);
     return () => clearInterval(t);
   }, []);
 
-  const handleRefresh = () => {
-    void load();
-  };
-
   if (!usage) return <Spinner label="Loading system usage…" />;
 
-  const memTotal = usage.info?.memTotal || 0;
-  const memUsed = containers
-    .filter((c) => c.State === 'running')
-    .reduce((sum, c) => sum + (stats[c.Id]?.memUsage || 0), 0);
-  const memPct = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
-
-  const cpuCores = usage.info?.nCPU || 0;
-  const cpuTotalPct = containers
-    .filter((c) => c.State === 'running')
-    .reduce((sum, c) => sum + (stats[c.Id]?.cpuPct || 0), 0);
-
-  const filteredContainers = containers.filter((c) =>
-    c.Names?.[0]?.toLowerCase().includes(filter.toLowerCase()) ||
-    c.Image?.toLowerCase().includes(filter.toLowerCase()) ||
-    c.Id?.toLowerCase().includes(filter.toLowerCase())
+  const host = hostUsage(containers, stats, usage.info);
+  const { disk } = usage;
+  const diskTotal = disk.images + disk.containers + disk.volumes + disk.buildCache;
+  const term = filter.toLowerCase();
+  const matching = containers.filter((c) =>
+    [containerName(c), c.Image, c.Id].some((v) => v.toLowerCase().includes(term))
   );
+  const running = matching.filter((c) => c.State === 'running');
+  const stoppedCount = matching.length - running.length;
 
   return (
     <div className="space-y-4">
@@ -68,10 +57,10 @@ export default function System() {
             <Input
               placeholder="Filter containers…"
               value={filter}
-              onChange={(e: any) => setFilter(e.target.value)}
+              onChange={(e) => setFilter(e.target.value)}
               className="w-56"
             />
-            <Button variant="secondary" onClick={handleRefresh} className="whitespace-nowrap">
+            <Button variant="secondary" onClick={() => void load()} className="whitespace-nowrap">
               Refresh
             </Button>
           </div>
@@ -79,63 +68,70 @@ export default function System() {
       />
 
       {lastUpdated && (
-        <div className="text-xs text-slate-500 text-right mb-4">
-          Last updated: {timeAgo(lastUpdated.toISOString())}
-        </div>
+        <div className="mb-4 text-right text-xs text-slate-500">Last updated: {timeAgo(lastUpdated.toISOString())}</div>
       )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="CPU">
           <div className="space-y-3">
-            <div>
-              <div className="flex justify-between text-sm mb-1">
-                <span>Usage</span>
-                <span className="font-mono">{cpuTotalPct.toFixed(1)}% / {cpuCores} cores</span>
+            <Meter
+              label="Usage"
+              value={`${host.cpuHostPct.toFixed(1)}% of ${host.cpuCores} cores`}
+              pct={host.cpuHostPct}
+            />
+            <div className="grid grid-cols-2 gap-2 text-xs text-slate-500">
+              <div>
+                Cores: <span className="text-slate-300">{host.cpuCores}</span>
               </div>
-              <Progress value={Math.min(cpuTotalPct / cpuCores * 100, 100)} max={100} className="h-2" />
-            </div>
-            <div className="text-xs text-slate-500 grid grid-cols-2 gap-2">
-              <div>Cores: <span className="text-slate-300">{cpuCores}</span></div>
-              <div>Containers running: <span className="text-slate-300">{containers.filter(c => c.State === 'running').length}</span></div>
+              <div>
+                Containers running:{' '}
+                <span className="text-slate-300">{containers.filter((c) => c.State === 'running').length}</span>
+              </div>
             </div>
           </div>
         </Card>
 
         <Card title="Memory">
           <div className="space-y-3">
-            <div>
-              <div className="flex justify-between text-sm mb-1">
-                <span>Usage</span>
-                <span className="font-mono">{fmtSize(memUsed)} / {fmtSize(memTotal)} ({memPct.toFixed(1)}%)</span>
+            <Meter
+              label="Usage"
+              value={`${fmtSize(host.memUsed)} / ${fmtSize(host.memTotal)} (${host.memPct.toFixed(1)}%)`}
+              pct={host.memPct}
+            />
+            <div className="grid grid-cols-2 gap-2 text-xs text-slate-500">
+              <div>
+                Total: <span className="text-slate-300">{fmtSize(host.memTotal)}</span>
               </div>
-              <Progress value={memPct} max={100} className="h-2" />
-            </div>
-            <div className="text-xs text-slate-500 grid grid-cols-2 gap-2">
-              <div>Total: <span className="text-slate-300">{fmtSize(memTotal)}</span></div>
-              <div>Used: <span className="text-slate-300">{fmtSize(memUsed)}</span></div>
+              <div>
+                Used: <span className="text-slate-300">{fmtSize(host.memUsed)}</span>
+              </div>
             </div>
           </div>
         </Card>
 
         <Card title="Disk (Docker)">
           <div className="space-y-3">
-            <div>
-              <div className="flex justify-between text-sm mb-1">
-                <span>Images</span>
-                <span className="font-mono">{fmtSize(usage.LayersSize || 0)}</span>
+            <Meter
+              label="Images"
+              value={fmtSize(disk.images)}
+              pct={diskTotal > 0 ? (disk.images / diskTotal) * 100 : 0}
+            />
+            <div className="grid grid-cols-3 gap-2 text-xs text-slate-500">
+              <div>
+                Containers: <span className="text-slate-300">{fmtSize(disk.containers)}</span>
               </div>
-              <Progress value={usage.LayersSize && usage.ImagesSize ? (usage.LayersSize / (usage.LayersSize + usage.ImagesSize)) * 100 : 0} max={100} className="h-2" />
-            </div>
-            <div className="text-xs text-slate-500 grid grid-cols-3 gap-2">
-              <div>Images: <span className="text-slate-300">{fmtSize(usage.ImagesSize || 0)}</span></div>
-              <div>Containers: <span className="text-slate-300">{fmtSize(usage.ContainersSize || 0)}</span></div>
-              <div>Volumes: <span className="text-slate-300">{fmtSize(usage.VolumesSize || 0)}</span></div>
+              <div>
+                Volumes: <span className="text-slate-300">{fmtSize(disk.volumes)}</span>
+              </div>
+              <div>
+                Build cache: <span className="text-slate-300">{fmtSize(disk.buildCache)}</span>
+              </div>
             </div>
           </div>
         </Card>
       </div>
 
-      <Card title="Container Resource Usage">
+      <Card title="Container resource usage">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -151,34 +147,39 @@ export default function System() {
               </tr>
             </thead>
             <tbody>
-              {filteredContainers
-                .filter((c) => c.State === 'running')
-                .map((c) => {
-                  const st = stats[c.Id];
-                  const name = c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12);
-                  return (
-                    <tr key={c.Id} className="border-t border-slate-800">
-                      <td className="py-2 font-medium text-slate-200">{name}</td>
-                      <td className="py-2"><Badge tone="green">{c.State}</Badge></td>
-                      <td className="py-2 text-slate-400 font-mono">{st?.cpuPct?.toFixed(2) ?? '—'}%</td>
-                      <td className="py-2 text-slate-400">{st ? `${fmtSize(st.memUsage)} / ${fmtSize(st.memLimit)}` : '—'}</td>
-                      <td className="py-2 text-slate-400">{st?.memPct?.toFixed(1) ?? '—'}%</td>
-                      <td className="py-2 text-slate-400 text-xs">{st ? `${fmtSize(st.netIn)} / ${fmtSize(st.netOut)}` : '—'}</td>
-                      <td className="py-2 text-slate-400 text-xs">{st ? `${fmtSize(st.blkRead)} / ${fmtSize(st.blkWrite)}` : '—'}</td>
-                      {canManage && (
-                        <td className="py-2">
-                          <Link to={`/containers/${c.Id}`} className="text-cyan-300 hover:underline text-xs">
-                            View logs
-                          </Link>
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              {filteredContainers.filter((c) => c.State !== 'running').length > 0 && (
+              {running.map((c) => {
+                const st = stats[c.Id];
+                return (
+                  <tr key={c.Id} className="border-t border-slate-800">
+                    <td className="py-2 font-medium text-slate-200">{containerName(c)}</td>
+                    <td className="py-2">
+                      <Badge tone="green">{c.State}</Badge>
+                    </td>
+                    <td className="py-2 font-mono text-slate-400">{st ? `${st.cpuPct.toFixed(2)}%` : '—'}</td>
+                    <td className="py-2 text-slate-400">
+                      {st ? `${fmtSize(st.memUsage)} / ${fmtSize(st.memLimit)}` : '—'}
+                    </td>
+                    <td className="py-2 text-slate-400">{st ? `${st.memPct.toFixed(1)}%` : '—'}</td>
+                    <td className="py-2 text-xs text-slate-400">
+                      {st ? `${fmtSize(st.netIn)} / ${fmtSize(st.netOut)}` : '—'}
+                    </td>
+                    <td className="py-2 text-xs text-slate-400">
+                      {st ? `${fmtSize(st.blkRead)} / ${fmtSize(st.blkWrite)}` : '—'}
+                    </td>
+                    {canManage && (
+                      <td className="py-2">
+                        <Link to={`/containers/${c.Id}`} className="text-xs text-cyan-300 hover:underline">
+                          View logs
+                        </Link>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+              {stoppedCount > 0 && (
                 <tr className="border-t border-slate-800">
-                  <td colSpan={canManage ? 8 : 7} className="py-2 text-slate-500 text-center">
-                    {filteredContainers.filter((c) => c.State !== 'running').length} stopped containers hidden
+                  <td colSpan={canManage ? 8 : 7} className="py-2 text-center text-slate-500">
+                    {stoppedCount} stopped containers hidden
                   </td>
                 </tr>
               )}
@@ -186,6 +187,18 @@ export default function System() {
           </table>
         </div>
       </Card>
+    </div>
+  );
+}
+
+function Meter({ label, value, pct }: { label: string; value: string; pct: number }) {
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-sm">
+        <span>{label}</span>
+        <span className="font-mono">{value}</span>
+      </div>
+      <Progress value={pct} className="h-2" />
     </div>
   );
 }

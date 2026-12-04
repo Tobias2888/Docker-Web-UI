@@ -23,11 +23,19 @@ export default function AuthGate() {
     <div className="flex min-h-full items-center justify-center bg-slate-950 p-4">
       <div className="w-full max-w-sm">
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-600 text-xl font-black text-white">D</div>
+          <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-600 text-xl font-black text-white">
+            D
+          </div>
           <h1 className="text-lg font-bold text-slate-100">Docker Web UI</h1>
-          <p className="text-sm text-slate-500">{user ? `Signed in as ${user.name}` : mode === 'setup' ? 'Create the admin account to get started' : 'Sign in to your console'}</p>
+          <p className="text-sm text-slate-500">
+            {user
+              ? `Signed in as ${user.name}`
+              : mode === 'setup'
+                ? 'Create the admin account to get started'
+                : 'Sign in to your console'}
+          </p>
         </div>
-        {user ? <AlreadySignedIn refresh={refresh} /> : mode === 'setup' ? <Setup onDone={() => setMode('login')} /> : <Login />}
+        {user ? <AlreadySignedIn refresh={refresh} /> : mode === 'setup' ? <Setup /> : <Login />}
       </div>
     </div>
   );
@@ -56,7 +64,7 @@ function Login() {
     try {
       await login(email, password);
       location.href = '/';
-    } catch (err: any) {
+    } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Login failed');
     }
   }
@@ -65,13 +73,29 @@ function Login() {
     <form onSubmit={onSubmit} className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-6">
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Email</label>
-        <Input type="email" required value={email} onChange={(e: any) => setEmail(e.target.value)} className="w-full" autoComplete="username" />
+        <Input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className="w-full"
+          autoComplete="username"
+        />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Password</label>
-        <Input type="password" required value={password} onChange={(e: any) => setPassword(e.target.value)} className="w-full" autoComplete="current-password" />
+        <Input
+          type="password"
+          required
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="w-full"
+          autoComplete="current-password"
+        />
       </div>
-      {error && <div className="rounded-md border border-rose-800 bg-rose-950 px-3 py-2 text-xs text-rose-300">{error}</div>}
+      {error && (
+        <div className="rounded-md border border-rose-800 bg-rose-950 px-3 py-2 text-xs text-rose-300">{error}</div>
+      )}
       <Button type="submit" className="w-full">
         Sign in
       </Button>
@@ -79,7 +103,7 @@ function Login() {
   );
 }
 
-function Setup({ onDone }: { onDone: () => void }) {
+function Setup() {
   const { setup } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -95,7 +119,7 @@ function Setup({ onDone }: { onDone: () => void }) {
     try {
       await setup(name, email, password);
       location.href = '/';
-    } catch (err: any) {
+    } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Setup failed');
     }
   }
@@ -104,21 +128,44 @@ function Setup({ onDone }: { onDone: () => void }) {
     <form onSubmit={onSubmit} className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-6">
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Display name</label>
-        <Input required value={name} onChange={(e: any) => setName(e.target.value)} className="w-full" />
+        <Input required value={name} onChange={(e) => setName(e.target.value)} className="w-full" />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Email</label>
-        <Input type="email" required value={email} onChange={(e: any) => setEmail(e.target.value)} className="w-full" autoComplete="username" />
+        <Input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className="w-full"
+          autoComplete="username"
+        />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Password (min 12 chars)</label>
-        <Input type="password" required value={password} onChange={(e: any) => setPassword(e.target.value)} className="w-full" autoComplete="new-password" />
+        <Input
+          type="password"
+          required
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className="w-full"
+          autoComplete="new-password"
+        />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Confirm password</label>
-        <Input type="password" required value={confirm} onChange={(e: any) => setConfirm(e.target.value)} className="w-full" autoComplete="new-password" />
+        <Input
+          type="password"
+          required
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          className="w-full"
+          autoComplete="new-password"
+        />
       </div>
-      {error && <div className="rounded-md border border-rose-800 bg-rose-950 px-3 py-2 text-xs text-rose-300">{error}</div>}
+      {error && (
+        <div className="rounded-md border border-rose-800 bg-rose-950 px-3 py-2 text-xs text-rose-300">{error}</div>
+      )}
       <Button type="submit" className="w-full">
         Create admin account
       </Button>

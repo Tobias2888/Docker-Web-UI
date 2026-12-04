@@ -51,7 +51,12 @@ export async function pruneExpiredSessions(): Promise<void> {
   await query(`DELETE FROM sessions WHERE expires_at < now() OR idle_expires_at < now()`);
 }
 
-export async function recordLoginAttempt(key: string, lockedSeconds: number, windowMinutes: number, batch: number): Promise<boolean> {
+export async function recordLoginAttempt(
+  key: string,
+  lockedSeconds: number,
+  windowMinutes: number,
+  batch: number
+): Promise<boolean> {
   const rows = await query<{ count: number; locked_until_at: Date | null }>(
     `INSERT INTO login_attempts (key, count, locked_until_at) VALUES ($1, 1, NULL)
      ON CONFLICT (key) DO UPDATE SET

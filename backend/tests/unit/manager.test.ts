@@ -38,7 +38,7 @@ describe('compose manager', () => {
       '-p',
       'demo',
       '--project-directory',
-      expect.stringContaining('stacks'),
+      expect.stringMatching(/stacks\/demo$/),
       '-f',
       expect.stringContaining('demo/docker-compose.yml'),
       'up',
@@ -48,7 +48,21 @@ describe('compose manager', () => {
       '--remove-orphans'
     ]);
     expect(buildUpCommand(fakeStack({ allow_build: true })).args).toContain('--build');
+    const missing = buildUpCommand(fakeStack(), { pull: 'missing' }).args;
+    expect(missing[missing.indexOf('--pull') + 1]).toBe('missing');
     expect(buildUpCommand(fakeStack()).args).not.toContain('--build');
+  });
+
+  it('passes the stack .env to compose when it has one', () => {
+    for (const c of [
+      buildUpCommand(fakeStack(), { withEnvFile: true }),
+      buildDownCommand(fakeStack(), { withEnvFile: true })
+    ]) {
+      const i = c.args.indexOf('--env-file');
+      expect(i).toBeGreaterThan(0);
+      expect(c.args[i + 1]).toMatch(/stacks\/demo\/\.env$/);
+    }
+    expect(buildUpCommand(fakeStack()).args).not.toContain('--env-file');
   });
 
   it('builds the down command', () => {

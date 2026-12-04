@@ -1,3 +1,7 @@
+import type { ContainerStats, ContainerSummary, HostInfo, StatsMap } from './types';
+
+export type { PublicUser } from './types';
+
 export interface ApiErrorBody {
   error?: { code?: string; message?: string };
   message?: string;
@@ -30,7 +34,11 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   }
   if (!res.ok) {
     const err = data as ApiErrorBody;
-    throw new ApiError(res.status, err?.error?.message ?? err?.message ?? `Request failed (${res.status})`, err?.error?.code);
+    throw new ApiError(
+      res.status,
+      err?.error?.message ?? err?.message ?? `Request failed (${res.status})`,
+      err?.error?.code
+    );
   }
   return data as T;
 }
@@ -48,14 +56,9 @@ export function wsUrl(path: string): string {
   return `${proto}${location.host}${path}`;
 }
 
-export interface PublicUser {
-  id: string;
-  email: string;
-  name: string;
-  role: 'admin' | 'global_operator' | 'global_auditor' | 'stack_member';
-  is_active: boolean;
-  created_at: string;
-  last_login_at: string | null;
+/** Message of an unknown thrown value, for toasts. */
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 export function fmtTime(iso: string | null | undefined): string {
@@ -78,7 +81,7 @@ export function timeAgo(iso: string | null | undefined): string {
 }
 
 export function short(id: string | undefined, len = 12): string {
-  return id && id.length > len ? id.slice(0, len) : id ?? '';
+  return id && id.length > len ? id.slice(0, len) : (id ?? '');
 }
 
 export function fmtSize(bytes: number): string {
@@ -90,6 +93,51 @@ export function fmtSize(bytes: number): string {
     i++;
   }
   return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+/** Container name without Docker's leading slash, falling back to the short id. */
+export function containerName(c: Pick<ContainerSummary, 'Id' | 'Names'>): string {
+  return c.Names[0]?.replace(/^\//, '') ?? short(c.Id);
+}
+
+/** Display statuses (from `containerDisplayStatus`) of a container that can be stopped. */
+export function isRunningStatus(display: string): boolean {
+  return display === 'running' || display === 'healthy' || display === 'unhealthy' || display === 'starting';
+}
+
+export interface HostUsage {
+  cpuCores: number;
+  /** Sum of container CPU %, where 100% = one core */
+  cpuTotalPct: number;
+  /** Share of total host CPU capacity, 0-100 */
+  cpuHostPct: number;
+  memUsed: number;
+  memTotal: number;
+  memPct: number;
+}
+
+/** Aggregates per-container stats of running containers into host-level numbers. */
+export function hostUsage(
+  containers: ContainerSummary[],
+  stats: StatsMap,
+  info: Pick<HostInfo, 'nCPU' | 'memTotal'> | undefined
+): HostUsage {
+  const running = containers
+    .filter((c) => c.State === 'running')
+    .map((c) => stats[c.Id])
+    .filter((s): s is ContainerStats => !!s);
+  const cpuCores = info?.nCPU ?? 0;
+  const cpuTotalPct = running.reduce((sum, s) => sum + s.cpuPct, 0);
+  const memTotal = info?.memTotal ?? 0;
+  const memUsed = running.reduce((sum, s) => sum + s.memUsage, 0);
+  return {
+    cpuCores,
+    cpuTotalPct,
+    cpuHostPct: cpuCores > 0 ? Math.min(cpuTotalPct / cpuCores, 100) : 0,
+    memUsed,
+    memTotal,
+    memPct: memTotal > 0 ? (memUsed / memTotal) * 100 : 0
+  };
 }
 
 export function containerDisplayStatus(state: string | undefined, health: string | null | undefined): string {
@@ -105,11 +153,15 @@ export function containerDisplayStatus(state: string | undefined, health: string
   return state;
 }
 
-export function containerStatusTone(state: string | undefined, health: string | null | undefined): 'green' | 'amber' | 'rose' | 'slate' | 'cyan' {
+export function containerStatusTone(
+  state: string | undefined,
+  health: string | null | undefined
+): 'green' | 'amber' | 'rose' | 'slate' | 'cyan' {
   const display = containerDisplayStatus(state, health);
   if (display === 'healthy' || display === 'running') return 'green';
   if (display === 'unhealthy') return 'rose';
-  if (display === 'starting' || display === 'restarting' || display === 'paused' || display === 'created') return 'amber';
+  if (display === 'starting' || display === 'restarting' || display === 'paused' || display === 'created')
+    return 'amber';
   if (display === 'exited' || display === 'dead') return 'rose';
   return 'cyan';
 }

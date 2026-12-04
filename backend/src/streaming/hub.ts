@@ -2,6 +2,14 @@ import type { WebSocket } from 'ws';
 import type { PublicUser } from '../db/repos/users';
 import { listStacksForUser, levelForUser } from '../db/repos/stacks';
 
+/** Any JSON-serializable event pushed to browsers. `project` (top-level or in `data`) scopes it to a stack. */
+export interface HubMessage {
+  type?: string;
+  project?: string | null;
+  data?: unknown;
+  [key: string]: unknown;
+}
+
 interface Client {
   id: number;
   ws: WebSocket;
@@ -35,14 +43,15 @@ export class Hub {
     this.clients.delete(id);
   }
 
-  isAllowed(client: Client, message: any): boolean {
+  isAllowed(client: Client, message: HubMessage): boolean {
     if (client.globalAll) return true;
-    const project = message?.project ?? message?.data?.project ?? null;
+    const data = message.data as { project?: unknown } | null | undefined;
+    const project = message.project ?? data?.project ?? null;
     if (project) return client.allowedStacks.has(String(project));
     return false;
   }
 
-  sendTo(item: { user: PublicUser; project?: string | null }, message: any): void {
+  sendTo(item: { user: PublicUser; project?: string | null }, message: HubMessage): void {
     for (const c of this.clients.values()) {
       if (c.user.id === item.user.id) {
         c.ws.send(JSON.stringify(message));
@@ -50,9 +59,7 @@ export class Hub {
     }
   }
 
-  broadcast(message: any): void {
-    const filtered = { message, checked: false };
-    void filtered;
+  broadcast(message: HubMessage): void {
     for (const c of this.clients.values()) {
       if (this.isAllowed(c, message)) {
         c.ws.send(JSON.stringify(message));
@@ -60,7 +67,7 @@ export class Hub {
     }
   }
 
-  broadcastToAll(message: any): void {
+  broadcastToAll(message: HubMessage): void {
     for (const c of this.clients.values()) {
       c.ws.send(JSON.stringify(message));
     }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, Link, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth';
-import { Badge, ShortcutsHelp } from './ui';
+import { Badge, NAV_SHORTCUTS, ShortcutsHelp } from './ui';
+import type { Role } from './types';
 
 const navItems = [
   { to: '/', label: 'Dashboard', icon: '◧', show: () => true, end: true, shortcut: 'G D' },
@@ -11,49 +12,70 @@ const navItems = [
   { to: '/volumes', label: 'Volumes', icon: '▦', show: () => true, shortcut: 'G V' },
   { to: '/networks', label: 'Networks', icon: '⌗', show: () => true, shortcut: 'G N' },
   { to: '/system', label: 'System', icon: '⟳', show: () => true, shortcut: 'G Y' },
-  { to: '/registries', label: 'Registries', icon: '⇅', show: (role: string) => role === 'admin' },
-  { to: '/webhooks', label: 'Webhooks', icon: '↯', show: (role: string) => role === 'admin' },
-  { to: '/admin', label: 'Admin', icon: '⚙', show: (role: string) => role === 'admin' }
+  { to: '/registries', label: 'Registries', icon: '⇅', show: (role: Role) => role === 'admin' },
+  { to: '/activity', label: 'Activity', icon: '☰', show: (role: Role) => role === 'admin' },
+  { to: '/webhooks', label: 'Webhooks', icon: '↯', show: (role: Role) => role === 'admin' },
+  { to: '/admin', label: 'Admin', icon: '⚙', show: (role: Role) => role === 'admin' }
 ];
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+  );
+}
 
 export default function Layout() {
   const { user, logout } = useAuth();
-  const location = useLocation();
-  if (!user) return null;
-  const role = user.role;
+  const navigate = useNavigate();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
+    let pendingG = false;
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === '?' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        setShortcutsOpen(true);
-      }
-      if (e.key === 'r' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        window.location.reload();
-      }
       if (e.key === 'k' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        const filterInput = document.querySelector('input[placeholder*="Filter"]') as HTMLInputElement;
-        filterInput?.focus();
+        document.querySelector<HTMLInputElement>('input[placeholder*="Filter"]')?.focus();
+        return;
       }
-      // G then key navigation
-      if (e.key === 'g' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        // Next key will be handled by the next keydown
+      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      if (e.key === '?') {
+        setShortcutsOpen(true);
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (pendingG) {
+        pendingG = false;
+        clearTimeout(pendingTimer);
+        const target = NAV_SHORTCUTS[key];
+        if (target) navigate(target.path);
+        return;
+      }
+      if (key === 'g') {
+        pendingG = true;
+        pendingTimer = setTimeout(() => (pendingG = false), 1500);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      clearTimeout(pendingTimer);
+    };
+  }, [navigate]);
+
+  if (!user) return null;
+  const role = user.role;
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-925 bg-slate-900/80">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-900/80">
         <div className="border-b border-slate-800 px-4 py-3">
           <Link to="/" className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-600 text-sm font-black text-white">D</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-600 text-sm font-black text-white">
+              D
+            </span>
             <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
           </Link>
         </div>

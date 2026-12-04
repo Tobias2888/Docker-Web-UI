@@ -2,8 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { randomToken, hashToken } from '../lib/crypto';
 import * as sessionsRepo from '../db/repos/sessions';
 import { config } from '../config';
-import type { PublicUser } from '../db/repos/users';
-import { findById } from '../db/repos/users';
+import { findById, toPublic, type PublicUser } from '../db/repos/users';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -58,17 +57,5 @@ export async function resolveRequestUser(req: FastifyRequest): Promise<{ user: P
   if (pushSession) {
     await sessionsRepo.touchSession(session.id, config.sessionIdleHours, req.ip).catch(() => {});
   }
-  return { user: userToPublic(user), sessionId: session.id };
-}
-
-export function userToPublic(user: any): PublicUser {
-  return {
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-    is_active: user.is_active,
-    created_at: user.created_at,
-    last_login_at: user.last_login_at
-  };
+  return { user: toPublic(user), sessionId: session.id };
 }

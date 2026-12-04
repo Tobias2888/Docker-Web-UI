@@ -4,6 +4,23 @@ import type { GrantLevel } from './stacks';
 
 export type InboundKind = 'github' | 'dockerhub' | 'generic';
 
+/** Per-hook settings stored as JSONB. Which keys apply depends on the hook kind. */
+export interface InboundConfig {
+  /** dockerhub: encrypted shared token */
+  token?: string;
+  /** dockerhub: `namespace/image` filter */
+  repo?: string;
+  /** github: only react to pushes on this branch */
+  branch?: string;
+  /** github: event allow-list (default: push, release) */
+  events?: string[];
+  /** extra env vars passed to the deploy */
+  env?: Record<string, string>;
+  injectTagFromRelease?: boolean;
+  injectImageTag?: boolean;
+  [key: string]: unknown;
+}
+
 export interface InboundWebhook {
   id: number;
   kind: InboundKind;
@@ -12,7 +29,7 @@ export interface InboundWebhook {
   stack_name?: string;
   enabled: boolean;
   secret_hash: string | null;
-  config: any;
+  config: InboundConfig | null;
   last_triggered_at: Date | null;
   created_by: number | null;
   created_at: Date;
@@ -23,7 +40,7 @@ export async function createInbound(input: {
   name: string;
   stackId: number;
   secretHash: string | null;
-  config: any;
+  config: InboundConfig;
   createdBy: number | null;
 }): Promise<InboundWebhook> {
   const rows = await query<InboundWebhook>(
@@ -45,13 +62,28 @@ export async function getInbound(id: number): Promise<InboundWebhook> {
   return r;
 }
 
-export async function updateInbound(id: number, patch: { name?: string; enabled?: boolean; secretHash?: string; config?: any }): Promise<InboundWebhook> {
+export async function updateInbound(
+  id: number,
+  patch: { name?: string; enabled?: boolean; secretHash?: string; config?: InboundConfig }
+): Promise<InboundWebhook> {
   const sets: string[] = [];
-  const params: any[] = [];
-  if (patch.name !== undefined) { params.push(patch.name); sets.push(`name = $${params.length}`); }
-  if (patch.enabled !== undefined) { params.push(patch.enabled); sets.push(`enabled = $${params.length}`); }
-  if (patch.secretHash !== undefined) { params.push(patch.secretHash); sets.push(`secret_hash = $${params.length}`); }
-  if (patch.config !== undefined) { params.push(JSON.stringify(patch.config)); sets.push(`config = $${params.length}`); }
+  const params: unknown[] = [];
+  if (patch.name !== undefined) {
+    params.push(patch.name);
+    sets.push(`name = $${params.length}`);
+  }
+  if (patch.enabled !== undefined) {
+    params.push(patch.enabled);
+    sets.push(`enabled = $${params.length}`);
+  }
+  if (patch.secretHash !== undefined) {
+    params.push(patch.secretHash);
+    sets.push(`secret_hash = $${params.length}`);
+  }
+  if (patch.config !== undefined) {
+    params.push(JSON.stringify(patch.config));
+    sets.push(`config = $${params.length}`);
+  }
   if (sets.length === 0) return getInbound(id);
   params.push(id);
   const rows = await query<InboundWebhook>(
@@ -70,6 +102,9 @@ export async function deleteInbound(id: number): Promise<void> {
 }
 
 export async function getGrantLevelForUser(stackId: number, userId: number): Promise<GrantLevel | null> {
-  const r = await queryOne<{ level: GrantLevel }>('SELECT level FROM stack_permissions WHERE stack_id = $1 AND user_id = $2', [stackId, userId]);
+  const r = await queryOne<{ level: GrantLevel }>(
+    'SELECT level FROM stack_permissions WHERE stack_id = $1 AND user_id = $2',
+    [stackId, userId]
+  );
   return r?.level ?? null;
 }

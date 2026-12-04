@@ -1,45 +1,40 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 
 export type SortDirection = 'asc' | 'desc' | 'none';
 
-export interface SortConfig<T> {
-  key: keyof T | string;
+export interface SortConfig<K> {
+  key: K | null;
   direction: SortDirection;
 }
 
-export function useSort<T extends Record<string, any>>(
-  items: T[],
-  defaultSort?: SortConfig<T>
-) {
-  const [sortConfig, setSortConfig] = useState<SortConfig<T>>(defaultSort ?? { key: '', direction: 'none' });
+function compareValues(a: unknown, b: unknown): number {
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (a instanceof Date && b instanceof Date) return a.getTime() - b.getTime();
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+}
+
+/**
+ * Client-side table sorting. Clicking the same column cycles asc → desc → none.
+ * Null/undefined values always sort last.
+ */
+export function useSort<T, K extends keyof T = keyof T>(items: T[], defaultSort?: SortConfig<K>) {
+  const [sort, setSort] = useState<SortConfig<K>>(defaultSort ?? { key: null, direction: 'none' });
 
   const sortedItems = useMemo(() => {
-    if (!sortConfig.key || sortConfig.direction === 'none') return items;
-
+    const { key, direction } = sort;
+    if (key === null || direction === 'none') return items;
+    const sign = direction === 'asc' ? 1 : -1;
     return [...items].sort((a, b) => {
-      const aVal = a[sortConfig.key];
-      const bVal = b[sortConfig.key];
-
-      if (aVal === null || aVal === undefined) return 1;
-      if (bVal === null || bVal === undefined) return -1;
-
-      let comparison = 0;
-      if (typeof aVal === 'string' && typeof bVal === 'string') {
-        comparison = aVal.localeCompare(bVal, undefined, { numeric: true });
-      } else if (typeof aVal === 'number' && typeof bVal === 'number') {
-        comparison = aVal - bVal;
-      } else if (aVal && bVal && typeof aVal === 'object' && typeof bVal === 'object' && 'getTime' in aVal && 'getTime' in bVal) {
-        comparison = (aVal as any).getTime() - (bVal as any).getTime();
-      } else {
-        comparison = String(aVal).localeCompare(String(bVal), undefined, { numeric: true });
-      }
-
-      return sortConfig.direction === 'asc' ? comparison : -comparison;
+      const av = a[key];
+      const bv = b[key];
+      if (av === null || av === undefined) return 1;
+      if (bv === null || bv === undefined) return -1;
+      return sign * compareValues(av, bv);
     });
-  }, [items, sortConfig]);
+  }, [items, sort]);
 
-  function handleSort(key: keyof T | string) {
-    setSortConfig((current) => {
+  function handleSort(key: K) {
+    setSort((current) => {
       if (current.key === key) {
         if (current.direction === 'asc') return { key, direction: 'desc' };
         if (current.direction === 'desc') return { key, direction: 'none' };
@@ -48,10 +43,5 @@ export function useSort<T extends Record<string, any>>(
     });
   }
 
-  function getSortIndicator(key: keyof T | string) {
-    if (sortConfig.key !== key) return '⇅';
-    return sortConfig.direction === 'asc' ? '↑' : sortConfig.direction === 'desc' ? '↓' : '⇅';
-  }
-
-  return { sortedItems, sortConfig, handleSort, getSortIndicator };
+  return { sortedItems, sort, handleSort };
 }

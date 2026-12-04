@@ -3,7 +3,22 @@ import { safeUrl, isPrivateHost } from '../../src/notifications/dispatch';
 
 describe('webhook dispatch SSRF guard', () => {
   it('isPrivateHost flags private and link-local targets', () => {
-    for (const h of ['localhost', 'myhost.local', '0.0.0.0', '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.0.1', '169.254.169.254', '224.0.0.1', '::1', 'fe80::1', 'fc00::1', 'fd12::1']) {
+    for (const h of [
+      'localhost',
+      'myhost.local',
+      '0.0.0.0',
+      '127.0.0.1',
+      '10.1.2.3',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.168.0.1',
+      '169.254.169.254',
+      '224.0.0.1',
+      '::1',
+      'fe80::1',
+      'fc00::1',
+      'fd12::1'
+    ]) {
       expect(isPrivateHost(h), h).toBe(true);
     }
     for (const h of ['example.com', '8.8.8.8', '172.32.0.1', '192.169.0.1', '223.255.255.254']) {

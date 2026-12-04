@@ -1,5 +1,5 @@
 import { query, queryOne } from '../pool';
-import { conflict, notFound } from '../../lib/errors';
+import { notFound, unprocessable } from '../../lib/errors';
 
 export const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -37,11 +37,18 @@ export async function createStack(input: {
   trusted?: boolean;
   allowBuild?: boolean;
 }): Promise<Stack> {
-  if (!STACK_NAME_RE.test(input.name)) throw conflict('Invalid stack name');
+  if (!STACK_NAME_RE.test(input.name)) throw unprocessable('Invalid stack name');
   const rows = await query<Stack>(
     `INSERT INTO stacks (name, owner_id, compose_yaml, env_encrypted, trusted, allow_build)
      VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [input.name, input.ownerId, input.composeYaml, input.envEncrypted, input.trusted ?? false, input.allowBuild ?? false]
+    [
+      input.name,
+      input.ownerId,
+      input.composeYaml,
+      input.envEncrypted,
+      input.trusted ?? false,
+      input.allowBuild ?? false
+    ]
   );
   return rows[0];
 }
@@ -70,14 +77,24 @@ export async function listStacksForUser(userId: number, isGlobalAdmin: boolean):
   );
 }
 
-export function updateStack(id: number, patch: Partial<Stack>): Promise<Stack> {
-  return updateStackGeneric(id, patch);
-}
+type StackPatch = Partial<
+  Pick<
+    Stack,
+    | 'compose_yaml'
+    | 'env_encrypted'
+    | 'trusted'
+    | 'allow_build'
+    | 'auto_redeploy_cron'
+    | 'last_deploy_status'
+    | 'last_deploy_error'
+    | 'last_deployed_at'
+  >
+>;
 
-async function updateStackGeneric(id: number, patch: Partial<Stack>): Promise<Stack> {
+export async function updateStack(id: number, patch: StackPatch): Promise<Stack> {
   const sets: string[] = [];
-  const params: any[] = [];
-  const mapping: Record<string, any> = {
+  const params: unknown[] = [];
+  const mapping: Record<keyof StackPatch, unknown> = {
     compose_yaml: patch.compose_yaml,
     env_encrypted: patch.env_encrypted,
     trusted: patch.trusted,
@@ -93,15 +110,22 @@ async function updateStackGeneric(id: number, patch: Partial<Stack>): Promise<St
       sets.push(`${col} = $${params.length}`);
     }
   }
-  if (sets.length === 0) return (await findByIdOrFail(id))!;
+  if (sets.length === 0) {
+    const current = await findStackById(id);
+    if (!current) throw notFound('Stack not found');
+    return current;
+  }
   params.push(id);
   sets.push('updated_at = now()');
-  const rows = await query<Stack>(`UPDATE stacks SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
+  const rows = await query<Stack>(
+    `UPDATE stacks SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+    params
+  );
   if (!rows[0]) throw notFound('Stack not found');
   return rows[0];
 }
 
-export async function findByIdOrFail(id: number): Promise<Stack | null> {
+export async function findStackById(id: number): Promise<Stack | null> {
   return queryOne<Stack>('SELECT * FROM stacks WHERE id = $1', [id]);
 }
 
@@ -137,7 +161,7 @@ export async function levelForUser(stackId: number, userId: number): Promise<Gra
   return r?.level ?? null;
 }
 
-export async function updateStackStatus(id: number, status: string, error: string | null): Promise<void> {
+export async function updateStackStatus(id: number, status: DeployStatus, error: string | null): Promise<void> {
   await query(
     `UPDATE stacks SET last_deploy_status = $2, last_deploy_error = $3, last_deployed_at = CASE WHEN $2 = 'success' THEN now() ELSE last_deployed_at END, updated_at = now() WHERE id = $1`,
     [id, status, error]

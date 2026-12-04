@@ -5,20 +5,17 @@ import { forbidden } from '../lib/errors';
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 async function csrfPlugin(app: FastifyInstance): Promise<void> {
-  app.addHook('onRequest', async (req, reply) => {
+  app.addHook('onRequest', async (req) => {
     if (!MUTATING.has(req.method)) return;
     const origin = req.headers.origin;
-    const host = req.headers.host;
     if (!origin) return;
+    let originHost: string;
     try {
-      const o = new URL(origin);
-      if (o.host !== host) throw forbidden('Cross-origin request rejected');
-    } catch (err) {
-      if (err instanceof Error && err.message === 'Cross-origin request rejected' && 'status' in err) {
-        return reply.code((err as any).status).send((err as any).toBody());
-      }
+      originHost = new URL(origin).host;
+    } catch {
       throw forbidden('Invalid Origin header');
     }
+    if (originHost !== req.headers.host) throw forbidden('Cross-origin request rejected');
   });
 
   app.addHook('onSend', async (req, reply) => {
@@ -28,8 +25,6 @@ async function csrfPlugin(app: FastifyInstance): Promise<void> {
     reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     reply.header('Permissions-Policy', '');
   });
-
-  void forbidden;
 }
 
 export default fp(csrfPlugin, { name: 'csrf' });

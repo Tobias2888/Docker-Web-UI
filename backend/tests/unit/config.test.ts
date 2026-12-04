@@ -40,6 +40,12 @@ describe('loadConfig', () => {
     expect(c.isProd).toBe(true);
   });
 
+  it('uses STACKS_DIR as the stacks folder when set', () => {
+    expect(loadConfig({ STACKS_DIR: '/home/me/stacks/' }).stacksDir).toBe('/home/me/stacks');
+    expect(loadConfig({ DATA_DIR: '/srv/dwui' }).stacksDir).toBe('/srv/dwui/stacks');
+    expect(loadConfig({ PUBLIC_HOST: ' 192.168.1.5 ' }).publicHost).toBe('192.168.1.5');
+  });
+
   it('derives docker socket from DOCKER_SOCKET and DOCKER_HOST', () => {
     expect(loadConfig({ DOCKER_SOCKET: '/tmp/sock' }).dockerSocket).toBe('/tmp/sock');
     expect(loadConfig({ DOCKER_HOST: 'unix:///var/run/other.sock' }).dockerSocket).toBe('/var/run/other.sock');

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fastify, { type FastifyInstance } from 'fastify';
+import fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import { ZodError } from 'zod';
 import helmet from '@fastify/helmet';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -14,11 +15,13 @@ import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
 import dockerRoutes from './routes/docker';
 import stackRoutes from './routes/stacks';
+import externalStackRoutes from './routes/externalStacks';
 import registryRoutes from './routes/registries';
 import webhookRoutes from './routes/webhooks';
 import webhookHandlers from './routes/webhookHandlers';
 import adminRoutes from './routes/admin';
 import v1Routes from './routes/v1';
+import mcpRoutes from './mcp/server';
 import wsRoutes from './streaming/routes';
 
 export async function findFrontendDist(): Promise<string | null> {
@@ -39,12 +42,14 @@ export async function findFrontendDist(): Promise<string | null> {
           continue;
         }
       }
-    } catch {}
+    } catch {
+      // candidate directory not readable: try the next one
+    }
   }
   return null;
 }
 
-export async function buildApp(): Promise<any> {
+export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
     logger: {
       level: config.nodeEnv === 'production' ? 'info' : 'debug',
@@ -53,7 +58,7 @@ export async function buildApp(): Promise<any> {
         censor: '[REDACTED]'
       }
     },
-    trustProxy: config.trustProxy > 0 ? (String(config.trustProxy) as any) : false,
+    trustProxy: config.trustProxy > 0 ? String(config.trustProxy) : false,
     bodyLimit: 2 * 1024 * 1024
   });
 
@@ -90,6 +95,26 @@ export async function buildApp(): Promise<any> {
     await app.register(fastifyStatic, { root: dist, wildcard: false, index: ['index.html'] });
   }
 
+  // Must be set before any plugin/route is registered: Fastify plugins keep the error handler
+  // that was in place when they were registered.
+  app.setErrorHandler((err: FastifyError | Error, req, reply) => {
+    if (err instanceof AppError) {
+      return reply.code(err.status).send(err.toBody());
+    }
+    if (err instanceof ZodError) {
+      return reply.code(422).send({ error: { code: 'VALIDATION', message: 'Invalid request parameters' } });
+    }
+    if ('validation' in err && err.validation) {
+      return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Request validation failed' } });
+    }
+    if ('statusCode' in err && err.statusCode && err.statusCode < 500) {
+      return reply.code(err.statusCode).send({ error: { code: 'BAD_REQUEST', message: err.message } });
+    }
+    req.log.error({ err }, 'unhandled error');
+    const message = config.nodeEnv === 'production' ? 'Internal server error' : err.message;
+    return reply.code(500).send({ error: { code: 'INTERNAL', message } });
+  });
+
   await app.register(contextPlugin);
   await app.register(csrfPlugin);
 
@@ -105,27 +130,14 @@ export async function buildApp(): Promise<any> {
   await app.register(authRoutes);
   await app.register(dockerRoutes);
   await app.register(stackRoutes);
+  await app.register(externalStackRoutes);
   await app.register(registryRoutes);
   await app.register(webhookRoutes);
   await app.register(webhookHandlers);
   await app.register(adminRoutes);
   await app.register(v1Routes);
+  await app.register(mcpRoutes);
   await app.register(wsRoutes);
-
-  app.setErrorHandler((err: any, req, reply) => {
-    if (err instanceof AppError) {
-      try { require('node:fs').writeFileSync('/tmp/opencode/server-side-apperror.json', JSON.stringify({ code: err.code, body: err.toBody() }, null, 2)); } catch {}
-      return reply.code(err.status).send(err.toBody());
-    }
-    if (err && err.statusCode && err.statusCode < 500) {
-      return reply.code(err.statusCode).send({ error: { code: 'BAD_REQUEST', message: err.message } });
-    }
-    if (err && err.validation) {
-      return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Request validation failed' } });
-    }
-    req.log.error({ err }, 'unhandled error');
-    return reply.code(500).send({ error: { code: 'INTERNAL', message: config.nodeEnv === 'production' ? 'Internal server error' : String(err?.message ?? err) } });
-  });
 
   if (dist) {
     app.setNotFoundHandler((req, reply) => {

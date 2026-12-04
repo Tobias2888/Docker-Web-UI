@@ -1,22 +1,28 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { api, ApiError, timeAgo } from '../api';
-import { useAuth } from '../auth';
+import { api, errorMessage, timeAgo } from '../api';
+import { usePermissions } from '../auth';
+import type { ExternalStack, StackSummary } from '../types';
 import { Badge, Button, Card, JobStatusPill, Modal, PageHeader, Input, EmptyState, Spinner, toast } from '../ui';
 
 export default function Stacks() {
-  const { user } = useAuth();
-  const [stacks, setStacks] = useState<any[]>([]);
+  const { isAdmin, canViewHost } = usePermissions();
+  const [stacks, setStacks] = useState<StackSummary[]>([]);
+  const [external, setExternal] = useState<ExternalStack[]>([]);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
 
   async function load() {
     try {
-      const r = await api.get<{ stacks: any[] }>('/api/stacks');
-      setStacks(r.stacks);
-    } catch (e: any) {
-      toast(e.message, 'error');
+      const [managed, ext] = await Promise.all([
+        api.get<{ stacks: StackSummary[] }>('/api/stacks'),
+        canViewHost ? api.get<{ stacks: ExternalStack[] }>('/api/external-stacks') : Promise.resolve({ stacks: [] })
+      ]);
+      setStacks(managed.stacks);
+      setExternal(ext.stacks);
+    } catch (e) {
+      toast(errorMessage(e), 'error');
     } finally {
       setLoading(false);
     }
@@ -24,7 +30,8 @@ export default function Stacks() {
 
   useEffect(() => {
     void load();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per role
+  }, [canViewHost]);
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -35,22 +42,39 @@ export default function Stacks() {
       setName('');
       await load();
       toast('Stack created', 'success');
-    } catch (err: any) {
-      toast(err instanceof ApiError ? err.message : 'Create failed', 'error');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     } finally {
       setLoading(false);
     }
   }
 
-  const canCreate = user?.role === 'admin' || user?.role === 'global_operator';
+  // Creating stacks is admin-only on the server.
+  const canCreate = isAdmin;
 
   return (
     <div>
-      <PageHeader title="Stacks" desc="Compose-based application stacks" action={canCreate ? <Button onClick={() => setCreateOpen(true)}>Create stack</Button> : undefined} />
+      <PageHeader
+        title="Stacks"
+        desc="Compose-based application stacks"
+        action={canCreate ? <Button onClick={() => setCreateOpen(true)}>Create stack</Button> : undefined}
+      />
       {loading ? (
         <Spinner label="Loading…" />
+      ) : stacks.length === 0 && external.length > 0 ? (
+        <p className="text-sm text-slate-500">
+          No stacks are managed by this app yet.
+          {canCreate ? ' Create one to edit its compose file and deploy from here.' : ''}
+        </p>
       ) : stacks.length === 0 ? (
-        <EmptyState title="No stacks" hint={canCreate ? 'Create a stack to manage its compose manifest and deploy lifecycle.' : 'No stacks are shared with you yet.'} />
+        <EmptyState
+          title="No stacks"
+          hint={
+            canCreate
+              ? 'Create a stack to manage its compose manifest and deploy lifecycle.'
+              : 'No stacks are shared with you yet.'
+          }
+        />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {stacks.map((s) => (
@@ -69,9 +93,15 @@ export default function Stacks() {
                 <span className="text-slate-600">last deploy {timeAgo(s.last_deployed_at)}</span>
               </div>
               <div className="flex items-center gap-2">
-                <Link to={`/stacks/${s.name}`}><Button variant="secondary" className="text-xs">Open</Button></Link>
-                {s.level !== 'view' && (
-                  <Link to={`/stacks/${s.name}`}><Button className="text-xs">Deploy</Button></Link>
+                <Link to={`/stacks/${s.name}`}>
+                  <Button variant="secondary" className="text-xs">
+                    Open
+                  </Button>
+                </Link>
+                {(s.level === 'deploy' || s.level === 'manage') && (
+                  <Link to={`/stacks/${s.name}`}>
+                    <Button className="text-xs">Deploy</Button>
+                  </Link>
                 )}
               </div>
             </Card>
@@ -79,10 +109,60 @@ export default function Stacks() {
         </div>
       )}
 
-      <Modal open={createOpen} title="Create stack" onClose={() => setCreateOpen(false)} footer={<Button onClick={create} loading={loading}>Create</Button>}>
+      {!loading && external.length > 0 && (
+        <section className="mt-6">
+          <div className="mb-2 flex items-baseline gap-2">
+            <h2 className="text-sm font-semibold text-slate-200">Created outside this app</h2>
+            <span className="text-xs text-slate-500">
+              Detected from running compose projects. Limited control: start, stop, restart and logs.
+            </span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {external.map((s) => (
+              <Card key={s.name} className="flex flex-col">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <Link
+                    to={`/stacks/external/${encodeURIComponent(s.name)}`}
+                    className="truncate text-base font-semibold text-cyan-300 hover:underline"
+                  >
+                    {s.name}
+                  </Link>
+                  <div className="flex shrink-0 gap-1.5">
+                    {s.self && <Badge tone="violet">this app</Badge>}
+                    <Badge tone="amber">limited</Badge>
+                    <Badge tone={s.running === 0 ? 'rose' : s.running === s.containers ? 'green' : 'amber'}>
+                      {s.running}/{s.containers} running
+                    </Badge>
+                  </div>
+                </div>
+                <div className="mb-1 text-xs text-slate-500">{s.services.join(', ') || 'no services'}</div>
+                {s.workingDir && <div className="truncate font-mono text-xs text-slate-600">{s.workingDir}</div>}
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <Modal
+        open={createOpen}
+        title="Create stack"
+        onClose={() => setCreateOpen(false)}
+        footer={
+          <Button onClick={create} loading={loading}>
+            Create
+          </Button>
+        }
+      >
         <form onSubmit={create}>
           <label className="mb-1 block text-xs font-medium text-slate-400">Stack name (compose project name)</label>
-          <Input required pattern="[a-z0-9][a-z0-9_-]*" title="lowercase letters, digits, - and _" value={name} onChange={(e: any) => setName(e.target.value)} className="w-full" />
+          <Input
+            required
+            pattern="[a-z0-9][a-z0-9_-]*"
+            title="lowercase letters, digits, - and _"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full"
+          />
         </form>
       </Modal>
     </div>

@@ -1,22 +1,31 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { badRequest, conflict, forbidden, tooMany, unauthorized, unprocessable } from '../lib/errors';
+import { badRequest, conflict, tooMany, unauthorized, unprocessable } from '../lib/errors';
 import { hashPassword, verifyPassword, hashToken } from '../lib/crypto';
 import * as usersRepo from '../db/repos/users';
 import * as sessionsRepo from '../db/repos/sessions';
 import { createSessionForUser, clearSessionCookie, sessionTokenFromRequest } from '../auth/session';
 import { requireUser } from '../auth/guard';
 import { levelForUser, listStacks } from '../db/repos/stacks';
-import { audit } from '../audit';
+import { audit, auditUser } from '../audit';
+import { config } from '../config';
 
 const setupSchema = z.object({
-  email: z.string().email().max(254).transform((v) => v.toLowerCase().trim()),
+  email: z
+    .string()
+    .email()
+    .max(254)
+    .transform((v) => v.toLowerCase().trim()),
   name: z.string().min(1).max(100),
   password: z.string().min(12).max(200)
 });
 
 const loginSchema = z.object({
-  email: z.string().email().max(254).transform((v) => v.toLowerCase().trim()),
+  email: z
+    .string()
+    .email()
+    .max(254)
+    .transform((v) => v.toLowerCase().trim()),
   password: z.string().min(1).max(200)
 });
 
@@ -37,9 +46,14 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     const count = await usersRepo.countUsers();
     if (count > 0) throw conflict('Setup already completed');
     const hash = hashPassword(parsed.data.password);
-    const user = await usersRepo.createUser({ email: parsed.data.email, name: parsed.data.name, passwordHash: hash, role: 'admin' });
+    const user = await usersRepo.createUser({
+      email: parsed.data.email,
+      name: parsed.data.name,
+      passwordHash: hash,
+      role: 'admin'
+    });
     await createSessionForUser(user.id, req, reply);
-    await audit({ actorType: 'user', actorId: user.id, actorLabel: user.email, action: 'auth.setup', ip: req.ip });
+    await auditUser(req, user, { action: 'auth.setup' });
     return { ok: true, user: usersRepo.toPublic(user) };
   });
 
@@ -47,9 +61,23 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid credentials');
     const { email, password } = parsed.data;
+    // Failed attempts are audited with the email that was tried (never the password).
+    const loginFailed = (reason: string, userId: number | null = null) =>
+      audit({
+        actorType: 'user',
+        actorId: userId,
+        actorLabel: email,
+        ip: req.ip,
+        action: 'auth.login.failed',
+        resource: 'user',
+        resourceId: email,
+        detail: { reason }
+      });
     const locked = await sessionsRepo.isLocked(`u:${email}`);
-    if (locked) throw tooMany('Too many attempts, try later');
-    if (await sessionsRepo.isLocked(`ip:${req.ip}`)) throw tooMany('Too many attempts, try later');
+    if (locked || (await sessionsRepo.isLocked(`ip:${req.ip}`))) {
+      await loginFailed(locked ? 'account temporarily locked' : 'address temporarily locked');
+      throw tooMany('Too many attempts, try later');
+    }
 
     const user = await usersRepo.findByEmail(email);
     let ok = false;
@@ -57,6 +85,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       ok = verifyPassword(password, user.password_hash);
     }
     if (!ok || !user) {
+      await loginFailed(
+        !user ? 'unknown user' : !user.is_active ? 'account disabled' : 'wrong password',
+        user?.id ?? null
+      );
       await sessionsRepo.recordLoginAttempt(`u:${email}`, 45, 10, 5);
       await sessionsRepo.recordLoginAttempt(`ip:${req.ip}`, 60, 15, 20);
       throw unauthorized('Invalid credentials');
@@ -66,12 +98,13 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     await sessionsRepo.clearLoginAttempts(`ip:${req.ip}`);
     await usersRepo.touchLogin(user.id);
     await createSessionForUser(user.id, req, reply);
-    await audit({ actorType: 'user', actorId: user.id, actorLabel: user.email, action: 'auth.login', ip: req.ip });
+    await auditUser(req, user, { action: 'auth.login' });
     return { user: usersRepo.toPublic(user) };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
     const token = sessionTokenFromRequest(req);
+    if (req.authUser) await auditUser(req, req.authUser, { action: 'auth.logout' });
     if (token) await sessionsRepo.deleteSessionByTokenHash(hashToken(token));
     clearSessionCookie(reply);
     return { ok: true };
@@ -90,7 +123,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
         if (lvl) stacks.push({ name: s.name, level: lvl });
       }
     }
-    return { user: u, stacks };
+    return { user: u, stacks, ui: { publicHost: config.publicHost } };
   });
 
   app.post('/api/auth/change-password', async (req) => {
@@ -99,9 +132,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) throw badRequest('Invalid input');
     const full = await usersRepo.findById(u.id);
     if (!full) throw unprocessable('User not found');
-    if (!verifyPassword(parsed.data.currentPassword, full.password_hash)) throw unauthorized('Current password is incorrect');
+    if (!verifyPassword(parsed.data.currentPassword, full.password_hash))
+      throw unauthorized('Current password is incorrect');
     await usersRepo.updateUser(u.id, { passwordHash: hashPassword(parsed.data.newPassword) });
-    await audit({ actorType: 'user', actorId: u.id, actorLabel: u.email, action: 'auth.change_password', ip: req.ip });
+    await auditUser(req, u, { action: 'auth.change_password' });
     return { ok: true };
   });
 }

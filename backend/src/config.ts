@@ -11,6 +11,10 @@ export type Config = {
   sessionIdleHours: number;
   cookieSecure: boolean;
   trustProxy: number;
+  /** Host (IP or name) used for links to published container ports; null = the host the UI was opened with. */
+  publicHost: string | null;
+  /** Audit log entries older than this are deleted daily; 0 keeps them forever. */
+  auditRetentionDays: number;
   dockerSocket: string;
   sessionCookieName: string;
   allowedPortRange: [number, number];
@@ -34,14 +38,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: int(env.PORT, 3000),
     nodeEnv: env.NODE_ENV || 'development',
     dataDir,
-    stacksDir: path.join(dataDir, 'stacks'),
+    // A host folder mounted at the same path in the container, so relative mounts like ./data in a
+    // stack resolve to a real host path (the Docker engine resolves bind sources on the host).
+    stacksDir: env.STACKS_DIR ? path.resolve(env.STACKS_DIR) : path.join(dataDir, 'stacks'),
     appSecret,
     databaseUrl: env.DATABASE_URL || 'postgres://dwuwu:dwuwu@localhost:5432/dwudb',
     sessionTtlHours: int(env.SESSION_TTL_HOURS, 168),
     sessionIdleHours: int(env.SESSION_IDLE_HOURS, 72),
     cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : env.NODE_ENV === 'production',
     trustProxy: int(env.TRUST_PROXY, 0),
-    dockerSocket: env.DOCKER_SOCKET || (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),
+    publicHost: env.PUBLIC_HOST?.trim() || null,
+    auditRetentionDays: int(env.AUDIT_RETENTION_DAYS, 365),
+    dockerSocket:
+      env.DOCKER_SOCKET ||
+      (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),
     sessionCookieName: 'dwu_session',
     allowedPortRange: [1024, 65535],
     publicRegistries: [

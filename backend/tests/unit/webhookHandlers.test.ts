@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import crypto from 'node:crypto';
 import { hookMatches, hookMatchesDockerHub, dockerOverrides, parseRepo } from '../../src/routes/webhookHandlers';
 import { hmacSign, encryptSecret } from '../../src/lib/crypto';
 import { config } from '../../src/config';
@@ -47,6 +46,8 @@ describe('inbound webhook matchers', () => {
     const hook = { config: { env: { FOO: 'bar' }, injectImageTag: true } };
     const overrides = dockerOverrides(hook, { push_data: { tag: 'v2.0' } });
     expect(overrides).toEqual({ FOO: 'bar', IMAGE_TAG: 'v2.0' });
-    expect(dockerOverrides({ config: { env: { A: '1' }, injectImageTag: false } }, { push_data: { tag: 'x' } })).toEqual({ A: '1' });
+    expect(
+      dockerOverrides({ config: { env: { A: '1' }, injectImageTag: false } }, { push_data: { tag: 'x' } })
+    ).toEqual({ A: '1' });
   });
 });

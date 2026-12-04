@@ -1,26 +1,47 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, short, containerDisplayStatus, containerStatusTone, fmtSize } from '../api';
-import { useAuth } from '../auth';
+import {
+  api,
+  containerDisplayStatus,
+  containerName,
+  containerStatusTone,
+  fmtSize,
+  isRunningStatus,
+  short
+} from '../api';
+import { usePermissions } from '../auth';
+import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import { useEvents } from '../ws';
-import { Badge, Button, Card, Input, PageHeader, SortSelect, stateTone, toast } from '../ui';
+import { Badge, Card, Input, MiniBtn, PageHeader, SortableTh } from '../ui';
 import { useSort } from '../hooks/useSort';
+import { PortLinks, portsText, toPortMappings } from '../ports';
+import type { ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
+
+interface Row {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  health: string | null;
+  displayStatus: string;
+  stats: ContainerStats | null;
+  cpuPct: number | null;
+  memUsage: number | null;
+  ports: string;
+  portList: PortMapping[];
+  created: number;
+}
 
 export default function Containers() {
-  const { user } = useAuth();
-  const [containers, setContainers] = useState<any[]>([]);
-  const [stats, setStats] = useState<Record<string, any>>({});
+  const { canManage } = usePermissions();
+  const [containers, setContainers] = useState<ContainerSummary[]>([]);
+  const [stats, setStats] = useState<StatsMap>({});
+  const [live, setLive] = useState<Record<string, LiveContainer>>({});
   const [q, setQ] = useState('');
-  const [busy, setBusy] = useState('');
-  const canManage = user?.role === 'admin' || user?.role === 'global_operator';
-  const [live, setLive] = useState<Record<string, any>>({});
-
-  const { sortedItems: sortedContainers, sortConfig, handleSort, getSortIndicator } = useSort(containers, { key: 'Created', direction: 'desc' });
 
   async function load() {
     try {
-      const cs = await api.get<any[]>('/api/containers');
-      setContainers(cs);
+      setContainers(await api.get<ContainerSummary[]>('/api/containers'));
     } catch (e) {
       console.error('Failed to load containers:', e);
     }
@@ -28,8 +49,7 @@ export default function Containers() {
 
   async function loadStats() {
     try {
-      const s = await api.get<Record<string, any>>('/api/containers/stats');
-      setStats(s);
+      setStats(await api.get<StatsMap>('/api/containers/stats'));
     } catch (e) {
       console.error('Failed to load container stats:', e);
     }
@@ -39,142 +59,154 @@ export default function Containers() {
     void load();
     void loadStats();
     const t = setInterval(() => {
-      void load().catch((e) => console.error('Interval load failed:', e));
-      void loadStats().catch((e) => console.error('Interval stats failed:', e));
+      void load();
+      void loadStats();
     }, 5000);
     return () => clearInterval(t);
   }, []);
 
   useEvents((msg) => {
-    if (!msg.data) return;
     if (msg.type === 'containers.upsert') setLive((p) => ({ ...p, [msg.data.id]: msg.data }));
-    if (msg.type === 'containers.remove') setLive((p) => {
-      const n = { ...p };
-      delete n[msg.data.id];
-      return n;
-    });
-  });
-
-  async function act(id: string, action: string) {
-    setBusy(`${id}:${action}`);
-    try {
-      await api.post(`/api/containers/${id}/${action}`);
-      await load();
-    } catch (e: any) {
-      toast(e.message, 'error');
-    } finally {
-      setBusy('');
+    if (msg.type === 'containers.remove') {
+      setLive((p) => {
+        const next = { ...p };
+        delete next[msg.data.id];
+        return next;
+      });
     }
-  }
-
-  const isBusy = (id: string, action: string) => busy === `${id}:${action}`;
-
-  const filtered = useMemo(() => {
-    const term = q.toLowerCase();
-    return sortedContainers.filter((c) => (c.Names?.[0] ?? '').toLowerCase().includes(term) || (c.Image ?? '').toLowerCase().includes(term));
-  }, [sortedContainers, q]);
-
-  const allMerged = filtered.map((c) => {
-    const id = c.Id?.slice(0, 12);
-    const lv = id ? live[id] : null;
-    const state = lv?.state ?? c.State;
-    const health = lv?.health ?? c.Health?.Status ?? null;
-    const displayStatus = containerDisplayStatus(state, health);
-    const containerStats = id ? stats[c.Id] : null;
-    return { ...c, _state: state, _health: health, displayStatus, stats: containerStats };
   });
+
+  // Merge polled data with live events and stats first, so every column (incl. CPU/memory) can be sorted.
+  const rows = useMemo<Row[]>(() => {
+    const term = q.toLowerCase();
+    return containers
+      .filter((c) => containerName(c).toLowerCase().includes(term) || c.Image.toLowerCase().includes(term))
+      .map((c) => {
+        const lv = live[c.Id.slice(0, 12)];
+        const state = lv?.state ?? c.State;
+        const health = lv?.health ?? c.Health?.Status ?? null;
+        const st = stats[c.Id] ?? null;
+        return {
+          id: c.Id,
+          name: containerName(c),
+          image: c.Image,
+          state,
+          health,
+          displayStatus: containerDisplayStatus(state, health),
+          stats: st,
+          cpuPct: st?.cpuPct ?? null,
+          memUsage: st?.memUsage ?? null,
+          ports: portsText(toPortMappings(c.Ports)),
+          portList: toPortMappings(c.Ports),
+          created: c.Created
+        };
+      });
+  }, [containers, live, stats, q]);
+
+  const { sortedItems, sort, handleSort } = useSort<Row>(rows, { key: 'created', direction: 'desc' });
+
+  const ops = useOps();
+  const anyRunning = containers.some((c) => isActive(ops.get(containerKey(c.Id))));
+  useRefreshWhileRunning(anyRunning, () => void load());
+
+  function act(id: string, name: string, action: 'start' | 'stop' | 'restart' | 'kill') {
+    void ops.run(containerOp(id, name, action, () => void load()));
+  }
+  const th = (label: string, key: keyof Row) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  );
 
   return (
     <div>
-      <PageHeader title="Containers" action={<Input placeholder="Filter…" value={q} onChange={(e: any) => setQ(e.target.value)} className="w-56" />} />
+      <PageHeader
+        title="Containers"
+        action={<Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-56" />}
+      />
       <Card>
-        {allMerged.length === 0 ? (
+        {sortedItems.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Names')}>
-                      <span>Name</span>
-                      <SortSelect key="Names" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('State')}>
-                      <span>Status</span>
-                      <SortSelect key="State" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('stats.cpuPct')}>
-                      <span>CPU %</span>
-                      <SortSelect key="stats.cpuPct" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('stats.memUsage')}>
-                      <span>Memory</span>
-                      <SortSelect key="stats.memUsage" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Image')}>
-                      <span>Image</span>
-                      <SortSelect key="Image" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Ports')}>
-                      <span>Ports</span>
-                      <SortSelect key="Ports" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
+                  {th('Name', 'name')}
+                  {th('Status', 'displayStatus')}
+                  {th('CPU %', 'cpuPct')}
+                  {th('Memory', 'memUsage')}
+                  {th('Image', 'image')}
+                  {th('Ports', 'ports')}
                   <th className="pb-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {allMerged.map((c) => {
-                  const name = c.Names[0]?.replace(/^\//, '') ?? short(c.Id ?? '');
-                  const st = c.stats;
+                {sortedItems.map((c) => {
+                  const running = isRunningStatus(c.displayStatus);
+                  const op = ops.get(containerKey(c.id));
+                  const busy = isActive(op);
                   return (
-                    <tr key={c.Id} className="border-t border-slate-800">
+                    <tr key={c.id} className="border-t border-slate-800">
                       <td className="py-2">
-                        <Link to={`/containers/${c.Id ?? ''}`} className="font-medium text-cyan-300 hover:underline">
-                          {name}
+                        <Link to={`/containers/${c.id}`} className="font-medium text-cyan-300 hover:underline">
+                          {c.name}
                         </Link>
-                        <div className="text-xs text-slate-600">{short(c.Id, 18)}</div>
+                        <div className="text-xs text-slate-600">{short(c.id, 18)}</div>
                       </td>
                       <td className="py-2">
-                        <Badge tone={containerStatusTone(c._state, c._health)}>{c.displayStatus}</Badge>
+                        {op ? (
+                          <OpInline op={op} className="max-w-[12rem]" />
+                        ) : (
+                          <Badge tone={containerStatusTone(c.state, c.health)}>{c.displayStatus}</Badge>
+                        )}
                       </td>
-                      <td className="py-2 text-slate-400">{st?.cpuPct !== undefined ? `${st.cpuPct.toFixed(2)}%` : '—'}</td>
-                      <td className="py-2 text-slate-400">{st ? `${fmtSize(st.memUsage)} / ${fmtSize(st.memLimit)} (${st.memPct.toFixed(1)}%)` : '—'}</td>
-                      <td className="max-w-[220px] truncate py-2 text-slate-400">{c.Image}</td>
-                      <td className="py-2 text-xs text-slate-500">{c.Ports?.map((p: any) => p.PublicPort ? `${p.PublicPort}→${p.PrivatePort}/${p.Type}` : `${p.PrivatePort}/${p.Type}`).join(', ') || '—'}</td>
+                      <td className="py-2 text-slate-400">{c.stats ? `${c.stats.cpuPct.toFixed(2)}%` : '—'}</td>
+                      <td className="py-2 text-slate-400">
+                        {c.stats
+                          ? `${fmtSize(c.stats.memUsage)} / ${fmtSize(c.stats.memLimit)} (${c.stats.memPct.toFixed(1)}%)`
+                          : '—'}
+                      </td>
+                      <td className="max-w-[220px] truncate py-2 text-slate-400">{c.image}</td>
+                      <td className="py-2">
+                        <PortLinks ports={c.portList} />
+                      </td>
                       <td className="py-2">
                         <div className="flex justify-end gap-1">
-                          {canManage && (
-                            <>
-                              {c.displayStatus === 'running' || c.displayStatus === 'healthy' || c.displayStatus === 'unhealthy' ? (
-                                <>
-                                  <MiniBtn label="Stop" tone="danger" busy={busy === `${c.Id ?? ''}:stop`} onClick={() => void act(c.Id ?? '', 'stop')} />
-                                  <MiniBtn label="Restart" busy={busy === `${c.Id ?? ''}:restart`} onClick={() => void act(c.Id ?? '', 'restart')} />
-                                </>
-                              ) : (
-                                <MiniBtn label="Start" tone="success" busy={busy === `${c.Id ?? ''}:start`} onClick={() => void act(c.Id ?? '', 'start')} />
-                              )}
-                              {(c.displayStatus === 'running' || c.displayStatus === 'healthy' || c.displayStatus === 'unhealthy') && <MiniBtn label="Kill" tone="danger" busy={busy === `${c.Id ?? ''}:kill`} onClick={() => void act(c.Id ?? '', 'kill')} />}
-                            </>
-                          )}
-                          <Link to={`/containers/${c.Id ?? ''}`}><MiniBtn label="Logs" /></Link>
+                          {canManage &&
+                            (running ? (
+                              <>
+                                <MiniBtn
+                                  label="Stop"
+                                  tone="danger"
+                                  busy={busy && op?.action === 'stop'}
+                                  disabled={busy}
+                                  onClick={() => act(c.id, c.name, 'stop')}
+                                />
+                                <MiniBtn
+                                  label="Restart"
+                                  busy={busy && op?.action === 'restart'}
+                                  disabled={busy}
+                                  onClick={() => act(c.id, c.name, 'restart')}
+                                />
+                                <MiniBtn
+                                  label="Kill"
+                                  tone="danger"
+                                  busy={busy && op?.action === 'kill'}
+                                  disabled={busy}
+                                  onClick={() => act(c.id, c.name, 'kill')}
+                                />
+                              </>
+                            ) : (
+                              <MiniBtn
+                                label="Start"
+                                tone="success"
+                                busy={busy && op?.action === 'start'}
+                                disabled={busy}
+                                onClick={() => act(c.id, c.name, 'start')}
+                              />
+                            ))}
+                          <Link to={`/containers/${c.id}`}>
+                            <MiniBtn label="Logs" />
+                          </Link>
                         </div>
                       </td>
                     </tr>
@@ -186,22 +218,5 @@ export default function Containers() {
         )}
       </Card>
     </div>
-  );
-}
-
-export function MiniBtn({ label, onClick, tone = 'secondary', busy = false }: any) {
-  const tones: Record<string, string> = {
-    secondary: 'text-slate-300 hover:bg-slate-800 active:bg-slate-700',
-    danger: 'text-rose-400 hover:bg-rose-500/10 active:bg-rose-500/20',
-    success: 'text-emerald-400 hover:bg-emerald-500/10 active:bg-emerald-500/20'
-  };
-  return (
-    <button disabled={busy} onClick={onClick} className={`rounded px-2 py-1 text-xs font-medium transition-all duration-150 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950 ${tones[tone]} ${tone === 'danger' ? 'focus:ring-rose-500' : tone === 'success' ? 'focus:ring-emerald-500' : 'focus:ring-slate-500'}`}>
-      {busy ? (
-        <span className="flex items-center gap-1">
-          <svg className="animate-spin h-3 w-3" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" fill="none" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
-        </span>
-      ) : label}
-    </button>
   );
 }

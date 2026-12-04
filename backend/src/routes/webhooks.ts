@@ -5,23 +5,20 @@ import { unprocessable, notFound } from '../lib/errors';
 import { encryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import * as inboundRepo from '../db/repos/webhooks';
+import type { InboundConfig, InboundKind } from '../db/repos/webhooks';
+import type { OutboundWebhook } from '../db/repos/outbound';
+import { idParam, parseLimit } from '../lib/params';
 import * as outboundRepo from '../db/repos/outbound';
 import { findStackByName } from '../db/repos/stacks';
-import { audit } from '../audit';
+import { auditUser } from '../audit';
 import { notify, testWebhook } from '../notifications/dispatch';
 
-function sanitizeInboundConfig(kind: string, input: Record<string, any>): Record<string, any> {
-  const cfg: Record<string, any> = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (k === 'token' && kind === 'dockerhub' && typeof v === 'string' && v.length) {
-      cfg[k] = encryptSecret(v, config.appSecret);
-    } else if (k === 'env' && v && typeof v === 'object') {
-      cfg[k] = v;
-    } else {
-      cfg[k] = v;
-    }
+/** Encrypts the Docker Hub shared token before the config is stored; everything else is kept as-is. */
+function sanitizeInboundConfig(kind: InboundKind, input: InboundConfig): InboundConfig {
+  if (kind === 'dockerhub' && typeof input.token === 'string' && input.token.length) {
+    return { ...input, token: encryptSecret(input.token, config.appSecret) };
   }
-  return cfg;
+  return { ...input };
 }
 
 const inboundCreateSchema = z.object({
@@ -29,14 +26,14 @@ const inboundCreateSchema = z.object({
   name: z.string().min(1).max(100),
   stackName: z.string().min(1).max(64),
   secret: z.string().min(16).max(256).optional(),
-  config: z.record(z.any()).optional()
+  config: z.record(z.unknown()).optional()
 });
 
 const inboundUpdateSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   enabled: z.boolean().optional(),
   secret: z.string().min(16).max(256).optional(),
-  config: z.record(z.any()).optional()
+  config: z.record(z.unknown()).optional()
 });
 
 const outboundCreateSchema = z.object({
@@ -100,29 +97,36 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
       config: cfg,
       createdBy: admin.id
     });
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.inbound.create', resource: parsed.data.kind, resourceId: String(hook.id), ip: req.ip });
+    await auditUser(req, admin, {
+      action: 'webhook.inbound.create',
+      resource: parsed.data.kind,
+      resourceId: String(hook.id)
+    });
     return { ok: true, id: hook.id };
   });
 
   app.put('/api/webhooks/inbound/:id', async (req) => {
     const admin = requireAdmin(req);
-    const id = Number((req.params as any).id);
+    const { id } = idParam.parse(req.params);
     const parsed = inboundUpdateSchema.safeParse(req.body);
     if (!parsed.success) throw unprocessable('Invalid inbound webhook update');
     const existing = await inboundRepo.getInbound(id);
-    const patch: any = { name: parsed.data.name, enabled: parsed.data.enabled };
-    if (parsed.data.config !== undefined) patch.config = sanitizeInboundConfig(existing.kind, parsed.data.config);
-    if (parsed.data.secret) patch.secretHash = encryptSecret(parsed.data.secret, config.appSecret);
-    await inboundRepo.updateInbound(id, patch);
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.inbound.update', resourceId: String(id), ip: req.ip });
+    const { name, enabled, config: cfg, secret } = parsed.data;
+    await inboundRepo.updateInbound(id, {
+      name,
+      enabled,
+      ...(cfg !== undefined ? { config: sanitizeInboundConfig(existing.kind, cfg) } : {}),
+      ...(secret ? { secretHash: encryptSecret(secret, config.appSecret) } : {})
+    });
+    await auditUser(req, admin, { action: 'webhook.inbound.update', resourceId: String(id) });
     return { ok: true };
   });
 
   app.delete('/api/webhooks/inbound/:id', async (req) => {
     const admin = requireAdmin(req);
-    const id = Number((req.params as any).id);
+    const { id } = idParam.parse(req.params);
     await inboundRepo.deleteInbound(id);
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.inbound.delete', resourceId: String(id), ip: req.ip });
+    await auditUser(req, admin, { action: 'webhook.inbound.delete', resourceId: String(id) });
     return { ok: true };
   });
 
@@ -148,16 +152,16 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
       timeoutMs: parsed.data.timeoutMs ?? 10000,
       createdBy: admin.id
     });
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.outbound.create', resourceId: String(hook.id), ip: req.ip });
+    await auditUser(req, admin, { action: 'webhook.outbound.create', resourceId: String(hook.id) });
     return { ok: true, id: hook.id };
   });
 
   app.put('/api/webhooks/outbound/:id', async (req) => {
     const admin = requireAdmin(req);
-    const id = Number((req.params as any).id);
+    const { id } = idParam.parse(req.params);
     const parsed = outboundUpdateSchema.safeParse(req.body);
     if (!parsed.success) throw unprocessable('Invalid outbound webhook update');
-    const patch: any = {
+    const patch: Partial<OutboundWebhook> = {
       name: parsed.data.name,
       url: parsed.data.url,
       events: parsed.data.events,
@@ -167,32 +171,32 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
       timeout_ms: parsed.data.timeoutMs,
       enabled: parsed.data.enabled
     };
-    if (parsed.data.signingSecret) patch.signing_secret_hash = encryptSecret(parsed.data.signingSecret, config.appSecret);
+    if (parsed.data.signingSecret)
+      patch.signing_secret_hash = encryptSecret(parsed.data.signingSecret, config.appSecret);
     await outboundRepo.updateOutbound(id, patch);
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.outbound.update', resourceId: String(id), ip: req.ip });
+    await auditUser(req, admin, { action: 'webhook.outbound.update', resourceId: String(id) });
     return { ok: true };
   });
 
   app.delete('/api/webhooks/outbound/:id', async (req) => {
     const admin = requireAdmin(req);
-    const id = Number((req.params as any).id);
+    const { id } = idParam.parse(req.params);
     await outboundRepo.deleteOutbound(id);
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.outbound.delete', resourceId: String(id), ip: req.ip });
+    await auditUser(req, admin, { action: 'webhook.outbound.delete', resourceId: String(id) });
     return { ok: true };
   });
 
   app.post('/api/webhooks/outbound/:id/test', async (req) => {
     const admin = requireAdmin(req);
-    const id = Number((req.params as any).id);
+    const { id } = idParam.parse(req.params);
     const res = await testWebhook(id);
-    await audit({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, action: 'webhook.outbound.test', resourceId: String(id), ip: req.ip, detail: res });
+    await auditUser(req, admin, { action: 'webhook.outbound.test', resourceId: String(id), detail: res });
     return res;
   });
 
   app.get('/api/webhooks/deliveries', async (req) => {
     requireAdmin(req);
-    const limit = Math.min(Math.max(Number((req.query as any).limit) || 100, 10), 500);
-    return { deliveries: await outboundRepo.listDeliveries(limit) };
+    return { deliveries: await outboundRepo.listDeliveries(parseLimit(req.query, 100, 500)) };
   });
 
   app.post('/api/webhooks/notify-test', async (req) => {

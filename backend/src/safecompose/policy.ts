@@ -32,8 +32,18 @@ const ABS_PATH_RE = /^(?:\/|~)/;
 const DOT_PATH_RE = /^(?:\.{1,2}\/)/;
 const DOCKER_SOCK = /var\/run\/docker\.sock|\/\.docker\//;
 
-function isPlainObject(v: unknown): v is Record<string, any> {
+function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** Safely walks a nested path through parsed YAML, returning undefined if any step is not a mapping. */
+function dig(v: unknown, ...keys: string[]): unknown {
+  let cur = v;
+  for (const k of keys) {
+    if (!isPlainObject(cur)) return undefined;
+    cur = cur[k];
+  }
+  return cur;
 }
 
 export function parseImageRef(image: string): { registry: string | null; repository: string; tag: string | null } {
@@ -55,7 +65,14 @@ export function parseImageRef(image: string): { registry: string | null; reposit
   let tag: string | null = null;
   const at = repoRest.lastIndexOf('@');
   if (at >= 0) {
-    return { registry, repository: repoRest.slice(0, at), tag: repoRest.slice(at + 1).split(':').pop()! };
+    return {
+      registry,
+      repository: repoRest.slice(0, at),
+      tag: repoRest
+        .slice(at + 1)
+        .split(':')
+        .pop()!
+    };
   }
   const colon = repoRest.lastIndexOf(':');
   if (colon > 0 && !repoRest.slice(colon + 1).includes('/')) {
@@ -79,7 +96,7 @@ function hostOf(url: string): string {
 }
 
 function isAllowedRegistry(image: string, ctx: PolicyContext): boolean {
-  const { registry, repository } = parseImageRef(image);
+  const { registry } = parseImageRef(image);
   if (registry === '__prohibited__') return false;
   if (registry && registry.startsWith('__')) return false;
   const host = registry ? hostOf(registry) : 'docker.io';
@@ -89,7 +106,10 @@ function isAllowedRegistry(image: string, ctx: PolicyContext): boolean {
   return custom.some((c) => c === host || (host.startsWith(c) && host[c.length] === '/'));
 }
 
-export interface HostPort { from: number; to: number }
+export interface HostPort {
+  from: number;
+  to: number;
+}
 
 function extractHostPorts(portSpec: unknown): HostPort[] {
   const out: HostPort[] = [];
@@ -107,8 +127,8 @@ function extractHostPorts(portSpec: unknown): HostPort[] {
     }
     return out;
   }
-  if (portSpec && typeof portSpec === 'object' && 'published' in (portSpec as any)) {
-    const published = (portSpec as any).published;
+  if (isPlainObject(portSpec) && 'published' in portSpec) {
+    const published = portSpec.published;
     if (typeof published === 'number') out.push({ from: published, to: published });
     else if (typeof published === 'string') {
       const m = published.match(/^(\d{1,5})(?:-(\d{1,5}))?$/);
@@ -128,14 +148,17 @@ function isDangerousPath(p: string): boolean {
   return ABS_PATH_RE.test(p) || DOT_PATH_RE.test(p) || p.split('/').includes('..') || DOCKER_SOCK.test(p);
 }
 
-function validateVolumes(service: Record<string, any>, serviceName: string, out: PolicyIssue[]): void {
+function validateVolumes(service: Record<string, unknown>, serviceName: string, out: PolicyIssue[]): void {
   const vols = service.volumes;
   if (!Array.isArray(vols)) return;
   vols.forEach((v, idx) => {
     if (typeof v === 'string') {
       const src = v.split(':')[0];
       if (src && (ABS_PATH_RE.test(src) || DOT_PATH_RE.test(src) || DOCKER_SOCK.test(src))) {
-        out.push({ service: serviceName, message: `volume #${idx} is a host bind mount ('${src}'), which is not allowed` });
+        out.push({
+          service: serviceName,
+          message: `volume #${idx} is a host bind mount ('${src}'), which is not allowed`
+        });
       }
       return;
     }
@@ -152,15 +175,27 @@ function validateVolumes(service: Record<string, any>, serviceName: string, out:
   });
 }
 
-function validateResources(service: Record<string, any>, serviceName: string, ctx: PolicyContext, out: PolicyIssue[]): void {
+function validateResources(
+  service: Record<string, unknown>,
+  serviceName: string,
+  ctx: PolicyContext,
+  out: PolicyIssue[]
+): void {
   if (ctx.trusted) return;
-  const hasMemLimit = `mem_limit` in service || service.deploy?.resources?.limits?.memory;
-  const hasCpuLimit = `cpus` in service || service.deploy?.resources?.limits?.cpus;
+  const hasMemLimit = 'mem_limit' in service || !!dig(service, 'deploy', 'resources', 'limits', 'memory');
+  const hasCpuLimit = 'cpus' in service || !!dig(service, 'deploy', 'resources', 'limits', 'cpus');
   if (!hasMemLimit) {
-    out.push({ service: serviceName, message: 'service must define a memory limit (mem_limit or deploy.resources.limits.memory); set stack trusted to bypass' });
+    out.push({
+      service: serviceName,
+      message:
+        'service must define a memory limit (mem_limit or deploy.resources.limits.memory); set stack trusted to bypass'
+    });
   }
   if (!hasCpuLimit) {
-    out.push({ service: serviceName, message: 'service must define a CPU limit (cpus or deploy.resources.limits.cpus); set stack trusted to bypass' });
+    out.push({
+      service: serviceName,
+      message: 'service must define a CPU limit (cpus or deploy.resources.limits.cpus); set stack trusted to bypass'
+    });
   }
 }
 
@@ -173,16 +208,16 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
   let doc: unknown;
   try {
     doc = parseYaml(yamlText, { maxAliasCount: 50 });
-  } catch (err: any) {
-    issues.push({ service: null, message: `YAML parse error: ${err.message}` });
+  } catch (err) {
+    issues.push({ service: null, message: `YAML parse error: ${err instanceof Error ? err.message : String(err)}` });
     return { issues };
   }
   if (!isPlainObject(doc)) {
     issues.push({ service: null, message: 'compose file must be a mapping' });
     return { issues };
   }
-  const services: Record<string, any> | undefined = doc.services;
-  if (!services || !isPlainObject(services) || Object.keys(services).length === 0) {
+  const services = doc.services;
+  if (!isPlainObject(services) || Object.keys(services).length === 0) {
     issues.push({ service: null, message: 'compose file must define at least one service' });
     return { issues };
   }
@@ -194,15 +229,21 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
     if (ctx.trusted) continue;
 
     if (svc.privileged === true) issues.push({ service: name, message: `${point}: ${DANGEROUS_KEYS.privileged}` });
-    if (Array.isArray(svc.cap_add) && svc.cap_add.length) issues.push({ service: name, message: `${point}: cap_add is not allowed in the safe policy` });
-    if (Array.isArray(svc.security_opt) && svc.security_opt.length) issues.push({ service: name, message: `${point}: security_opt is not allowed in the safe policy` });
-    if (Array.isArray(svc.devices) && svc.devices.length) issues.push({ service: name, message: `${point}: host devices are not allowed` });
-    if (Array.isArray(svc.device_requests) && svc.device_requests.length) issues.push({ service: name, message: `${point}: device requests are not allowed` });
+    if (Array.isArray(svc.cap_add) && svc.cap_add.length)
+      issues.push({ service: name, message: `${point}: cap_add is not allowed in the safe policy` });
+    if (Array.isArray(svc.security_opt) && svc.security_opt.length)
+      issues.push({ service: name, message: `${point}: security_opt is not allowed in the safe policy` });
+    if (Array.isArray(svc.devices) && svc.devices.length)
+      issues.push({ service: name, message: `${point}: host devices are not allowed` });
+    if (Array.isArray(svc.device_requests) && svc.device_requests.length)
+      issues.push({ service: name, message: `${point}: device requests are not allowed` });
     if (Array.isArray(svc.group_add) && svc.group_add.some((g) => Number(g) === 0 || String(g) === 'root')) {
       issues.push({ service: name, message: `${point}: adding group 0 (root) is not allowed` });
     }
-    if (svc.userns_mode === 'host') issues.push({ service: name, message: `${point}: host user namespace is not allowed` });
-    if (svc.runtime && svc.runtime !== 'runc' && svc.runtime !== '') issues.push({ service: name, message: `${point}: custom runtime '${svc.runtime}' is not allowed` });
+    if (svc.userns_mode === 'host')
+      issues.push({ service: name, message: `${point}: host user namespace is not allowed` });
+    if (svc.runtime && svc.runtime !== 'runc' && svc.runtime !== '')
+      issues.push({ service: name, message: `${point}: custom runtime '${svc.runtime}' is not allowed` });
 
     for (const rule of DANGEROUS_HOST_MODES) {
       const val = svc[rule.key];
@@ -215,8 +256,15 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
 
     if (svc.build !== undefined) {
       if (!ctx.allowBuild) {
-        issues.push({ service: name, message: `${point}: build is disabled for this stack (admin must enable allow_build)` });
-      } else if (isPlainObject(svc.build) && typeof svc.build.context === 'string' && isDangerousPath(svc.build.context)) {
+        issues.push({
+          service: name,
+          message: `${point}: build is disabled for this stack (admin must enable allow_build)`
+        });
+      } else if (
+        isPlainObject(svc.build) &&
+        typeof svc.build.context === 'string' &&
+        isDangerousPath(svc.build.context)
+      ) {
         issues.push({ service: name, message: `${point}: build context must be a relative path inside the project` });
       }
     }
@@ -248,14 +296,16 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
     if (svc.env_file !== undefined) {
       const files = Array.isArray(svc.env_file) ? svc.env_file : [svc.env_file];
       for (const f of files) {
-        const path = typeof f === 'string' ? f : isPlainObject(f) ? f.path : '';
-        if (path && isDangerousPath(path)) issues.push({ service: name, message: `${point}: env_file must be a relative path inside the project` });
+        const path = typeof f === 'string' ? f : typeof dig(f, 'path') === 'string' ? (dig(f, 'path') as string) : '';
+        if (path && isDangerousPath(path))
+          issues.push({ service: name, message: `${point}: env_file must be a relative path inside the project` });
       }
     }
 
     validateResources(svc, name, ctx, issues);
 
-    if (svc.extends && typeof svc.extends === 'object' && typeof svc.extends.file === 'string' && isDangerousPath(svc.extends.file)) {
+    const extendsFile = dig(svc, 'extends', 'file');
+    if (typeof extendsFile === 'string' && isDangerousPath(extendsFile)) {
       issues.push({ service: name, message: `${point}: extends file must be relative and inside the project` });
     }
   }
@@ -266,7 +316,10 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
     if (isPlainObject(top)) {
       for (const [sname, sval] of Object.entries(top)) {
         if (isPlainObject(sval) && typeof sval.file === 'string' && isDangerousPath(sval.file)) {
-          issues.push({ service: null, message: `${kind}.${sname}: file source must be a relative path inside the project` });
+          issues.push({
+            service: null,
+            message: `${kind}.${sname}: file source must be a relative path inside the project`
+          });
         }
       }
     }
@@ -275,7 +328,7 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
   return { issues };
 }
 
-function asService(v: unknown): Record<string, any> {
+function asService(v: unknown): Record<string, unknown> {
   return isPlainObject(v) ? v : {};
 }
 
@@ -283,6 +336,6 @@ export function manifestIssuesToMessage(issues: PolicyIssue[]): string {
   return issues.map((i) => `- ${i.message}`).join('\n');
 }
 
-export function parseManifest(yamlText: string): any {
+export function parseManifest(yamlText: string): unknown {
   return parseYaml(yamlText, { maxAliasCount: 50 });
 }

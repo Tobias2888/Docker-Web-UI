@@ -1,47 +1,48 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { api, short } from '../api';
-import { useAuth } from '../auth';
-import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast, EmptyState } from '../ui';
+import { useParams } from 'react-router-dom';
+import { api, errorMessage, short, wsUrl } from '../api';
+import { usePermissions } from '../auth';
+import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast } from '../ui';
 import { useContainerLogs } from '../ws';
+import { inspectPortMappings, PortLinks } from '../ports';
+import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
+import type { ContainerInspect } from '../types';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
-  const { user } = useAuth();
-  const [insp, setInsp] = useState<any>(null);
-  const [busy, setBusy] = useState(false);
-  const canManage = user?.role === 'admin' || user?.role === 'global_operator';
-  const isAdmin = user?.role === 'admin';
-  const { lines } = useContainerLogs(id);
+  const { canManage, isAdmin } = usePermissions();
+  const [insp, setInsp] = useState<ContainerInspect | null>(null);
+  const { lines, connected } = useContainerLogs(id);
 
   async function load() {
     try {
-      const r = await api.get<any>(`/api/containers/${id}`);
-      setInsp(r);
-    } catch {}
+      setInsp(await api.get<ContainerInspect>(`/api/containers/${id}`));
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
   }
 
   useEffect(() => {
     void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when the id changes
   }, [id]);
 
-  async function act(action: string) {
-    setBusy(true);
-    try {
-      await api.post(`/api/containers/${id}/${action}`);
-      await load();
-    } catch (e: any) {
-      toast(e.message, 'error');
-    } finally {
-      setBusy(false);
-    }
+  const ops = useOps();
+  const op = ops.get(containerKey(id));
+  const busy = isActive(op);
+  useRefreshWhileRunning(busy, () => void load());
+
+  function act(action: 'start' | 'stop' | 'restart') {
+    const label = insp?.Name?.replace(/^\//, '') ?? short(id);
+    void ops.run(containerOp(id, label, action, () => void load()));
   }
 
   if (!insp) return <Spinner label="Loading container…" />;
 
   const name = insp.Name?.replace(/^\//, '') ?? short(id);
   const state = insp.State?.Status;
-  const labels = insp.Config?.Labels ?? {};
+  const labels = Object.entries(insp.Config?.Labels ?? {});
+  const ports = inspectPortMappings(insp.NetworkSettings?.Ports);
 
   return (
     <div className="space-y-4">
@@ -51,58 +52,80 @@ export default function ContainerDetail() {
         action={
           <div className="flex items-center gap-2">
             <Badge tone={stateTone(state)}>{state ?? 'unknown'}</Badge>
-            {canManage && (
-              <>
-                {state === 'running' ? (
-                  <>
-                    <Button variant="secondary" onClick={() => void act('stop')} loading={busy}>Stop</Button>
-                    <Button variant="secondary" onClick={() => void act('restart')} loading={busy}>Restart</Button>
-                  </>
-                ) : (
-                  <Button variant="success" onClick={() => void act('start')} loading={busy}>Start</Button>
-                )}
-              </>
-            )}
+            {canManage &&
+              (state === 'running' ? (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => act('stop')}
+                    loading={busy && op?.action === 'stop'}
+                    disabled={busy}
+                  >
+                    Stop
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => act('restart')}
+                    loading={busy && op?.action === 'restart'}
+                    disabled={busy}
+                  >
+                    Restart
+                  </Button>
+                </>
+              ) : (
+                <Button variant="success" onClick={() => act('start')} loading={busy} disabled={busy}>
+                  Start
+                </Button>
+              ))}
           </div>
         }
       />
 
+      {op && (
+        <Card>
+          <OpInline op={op} />
+        </Card>
+      )}
+
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title="Info">
           <dl className="space-y-1.5 text-sm">
-            <Row k="Image" v={insp.Config?.Image} />
-            <Row k="Created" v={new Date(insp.Created * 1000).toLocaleString()} />
-            <Row k="Restart policy" v={insp.HostConfig?.RestartPolicy?.Name} />
-            <Row k="Memory limit" v={insp.HostConfig?.Memory ? `${(insp.HostConfig.Memory / 1024 / 1024).toFixed(0)}MB` : 'unlimited'} />
-            <Row k="Pid" v={String(insp.State?.Pid ?? '—')} />
-            <Row k="Exit code" v={String(insp.State?.ExitCode ?? '—')} />
+            <InfoRow label="Image" value={insp.Config?.Image} />
+            <InfoRow label="Created" value={new Date(insp.Created).toLocaleString()} />
+            <InfoRow label="Restart policy" value={insp.HostConfig?.RestartPolicy?.Name} />
+            <InfoRow
+              label="Memory limit"
+              value={insp.HostConfig?.Memory ? `${(insp.HostConfig.Memory / 1024 / 1024).toFixed(0)}MB` : 'unlimited'}
+            />
+            <InfoRow label="Pid" value={String(insp.State?.Pid ?? '—')} />
+            <InfoRow label="Exit code" value={String(insp.State?.ExitCode ?? '—')} />
           </dl>
         </Card>
         <Card title="Labels & network">
           <div className="mb-3 space-y-1">
-            {Object.entries(labels).length === 0 ? (
+            {labels.length === 0 ? (
               <p className="text-xs text-slate-600">No labels</p>
             ) : (
-              Object.entries(labels).map(([k, v]) => (
+              labels.map(([k, v]) => (
                 <div key={k} className="text-xs">
-                  <span className="text-slate-500">{k}:</span> <span className="text-slate-300">{String(v)}</span>
+                  <span className="text-slate-500">{k}:</span> <span className="text-slate-300">{v}</span>
                 </div>
               ))
             )}
           </div>
-          <div className="text-xs text-slate-500">
-            Ports: {insp.NetworkSettings?.Ports ? Object.entries(insp.NetworkSettings.Ports).map(([pk, pv]: any) => `${pk}:${pv?.map((p: any) => p.HostPort).join(',')}`).join(' · ') : '—'}
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            Ports: <PortLinks ports={ports} />
           </div>
         </Card>
       </div>
 
-      <Card title="Live logs" action={<Link to={`/containers/${id}`}><Button variant="ghost" className="text-xs">Refresh</Button></Link>}>
+      <Card title="Live logs" action={connected ? <Badge tone="green">connected</Badge> : <Badge>connecting…</Badge>}>
         <div className="max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs leading-relaxed">
           {lines.length === 0 ? (
-            <span className="text-slate-600">Connecting to log stream…</span>
+            <span className="text-slate-600">{connected ? 'No log output yet.' : 'Connecting to log stream…'}</span>
           ) : (
             lines.map((l, i) => (
-              <div key={i} className={l.s === 'stderr' ? 'text-rose-300 whitespace-pre-wrap' : 'text-emerald-300 whitespace-pre-wrap'}>
+              <div key={i} className={`whitespace-pre-wrap ${l.s === 'stderr' ? 'text-rose-300' : 'text-emerald-300'}`}>
                 {l.d}
               </div>
             ))
@@ -110,7 +133,7 @@ export default function ContainerDetail() {
         </div>
       </Card>
 
-      {canManage && isAdmin && (
+      {isAdmin && (
         <Card title="Terminal (admin)">
           <TerminalMount containerId={id} />
         </Card>
@@ -119,45 +142,52 @@ export default function ContainerDetail() {
   );
 }
 
-function Row({ k, v }: { k: string; v: any }) {
+function InfoRow({ label, value }: { label: string; value: string | undefined }) {
   return (
     <div className="flex justify-between gap-4 border-b border-slate-800 pb-1.5">
-      <dt className="text-slate-500">{k}</dt>
-      <dd className="text-right font-medium text-slate-200">{v ?? '—'}</dd>
+      <dt className="text-slate-500">{label}</dt>
+      <dd className="text-right font-medium text-slate-200">{value ?? '—'}</dd>
     </div>
   );
 }
 
+type TerminalMsg = { t: 'o'; d?: string } | { t: 'err'; d?: string } | { t: 'c' };
+
 function TerminalMount({ containerId }: { containerId: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [connected, setConnected] = useState(false);
-  const termRef = useRef<{ dispose: () => void } | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    if (!hostRef.current) return;
+    const host = hostRef.current;
+    if (!host) return;
+    // xterm is loaded lazily; the cleanup must still run if we unmount before it has loaded.
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+
     void (async () => {
-      const { Terminal } = await import('@xterm/xterm');
-      const { FitAddon } = await import('@xterm/addon-fit');
+      const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
+      if (disposed) return;
       const term = new Terminal({ fontSize: 12, theme: { background: '#020617' } });
       const fit = new FitAddon();
       term.loadAddon(fit);
-      term.open(hostRef.current!);
+      term.open(host);
       fit.fit();
-      termRef.current = term;
 
-      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-      const ws = new WebSocket(`${proto}${location.host}/api/ws/terminal?container=${encodeURIComponent(containerId)}`);
-      wsRef.current = ws;
+      const ws = new WebSocket(wsUrl(`/api/ws/terminal?container=${encodeURIComponent(containerId)}`));
+      const send = (msg: object) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+      };
+      const sendSize = () => send({ t: 'r', w: term.cols, h: term.rows });
       ws.onopen = () => {
         setConnected(true);
-        term.onData((d) => ws.send(JSON.stringify({ t: 'd', d })));
-        term.onResize(({ cols, rows }) => ws.send(JSON.stringify({ t: 'r', c: cols, h: rows })));
+        sendSize();
       };
+      const dataSub = term.onData((d) => send({ t: 'd', d }));
+      const resizeSub = term.onResize(sendSize);
       ws.onmessage = (ev) => {
-        let msg: any;
+        let msg: TerminalMsg;
         try {
-          msg = JSON.parse(ev.data as string);
+          msg = JSON.parse(ev.data as string) as TerminalMsg;
         } catch {
           return;
         }
@@ -167,15 +197,21 @@ function TerminalMount({ containerId }: { containerId: string }) {
       };
       ws.onclose = () => setConnected(false);
       const ro = new ResizeObserver(() => fit.fit());
-      ro.observe(hostRef.current!);
+      ro.observe(host);
 
-      return () => {
+      cleanup = () => {
         ro.disconnect();
+        dataSub.dispose();
+        resizeSub.dispose();
         ws.close();
         term.dispose();
       };
     })();
-    return () => {};
+
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
   }, [containerId]);
 
   return (

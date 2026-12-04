@@ -1,0 +1,457 @@
+/**
+ * Tracks long-running start/stop/restart operations so the UI can show a progress bar
+ * until containers have *really* reached the target state (stopped, or running and healthy),
+ * not just until the HTTP request returned.
+ *
+ * Operations live in a provider above the routes, so they keep running (and stay visible
+ * in the tray) when the user navigates to another page.
+ */
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { api, errorMessage } from './api';
+import type { ContainerInspect, JobEvent, StackContainer } from './types';
+
+/** `pull` is a deploy (compose up) that re-pulls every image first. */
+export type OpAction = 'start' | 'stop' | 'restart' | 'kill' | 'up' | 'pull' | 'down';
+export type OpStatus = 'running' | 'done' | 'failed';
+
+export interface Op {
+  key: string;
+  /** What is being acted on, e.g. a container or stack name. */
+  label: string;
+  action: OpAction;
+  status: OpStatus;
+  /** Current step, e.g. "Waiting for healthcheck…". */
+  phase: string;
+  /** 0..1 */
+  progress: number;
+  startedAt: number;
+  error?: string;
+}
+
+/** Result of one poll of the target's state. */
+export interface OpCheck {
+  /** Units that reached the target state. */
+  done: number;
+  total: number;
+  /** Set when a unit can no longer reach the target state (e.g. exited right after start). */
+  failed?: string;
+  /** Shown while waiting, e.g. "Waiting for healthcheck (1 of 3)". */
+  waiting?: string;
+  /** Appended to the final "Started" message, e.g. "1 one-shot container exited". */
+  note?: string;
+}
+
+export interface OpSpec {
+  key: string;
+  label: string;
+  action: OpAction;
+  /** Performs the action. Resolves when the server reports it finished. */
+  perform: () => Promise<void>;
+  /** Polls the real state. `settling` is true once the action itself has returned. */
+  check: (settling: boolean) => Promise<OpCheck>;
+  /** Whether `check` is meaningful while `perform` is still in flight (false for restart: still "running"). */
+  checkDuringPerform?: boolean;
+  /** Typical duration in ms, drives the bar while there is no measurable progress. */
+  expectedMs?: number;
+  /** Called once the operation is finished, successfully or not. */
+  onSettled?: () => void;
+}
+
+const POLL_MS = 700;
+/** How long to wait after the action returned for the target state (e.g. healthcheck). */
+const SETTLE_TIMEOUT_MS = 120_000;
+const DONE_LINGER_MS = 2500;
+
+const PRESENT: Record<OpAction, string> = {
+  start: 'Starting',
+  stop: 'Stopping',
+  restart: 'Restarting',
+  kill: 'Killing',
+  up: 'Deploying',
+  pull: 'Pulling images & deploying',
+  down: 'Taking down'
+};
+const PAST: Record<OpAction, string> = {
+  start: 'Started',
+  stop: 'Stopped',
+  restart: 'Restarted',
+  kill: 'Killed',
+  up: 'Deployed',
+  pull: 'Pulled & deployed',
+  down: 'Taken down'
+};
+
+interface OpsContextValue {
+  ops: Op[];
+  run: (spec: OpSpec) => Promise<boolean>;
+  get: (key: string) => Op | undefined;
+  dismiss: (key: string) => void;
+}
+
+const OpsContext = createContext<OpsContextValue | null>(null);
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Time-based progress that approaches `cap` but never reaches it. */
+const creep = (elapsed: number, expected: number, cap: number) => cap * (1 - Math.exp(-elapsed / expected));
+
+export function OpsProvider({ children }: { children: ReactNode }) {
+  const [ops, setOps] = useState<Op[]>([]);
+  const active = useRef(new Set<string>());
+
+  const patch = useCallback((key: string, p: Partial<Op>) => {
+    setOps((prev) =>
+      prev.map((o) => (o.key === key ? { ...o, ...p, progress: Math.max(o.progress, p.progress ?? 0) } : o))
+    );
+  }, []);
+
+  const dismiss = useCallback((key: string) => setOps((prev) => prev.filter((o) => o.key !== key)), []);
+
+  const run = useCallback(
+    async (spec: OpSpec): Promise<boolean> => {
+      if (active.current.has(spec.key)) return false;
+      active.current.add(spec.key);
+      const startedAt = Date.now();
+      const expected = spec.expectedMs ?? (spec.action === 'stop' || spec.action === 'restart' ? 6000 : 3000);
+      setOps((prev) => [
+        ...prev.filter((o) => o.key !== spec.key),
+        {
+          key: spec.key,
+          label: spec.label,
+          action: spec.action,
+          status: 'running',
+          phase: `${PRESENT[spec.action]}…`,
+          progress: 0.03,
+          startedAt
+        }
+      ]);
+
+      let performed = false;
+      let performError: unknown = null;
+      const performing = spec
+        .perform()
+        .then(() => {
+          performed = true;
+        })
+        .catch((e: unknown) => {
+          performError = e;
+        });
+
+      let ok = false;
+      try {
+        // Phase 1: the action itself. Show measured progress where we can, time-based otherwise.
+        while (!performed && performError === null) {
+          let measured = 0;
+          let waiting: string | undefined;
+          if (spec.checkDuringPerform) {
+            try {
+              const c = await spec.check(false);
+              if (c.total > 0) measured = (c.done / c.total) * 0.85;
+              waiting = c.total > 1 ? `${PRESENT[spec.action]}… ${c.done} of ${c.total}` : undefined;
+            } catch {
+              // transient, keep going
+            }
+          }
+          patch(spec.key, {
+            progress: Math.max(measured, creep(Date.now() - startedAt, expected, 0.7)),
+            phase: waiting ?? `${PRESENT[spec.action]}…`
+          });
+          await Promise.race([performing, sleep(POLL_MS)]);
+        }
+        if (performError !== null) throw performError;
+
+        // Phase 2: wait until the state is really reached (e.g. the healthcheck passed).
+        const settleStart = Date.now();
+        let note: string | undefined;
+        for (;;) {
+          let c: OpCheck | null = null;
+          try {
+            c = await spec.check(true);
+          } catch {
+            // transient
+          }
+          if (c?.failed) throw new Error(c.failed);
+          if (c && c.done >= c.total) {
+            note = c.note;
+            break;
+          }
+          if (Date.now() - settleStart > SETTLE_TIMEOUT_MS) {
+            throw new Error(c?.waiting ? `Timed out: ${c.waiting}` : 'Timed out waiting for the target state');
+          }
+          const measured = c && c.total > 0 ? 0.7 + (c.done / c.total) * 0.25 : 0.7;
+          patch(spec.key, {
+            progress: Math.max(measured, 0.7 + creep(Date.now() - settleStart, 15_000, 0.28)),
+            phase: c?.waiting ?? 'Verifying…'
+          });
+          await sleep(POLL_MS);
+        }
+        ok = true;
+        patch(spec.key, {
+          status: 'done',
+          progress: 1,
+          phase: note ? `${PAST[spec.action]} · ${note}` : PAST[spec.action]
+        });
+        setTimeout(() => {
+          setOps((prev) =>
+            prev.filter((o) => !(o.key === spec.key && o.status === 'done' && o.startedAt === startedAt))
+          );
+        }, DONE_LINGER_MS);
+      } catch (e) {
+        patch(spec.key, { status: 'failed', phase: 'Failed', error: errorMessage(e) });
+      } finally {
+        active.current.delete(spec.key);
+        spec.onSettled?.();
+      }
+      return ok;
+    },
+    [patch]
+  );
+
+  const value = useMemo<OpsContextValue>(
+    () => ({ ops, run, dismiss, get: (key) => ops.find((o) => o.key === key) }),
+    [ops, run, dismiss]
+  );
+
+  return (
+    <OpsContext.Provider value={value}>
+      {children}
+      <OpsTray ops={ops} onDismiss={dismiss} />
+    </OpsContext.Provider>
+  );
+}
+
+export function useOps(): OpsContextValue {
+  const ctx = useContext(OpsContext);
+  if (!ctx) throw new Error('useOps must be used inside <OpsProvider>');
+  return ctx;
+}
+
+/** Whether an op is in progress (a finished or failed op does not block new actions). */
+export const isActive = (op: Op | undefined) => op?.status === 'running';
+
+// ---------- op specs ----------
+
+export const containerKey = (id: string) => `container:${id.slice(0, 12)}`;
+
+type ContainerAction = 'start' | 'stop' | 'restart' | 'kill';
+
+function reached(action: OpAction, state: string, health: string | null | undefined): boolean {
+  if (action === 'stop' || action === 'kill' || action === 'down') return state !== 'running' && state !== 'restarting';
+  return state === 'running' && health !== 'starting';
+}
+
+/** A single container action, finished once the container is stopped, or running and healthy. */
+export function containerOp(id: string, name: string, action: ContainerAction, onSettled?: () => void): OpSpec {
+  return {
+    key: containerKey(id),
+    label: name,
+    action,
+    perform: async () => {
+      await api.post(`/api/containers/${id}/${action}`);
+    },
+    checkDuringPerform: false,
+    check: async () => {
+      // A kill is immediate; with a restart policy Docker may bring the container right back, which is expected.
+      if (action === 'kill') return { done: 1, total: 1 };
+      const insp = await api.get<ContainerInspect>(`/api/containers/${id}`);
+      const state = insp.State?.Status ?? 'unknown';
+      const health = insp.State?.Health?.Status ?? null;
+      const wantsRunning = action === 'start' || action === 'restart';
+      if (wantsRunning && (state === 'exited' || state === 'dead')) {
+        return { done: 0, total: 1, failed: `${name} exited right after starting (exit code ${insp.State?.ExitCode})` };
+      }
+      if (wantsRunning && state === 'restarting') {
+        return { done: 0, total: 1, failed: `${name} keeps crashing (Docker is restarting it)` };
+      }
+      if (wantsRunning && health === 'unhealthy') {
+        return { done: 0, total: 1, failed: `${name} is running but unhealthy` };
+      }
+      return {
+        done: reached(action, state, health) ? 1 : 0,
+        total: 1,
+        waiting: health === 'starting' ? 'Waiting for healthcheck…' : state === 'restarting' ? 'Restarting…' : undefined
+      };
+    },
+    onSettled
+  };
+}
+
+/**
+ * Counts how many of a stack's containers reached the target state.
+ * Once the action has returned, containers that exited again are left out: stacks often have
+ * one-shot containers (init, migrations) that exit by design, so they must not block or fail the op.
+ */
+function stackCheck(action: OpAction, all: StackContainer[], settling: boolean): OpCheck {
+  const wantsRunning = action === 'start' || action === 'restart' || action === 'up' || action === 'pull';
+  const exited = all.filter((c) => c.state === 'exited' || c.state === 'dead');
+  const containers = wantsRunning && settling ? all.filter((c) => !exited.includes(c)) : all;
+  const total = containers.length;
+  const done = containers.filter((c) => reached(action, c.state, c.health)).length;
+  const note =
+    wantsRunning && settling && exited.length
+      ? `${exited.length} container${exited.length > 1 ? 's' : ''} exited (${exited.map((c) => c.name).join(', ')})`
+      : undefined;
+  if (wantsRunning) {
+    const looping = settling ? containers.find((c) => c.state === 'restarting') : undefined;
+    if (looping) return { done, total, failed: `${looping.name} keeps crashing (Docker is restarting it)` };
+    const unhealthy = containers.find((c) => c.health === 'unhealthy');
+    if (unhealthy) return { done, total, failed: `${unhealthy.name} is unhealthy` };
+    const healthWaiting = containers.filter((c) => c.state === 'running' && c.health === 'starting').length;
+    if (healthWaiting) return { done, total, note, waiting: `Waiting for healthcheck (${done} of ${total} ready)` };
+  }
+  return { done, total, note, waiting: `${done} of ${total} containers ready` };
+}
+
+export const externalStackKey = (name: string) => `xstack:${name}`;
+
+/** start/stop/restart of all containers of a compose project created outside this app. */
+export function externalStackOp(name: string, action: 'start' | 'stop' | 'restart', onSettled?: () => void): OpSpec {
+  const base = `/api/external-stacks/${encodeURIComponent(name)}`;
+  return {
+    key: externalStackKey(name),
+    label: name,
+    action,
+    perform: async () => {
+      await api.post(`${base}/${action}`);
+    },
+    checkDuringPerform: action !== 'restart',
+    expectedMs: action === 'start' ? 4000 : 8000,
+    check: async (settling) =>
+      stackCheck(action, (await api.get<{ containers: StackContainer[] }>(base)).containers, settling),
+    onSettled
+  };
+}
+
+export const stackKey = (name: string) => `stack:${name}`;
+
+/** compose up/down of a managed stack: waits for the deploy job, then for the containers. */
+export function stackDeployOp(
+  name: string,
+  action: 'up' | 'down',
+  opts: { onSettled?: () => void; onJobStarted?: () => void; pullAll?: boolean } = {}
+): OpSpec {
+  const pull = action === 'up' ? (opts.pullAll ? 'always' : 'missing') : undefined;
+  return {
+    key: stackKey(name),
+    label: name,
+    action: opts.pullAll ? 'pull' : action,
+    perform: async () => {
+      await api.post(`/api/stacks/${name}/deploy`, { action, pull });
+      opts.onJobStarted?.();
+      await new Promise<void>((resolve, reject) => {
+        const es = new EventSource(`/api/stacks/${name}/stream`);
+        es.onmessage = (ev) => {
+          const msg = JSON.parse(ev.data as string) as JobEvent;
+          if (msg.type !== 'done') return;
+          es.close();
+          if (msg.ok) resolve();
+          else
+            reject(
+              new Error(`compose ${action} failed${msg.exitCode !== undefined ? ` (exit code ${msg.exitCode})` : ''}`)
+            );
+        };
+        es.onerror = () => {
+          es.close();
+          // The stream ended without a result: let the state check decide.
+          resolve();
+        };
+      });
+    },
+    checkDuringPerform: action === 'down',
+    expectedMs: opts.pullAll ? 45_000 : action === 'up' ? 15_000 : 8000,
+    check: async (settling) => {
+      const r = await api.get<{ containers: StackContainer[]; deploying: boolean }>(`/api/stacks/${name}/status`);
+      if (r.deploying) return { done: 0, total: 1, waiting: 'Waiting for compose…' };
+      // After "down" the containers are removed, so an empty list means done.
+      return stackCheck(action, r.containers, settling);
+    },
+    onSettled: opts.onSettled
+  };
+}
+
+// ---------- UI ----------
+
+const BAR_TONE: Record<OpStatus, string> = {
+  running: 'bg-gradient-to-r from-cyan-500 to-emerald-500',
+  done: 'bg-emerald-500',
+  failed: 'bg-rose-500'
+};
+
+/** A slim progress bar for an op, for use inline (table rows, headers). */
+export function OpBar({ op, className = '' }: { op: Op; className?: string }) {
+  return (
+    <div className={`h-1.5 w-full overflow-hidden rounded-full bg-slate-800 ${className}`}>
+      <div
+        className={`relative h-full overflow-hidden rounded-full transition-all duration-700 ease-out ${BAR_TONE[op.status]}`}
+        style={{ width: `${Math.round((op.status === 'failed' ? 1 : op.progress) * 100)}%` }}
+      >
+        {op.status === 'running' && <div className="op-shimmer absolute inset-0" />}
+      </div>
+    </div>
+  );
+}
+
+/** Inline status: phase text plus bar. Renders nothing when there is no op. */
+export function OpInline({ op, className = '' }: { op: Op | undefined; className?: string }) {
+  if (!op) return null;
+  const text =
+    op.status === 'failed'
+      ? (op.error ?? 'Failed')
+      : `${op.phase}${op.status === 'running' ? ` ${Math.round(op.progress * 100)}%` : ''}`;
+  return (
+    <div className={`min-w-[8rem] ${className}`} title={op.error}>
+      <div
+        className={`mb-1 truncate text-xs ${op.status === 'failed' ? 'text-rose-300' : op.status === 'done' ? 'text-emerald-300' : 'text-cyan-300'}`}
+      >
+        {text}
+      </div>
+      <OpBar op={op} />
+    </div>
+  );
+}
+
+function OpsTray({ ops, onDismiss }: { ops: Op[]; onDismiss: (key: string) => void }) {
+  if (ops.length === 0) return null;
+  return (
+    <div className="fixed bottom-4 right-4 z-[90] w-80 space-y-2">
+      {ops.map((op) => (
+        <div key={op.key} className="rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur">
+          <div className="mb-1.5 flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium text-slate-100">{op.label}</div>
+              <div
+                className={`text-xs ${op.status === 'failed' ? 'text-rose-300' : op.status === 'done' ? 'text-emerald-300' : 'text-slate-400'}`}
+              >
+                {op.status === 'failed' ? op.error : op.phase}
+              </div>
+            </div>
+            {op.status === 'running' ? (
+              <span className="shrink-0 font-mono text-xs text-slate-400">{Math.round(op.progress * 100)}%</span>
+            ) : (
+              <button
+                onClick={() => onDismiss(op.key)}
+                className="shrink-0 text-slate-500 hover:text-slate-300"
+                aria-label="Dismiss"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+          <OpBar op={op} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Keeps a page's data fresh while one of the given ops is running, so status badges move along with the bar. */
+export function useRefreshWhileRunning(running: boolean, reload: () => void, everyMs = 1500) {
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => reloadRef.current(), everyMs);
+    return () => clearInterval(t);
+  }, [running, everyMs]);
+}

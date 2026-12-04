@@ -1,26 +1,50 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '../api';
-import { useAuth } from '../auth';
-import { Button, Card, Input, Modal, PageHeader, SortSelect, toast } from '../ui';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { api, errorMessage } from '../api';
+import { confirmDialog } from '../confirm';
+import { usePermissions } from '../auth';
+import { Button, Card, Field, Input, Modal, PageHeader, Select, SortableTh, toast } from '../ui';
 import { useSort } from '../hooks/useSort';
+import type { NetworkSummary } from '../types';
+
+/** Docker's default networks cannot be removed. */
+const BUILTIN_NETWORKS = new Set(['bridge', 'host', 'none']);
+
+interface Row {
+  id: string;
+  name: string;
+  driver: string;
+  scope: string;
+  containers: number;
+}
 
 export default function Networks() {
-  const { user } = useAuth();
-  const canManage = user?.role === 'admin' || user?.role === 'global_operator';
-  const [networks, setNetworks] = useState<any[]>([]);
+  const { canManage } = usePermissions();
+  const [networks, setNetworks] = useState<NetworkSummary[]>([]);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [driver, setDriver] = useState('bridge');
   const [internal, setInternal] = useState(false);
   const [busy, setBusy] = useState('');
 
-  const { sortedItems: sortedNetworks, sortConfig, handleSort, getSortIndicator } = useSort(networks, { key: 'Name', direction: 'asc' });
+  const rows = useMemo<Row[]>(
+    () =>
+      networks.map((n) => ({
+        id: n.Id,
+        name: n.Name,
+        driver: n.Driver,
+        scope: n.Scope,
+        containers: Object.keys(n.Containers ?? {}).length
+      })),
+    [networks]
+  );
+  const { sortedItems, sort, handleSort } = useSort<Row>(rows, { key: 'name', direction: 'asc' });
 
   async function load() {
     try {
-      const net = await api.get<any[]>('/api/networks');
-      setNetworks(net);
-    } catch {}
+      setNetworks(await api.get<NetworkSummary[]>('/api/networks'));
+    } catch (e) {
+      console.error('Failed to load networks:', e);
+    }
   }
 
   useEffect(() => {
@@ -33,32 +57,46 @@ export default function Networks() {
     try {
       await api.post('/api/networks', { name, driver, internal });
       setOpen(false);
+      setName('');
+      setInternal(false);
       await load();
       toast('Network created', 'success');
-    } catch (err: any) {
-      toast(err.message, 'error');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     } finally {
       setBusy('');
     }
   }
 
-  async function remove(id: string) {
-    if (!confirm('Delete this network?')) return;
+  async function remove(id: string, networkName: string) {
+    const ok = await confirmDialog({
+      title: `Delete network ${networkName}?`,
+      message: 'Containers can no longer attach to it. This cannot be undone.',
+      confirmLabel: 'Delete network'
+    });
+    if (!ok) return;
     setBusy(id);
     try {
       await api.del(`/api/networks/${id}`);
       await load();
       toast('Network deleted', 'success');
-    } catch (err: any) {
-      toast(err.message, 'error');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     } finally {
       setBusy('');
     }
   }
 
+  const th = (label: string, key: keyof Row) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  );
+
   return (
     <div>
-      <PageHeader title="Networks" action={canManage ? <Button onClick={() => setOpen(true)}>Create network</Button> : undefined} />
+      <PageHeader
+        title="Networks"
+        action={canManage ? <Button onClick={() => setOpen(true)}>Create network</Button> : undefined}
+      />
       <Card>
         {networks.length === 0 ? (
           <p className="text-sm text-slate-500">No networks.</p>
@@ -66,48 +104,29 @@ export default function Networks() {
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="pb-2">
-                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                       onClick={() => handleSort('Name')}>
-                    <span>Name</span>
-                    <SortSelect key="Name" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                  </div>
-                </th>
-                <th className="pb-2">
-                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                       onClick={() => handleSort('Driver')}>
-                    <span>Driver</span>
-                    <SortSelect key="Driver" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                  </div>
-                </th>
-                <th className="pb-2">
-                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                       onClick={() => handleSort('Scope')}>
-                    <span>Scope</span>
-                    <SortSelect key="Scope" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                  </div>
-                </th>
-                <th className="pb-2">
-                  <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                       onClick={() => handleSort('Containers')}>
-                    <span>Containers</span>
-                    <SortSelect key="Containers" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                  </div>
-                </th>
+                {th('Name', 'name')}
+                {th('Driver', 'driver')}
+                {th('Scope', 'scope')}
+                {th('Containers', 'containers')}
                 {canManage && <th className="pb-2 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody>
-              {sortedNetworks.map((n) => (
-                <tr key={n.Id} className="border-t border-slate-800">
-                  <td className="py-2 font-medium text-slate-200">{n.Name}</td>
-                  <td className="py-2 text-slate-400">{n.Driver}</td>
-                  <td className="py-2 text-slate-500">{n.Scope}</td>
-                  <td className="py-2 text-slate-500">{n.Containers ? Object.keys(n.Containers).length : 0}</td>
+              {sortedItems.map((n) => (
+                <tr key={n.id} className="border-t border-slate-800">
+                  <td className="py-2 font-medium text-slate-200">{n.name}</td>
+                  <td className="py-2 text-slate-400">{n.driver}</td>
+                  <td className="py-2 text-slate-500">{n.scope}</td>
+                  <td className="py-2 text-slate-500">{n.containers}</td>
                   {canManage && (
                     <td className="py-2 text-right">
-                      {n.Name !== 'bridge' && n.Name !== 'host' && n.Name !== 'none' && (
-                        <Button variant="ghost" className="text-xs text-rose-400" loading={busy === n.Id} onClick={() => void remove(n.Id)}>
+                      {!BUILTIN_NETWORKS.has(n.name) && (
+                        <Button
+                          variant="ghost"
+                          className="text-xs text-rose-400"
+                          loading={busy === n.id}
+                          onClick={() => void remove(n.id, n.name)}
+                        >
                           Delete
                         </Button>
                       )}
@@ -120,14 +139,35 @@ export default function Networks() {
         )}
       </Card>
 
-      <Modal open={open} title="Create network" onClose={() => setOpen(false)} footer={<Button onClick={create} loading={busy === 'create'}>Create</Button>}>
+      <Modal
+        open={open}
+        title="Create network"
+        onClose={() => setOpen(false)}
+        footer={
+          <Button onClick={create} loading={busy === 'create'}>
+            Create
+          </Button>
+        }
+      >
         <form onSubmit={create} className="space-y-3">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">Name</label>
-            <Input value={name} onChange={(e: any) => setName(e.target.value)} className="w-full" />
-          </div>
+          <Field label="Name">
+            <Input value={name} onChange={(e) => setName(e.target.value)} className="w-full" />
+          </Field>
+          <Field label="Driver">
+            <Select value={driver} onChange={(e) => setDriver(e.target.value)} className="w-full">
+              <option value="bridge">bridge</option>
+              <option value="overlay">overlay</option>
+              <option value="macvlan">macvlan</option>
+              <option value="ipvlan">ipvlan</option>
+            </Select>
+          </Field>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} className="h-4 w-4 accent-cyan-500" />
+            <input
+              type="checkbox"
+              checked={internal}
+              onChange={(e) => setInternal(e.target.checked)}
+              className="h-4 w-4 accent-cyan-500"
+            />
             Internal (no external connectivity)
           </label>
         </form>

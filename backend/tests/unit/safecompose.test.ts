@@ -7,7 +7,16 @@ function ctx(over: Partial<Parameters<typeof validateManifest>[1]> = {}) {
     allowBuild: false,
     enabledRegistries: [],
     portRange: [1024, 65535] as [number, number],
-    publicRegistries: ['docker.io', 'index.docker.io', 'registry-1.docker.io', 'ghcr.io', 'quay.io', 'gcr.io', 'registry.gitlab.com', 'public.ecr.aws'],
+    publicRegistries: [
+      'docker.io',
+      'index.docker.io',
+      'registry-1.docker.io',
+      'ghcr.io',
+      'quay.io',
+      'gcr.io',
+      'registry.gitlab.com',
+      'public.ecr.aws'
+    ],
     ...over
   };
 }
@@ -22,7 +31,8 @@ function messages(yaml: string, over: Partial<Parameters<typeof validateManifest
 
 describe('safecompose policy', () => {
   it('accepts a well-formed manifest', () => {
-    expect(messages(`
+    expect(
+      messages(`
 services:
   web:
     image: nginx:1.25
@@ -34,7 +44,8 @@ services:
       - webdata:/data
 volumes:
   webdata:
-`)).toEqual([]);
+`)
+    ).toEqual([]);
   });
 
   it('rejects privileged, cap_add, security_opt, devices, device_requests, group_add root, custom runtime', () => {
@@ -54,7 +65,16 @@ services:
     userns_mode: host
     runtime: nvidia
 `);
-    for (const needle of ['privileged', 'cap_add', 'security_opt', 'host devices', 'device requests', 'group 0', 'user namespace', "runtime 'nvidia'"]) {
+    for (const needle of [
+      'privileged',
+      'cap_add',
+      'security_opt',
+      'host devices',
+      'device requests',
+      'group 0',
+      'user namespace',
+      "runtime 'nvidia'"
+    ]) {
       expect(m.some((x) => x.includes(needle))).toBe(true);
     }
   });
@@ -92,7 +112,7 @@ services:
       - ../outside:/x
       - /var/run/docker.sock:/var/run/docker.sock
 `);
-    for (const needle of ["'/etc/passwd'", "bind mount", '..', 'docker.sock']) {
+    for (const needle of ["'/etc/passwd'", 'bind mount', '..', 'docker.sock']) {
       expect(m.some((x) => x.includes(needle))).toBe(true);
     }
   });
@@ -166,52 +186,70 @@ services:
 `);
     expect(m.some((x) => x.includes('memory limit'))).toBe(true);
     expect(m.some((x) => x.includes('CPU limit'))).toBe(true);
-    expect(messages(`
+    expect(
+      messages(
+        `
 services:
   web:
     image: nginx
-`, { trusted: true }).filter((x) => x.includes('limit'))).toEqual([]);
+`,
+        { trusted: true }
+      ).filter((x) => x.includes('limit'))
+    ).toEqual([]);
   });
 
   it('regulates registries and image refs', () => {
-    expect(messages(`
+    expect(
+      messages(`
 services:
   app:
     image: ghcr.io/acme/app:1.0
     mem_limit: 512m
     cpus: 0.5
-`)).toEqual([]);
-    expect(messages(`
+`)
+    ).toEqual([]);
+    expect(
+      messages(`
 services:
   app:
     image: evil.example.net/app
     mem_limit: 512m
     cpus: 0.5
-`).some((x) => x.includes('not from an allowed registry'))).toBe(true);
-    expect(messages(`
+`).some((x) => x.includes('not from an allowed registry'))
+    ).toBe(true);
+    expect(
+      messages(
+        `
 services:
   app:
     image: custom.example.net/me/app
     mem_limit: 512m
     cpus: 0.5
-`, { enabledRegistries: ['custom.example.net'] })).toEqual([]);
-    expect(messages(`
+`,
+        { enabledRegistries: ['custom.example.net'] }
+      )
+    ).toEqual([]);
+    expect(
+      messages(`
 services:
   app:
     image: docker-pullable://nginx
     mem_limit: 512m
     cpus: 0.5
-`).some((x) => x.includes('invalid image'))).toBe(true);
+`).some((x) => x.includes('invalid image'))
+    ).toBe(true);
   });
 
   it('requires a top-level services mapping and a defined image', () => {
     expect(messages('foo: 1').some((x) => x.includes('at least one service'))).toBe(true);
-    expect(messages(`
+    expect(
+      messages(`
 services:
   web:
     mem_limit: 512m
     cpus: 0.5
-`).some((x) => x.includes('must define an image'))).toBe(true);
+`).some((x) => x.includes('must define an image'))
+    ).toBe(true);
     expect(issues('!!invalid', ctx()).length).toBeGreaterThan(0);
     expect(issues('{},'.repeat(3), ctx()).length).toBeGreaterThan(0);
   });
@@ -227,7 +265,11 @@ describe('parseImageRef', () => {
     expect(parseImageRef('nginx')).toEqual({ registry: null, repository: 'nginx', tag: null });
     expect(parseImageRef('nginx:1.25')).toEqual({ registry: null, repository: 'nginx', tag: '1.25' });
     expect(parseImageRef('ghcr.io/me/app:1.2')).toEqual({ registry: 'ghcr.io', repository: 'me/app', tag: '1.2' });
-    expect(parseImageRef('ghcr.io/me/app@sha256:abc')).toEqual({ registry: 'ghcr.io', repository: 'me/app', tag: 'abc' });
+    expect(parseImageRef('ghcr.io/me/app@sha256:abc')).toEqual({
+      registry: 'ghcr.io',
+      repository: 'me/app',
+      tag: 'abc'
+    });
     expect(parseImageRef('docker-pullable://host/img').registry).toBe('__prohibited__');
   });
 });

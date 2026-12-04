@@ -21,10 +21,17 @@ const DEFAULTS: Record<string, string> = {
   'image.updated': 'New image detected for {{stack}}/{{container}}: {{image}}',
   'registry.verified': 'Registry {{registry}} verified successfully',
   'audit.security': 'Security-relevant event: {{action}}',
-  'test': 'Test message from Docker Web UI'
+  test: 'Test message from Docker Web UI'
 };
 
-export async function notify(event: string, data: Record<string, any> = {}): Promise<void> {
+export type EventData = Record<string, unknown>;
+
+export interface DispatchResult {
+  status: 'success' | 'failed';
+  responseStatus: number | null;
+}
+
+export async function notify(event: string, data: EventData = {}): Promise<void> {
   const hooks = await listOutbound();
   for (const h of hooks) {
     if (!h.enabled) continue;
@@ -34,22 +41,27 @@ export async function notify(event: string, data: Record<string, any> = {}): Pro
   }
 }
 
-function dispatchAsync(hook: OutboundWebhook, event: string, data: Record<string, any>) {
+function dispatchAsync(hook: OutboundWebhook, event: string, data: EventData): void {
   void (async () => {
     try {
       await dispatch(hook, event, data);
-    } catch (err: any) {
-      console.error(`[webhook] ${hook.name} dispatch failed`, err.message);
+    } catch (err) {
+      console.error(`[webhook] ${hook.name} dispatch failed`, err instanceof Error ? err.message : err);
     }
   })();
 }
 
-export async function dispatch(hook: OutboundWebhook, event: string, data: Record<string, any>): Promise<{ status: string; responseStatus: number | null }> {
+export async function dispatch(hook: OutboundWebhook, event: string, data: EventData): Promise<DispatchResult> {
   const url = safeUrl(hook.url, config.nodeEnv === 'production');
   if (!url) throw new Error('webhook target URL rejected by SSRF guard');
 
   const text = renderTemplate(hook.template?.message ?? DEFAULTS[event] ?? `${event}: ${JSON.stringify(data)}`, data);
-  const snapshot = { method: 'POST', url: redactHeaders({ url: hook.url }), headers: redactHeaders(hook.headers ?? {}), event };
+  const snapshot = {
+    method: 'POST',
+    url: redactHeaders({ url: hook.url }),
+    headers: redactHeaders(hook.headers ?? {}),
+    event
+  };
   const deliver = await createDelivery({ webhookId: hook.id, event, requestSnapshot: snapshot });
 
   let lastErr = '';
@@ -57,10 +69,11 @@ export async function dispatch(hook: OutboundWebhook, event: string, data: Recor
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await sendOnce(hook, event, text, data);
+      if (res >= 400) throw new Error(`HTTP ${res}`);
       await finalizeDelivery(deliver.id, 'success', res, null, attempt);
       return { status: 'success', responseStatus: res };
-    } catch (err: any) {
-      lastErr = String(err?.message ?? err);
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
       if (attempt < maxAttempts) await sleep(1000 * Math.pow(2, attempt - 1));
     }
   }
@@ -68,19 +81,21 @@ export async function dispatch(hook: OutboundWebhook, event: string, data: Recor
   return { status: 'failed', responseStatus: null };
 }
 
-export async function testWebhook(id: number): Promise<any> {
+export async function testWebhook(id: number): Promise<DispatchResult> {
   const hook = await getOutbound(id);
   return dispatch(hook, 'test', {});
 }
 
-function sendOnce(hook: OutboundWebhook, event: string, text: string, data: Record<string, any>): Promise<number> {
+function sendOnce(hook: OutboundWebhook, event: string, text: string, data: EventData): Promise<number> {
   const t = hook.timeout_ms || 10000;
   const timeout = AbortSignal.timeout ? AbortSignal.timeout(t) : undefined;
   const headers: Record<string, string> = {};
   if (hook.target_type === 'generic') {
     if (hook.signing_secret_hash) {
       const secret = decryptSecretSafe(hook.signing_secret_hash);
-      headers['X-Webhook-Signature'] = secret ? hmacSign(secret, JSON.stringify({ event, text, data: redactWebhookData(data) })) : '';
+      headers['X-Webhook-Signature'] = secret
+        ? hmacSign(secret, JSON.stringify({ event, text, data: redactWebhookData(data) }))
+        : '';
     }
   }
   const extra = hook.headers ?? {};
@@ -93,7 +108,7 @@ function sendOnce(hook: OutboundWebhook, event: string, text: string, data: Reco
     return postJson(hook.url, { text }, headers, timeout);
   }
   if (hook.target_type === 'telegram') {
-    const body: Record<string, any> = { text };
+    const body: Record<string, string> = { text };
     const chat = extra?.['x-telegram-chat-id'] || data.chatId;
     if (chat) body.chat_id = String(chat);
     return postJson(hook.url, body, headers, timeout);
@@ -101,11 +116,16 @@ function sendOnce(hook: OutboundWebhook, event: string, text: string, data: Reco
   if (hook.target_type === 'ntfy') {
     return postRaw(hook.url, text, { ...headers, 'Content-Type': 'text/plain' }, timeout);
   }
-  return postJson(hook.url, { event, timestamp: new Date().toISOString(), data: redactWebhookData(data), message: text }, headers, timeout);
+  return postJson(
+    hook.url,
+    { event, timestamp: new Date().toISOString(), data: redactWebhookData(data), message: text },
+    headers,
+    timeout
+  );
 }
 
-function redactWebhookData(data: Record<string, any>): Record<string, any> {
-  const out: Record<string, any> = {};
+function redactWebhookData(data: EventData): EventData {
+  const out: EventData = {};
   for (const [k, v] of Object.entries(data)) out[k] = /secret|password|token|key|auth/i.test(k) ? '[REDACTED]' : v;
   return out;
 }
@@ -118,7 +138,12 @@ function decryptSecretSafe(enc: string): string | null {
   }
 }
 
-async function postJson(url: string, body: any, headers: Record<string, string>, timeout?: AbortSignal): Promise<number> {
+async function postJson(
+  url: string,
+  body: unknown,
+  headers: Record<string, string>,
+  timeout?: AbortSignal
+): Promise<number> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
@@ -128,16 +153,21 @@ async function postJson(url: string, body: any, headers: Record<string, string>,
   return res.status;
 }
 
-async function postRaw(url: string, body: string, headers: Record<string, string>, timeout?: AbortSignal): Promise<number> {
+async function postRaw(
+  url: string,
+  body: string,
+  headers: Record<string, string>,
+  timeout?: AbortSignal
+): Promise<number> {
   const res = await fetch(url, { method: 'POST', headers, body, signal: timeout });
   return res.status;
 }
 
-function renderTemplate(template: string, data: Record<string, any>): string {
+function renderTemplate(template: string, data: EventData): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_m, key: string) => {
     const parts = key.split('.');
-    let v: any = data;
-    for (const p of parts) v = v?.[p];
+    let v: unknown = data;
+    for (const p of parts) v = typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[p] : undefined;
     return v === undefined || v === null ? '' : String(v);
   });
 }

@@ -1,5 +1,5 @@
 import { query, queryOne } from '../pool';
-import { conflict, notFound } from '../../lib/errors';
+import { conflict, errorMessage, notFound } from '../../lib/errors';
 
 export interface Registry {
   id: number;
@@ -27,8 +27,8 @@ export async function createRegistry(input: {
       [input.name, input.serverUrl.trim(), input.username?.trim() ?? null, input.tokenEnc, input.createdBy]
     );
     return rows[0];
-  } catch (err: any) {
-    if (String(err.message).includes('unique')) throw conflict('A registry with this server URL already exists');
+  } catch (err) {
+    if (errorMessage(err).includes('unique')) throw conflict('A registry with this server URL already exists');
     throw err;
   }
 }
@@ -43,17 +43,35 @@ export async function getRegistry(id: number): Promise<Registry> {
   return r;
 }
 
-export async function updateRegistry(id: number, patch: { name?: string; username?: string | null; tokenEnc?: string; enabled?: boolean }): Promise<Registry> {
+export async function updateRegistry(
+  id: number,
+  patch: { name?: string; username?: string | null; tokenEnc?: string; enabled?: boolean }
+): Promise<Registry> {
   const sets: string[] = [];
-  const params: any[] = [];
-  if (patch.name !== undefined) { params.push(patch.name); sets.push(`name = $${params.length}`); }
-  if (patch.username !== undefined) { params.push(patch.username); sets.push(`username = $${params.length}`); }
-  if (patch.tokenEnc !== undefined) { params.push(patch.tokenEnc); sets.push(`token_enc = $${params.length}`); }
-  if (patch.enabled !== undefined) { params.push(patch.enabled); sets.push(`enabled = $${params.length}`); }
+  const params: unknown[] = [];
+  if (patch.name !== undefined) {
+    params.push(patch.name);
+    sets.push(`name = $${params.length}`);
+  }
+  if (patch.username !== undefined) {
+    params.push(patch.username);
+    sets.push(`username = $${params.length}`);
+  }
+  if (patch.tokenEnc !== undefined) {
+    params.push(patch.tokenEnc);
+    sets.push(`token_enc = $${params.length}`);
+  }
+  if (patch.enabled !== undefined) {
+    params.push(patch.enabled);
+    sets.push(`enabled = $${params.length}`);
+  }
   if (sets.length === 0) return getRegistry(id);
   params.push(id);
   sets.push('updated_at = now()');
-  const rows = await query<Registry>(`UPDATE registries SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
+  const rows = await query<Registry>(
+    `UPDATE registries SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+    params
+  );
   return rows[0];
 }
 

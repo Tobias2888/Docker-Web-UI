@@ -1,4 +1,12 @@
-import type { ReactNode } from 'react';
+import { useEffect } from 'react';
+import type {
+  ButtonHTMLAttributes,
+  InputHTMLAttributes,
+  ReactNode,
+  SelectHTMLAttributes,
+  TextareaHTMLAttributes
+} from 'react';
+import type { SortConfig } from './hooks/useSort';
 
 export function Spinner({ label }: { label?: string }) {
   return (
@@ -19,22 +27,35 @@ export function EmptyState({ title, hint, action }: { title: string; hint?: stri
   );
 }
 
-export function Tooltip({ children, content }: { children: ReactNode; content: string }) {
-  return (
-    <div className="relative inline-block group">
-      {children}
-      <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 text-xs bg-slate-900 text-slate-200 rounded shadow-lg opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10">
-        {content}
-      </div>
-    </div>
-  );
-}
+export function Modal({
+  open,
+  title,
+  onClose,
+  children,
+  footer
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
-export function Modal({ open, title, onClose, children, footer }: { open: boolean; title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
           <h3 className="text-sm font-semibold text-slate-100">{title}</h3>
           <button onClick={onClose} className="text-slate-500 hover:text-slate-300">
@@ -48,20 +69,43 @@ export function Modal({ open, title, onClose, children, footer }: { open: boolea
   );
 }
 
-export function Button({ variant = 'primary', className = '', children, loading = false, ...rest }: any) {
-  const base = 'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950';
-  const styles: Record<string, string> = {
-    primary: 'bg-cyan-600 text-white hover:bg-cyan-500 active:bg-cyan-700 focus:ring-cyan-500',
-    secondary: 'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 active:bg-slate-600 focus:ring-slate-500',
-    danger: 'bg-rose-600 text-white hover:bg-rose-500 active:bg-rose-700 focus:ring-rose-500',
-    ghost: 'text-slate-300 hover:bg-slate-800 active:bg-slate-700 focus:ring-slate-500',
-    success: 'bg-emerald-600 text-white hover:bg-emerald-500 active:bg-emerald-700 focus:ring-emerald-500'
-  };
+const SPINNER_PATH = 'M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z';
+
+function SpinnerIcon({ className = 'h-4 w-4' }: { className?: string }) {
   return (
-    <button className={`${base} ${styles[variant] ?? styles.primary} ${className}`} {...rest} disabled={rest.disabled || loading}>
+    <svg className={`animate-spin ${className}`} viewBox="0 0 24 24">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" fill="none" />
+      <path className="opacity-75" fill="currentColor" d={SPINNER_PATH} />
+    </svg>
+  );
+}
+
+type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'success';
+
+const BUTTON_STYLES: Record<ButtonVariant, string> = {
+  primary: 'bg-cyan-600 text-white hover:bg-cyan-500 active:bg-cyan-700 focus:ring-cyan-500',
+  secondary:
+    'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 active:bg-slate-600 focus:ring-slate-500',
+  danger: 'bg-rose-600 text-white hover:bg-rose-500 active:bg-rose-700 focus:ring-rose-500',
+  ghost: 'text-slate-300 hover:bg-slate-800 active:bg-slate-700 focus:ring-slate-500',
+  success: 'bg-emerald-600 text-white hover:bg-emerald-500 active:bg-emerald-700 focus:ring-emerald-500'
+};
+
+export function Button({
+  variant = 'primary',
+  className = '',
+  children,
+  loading = false,
+  disabled,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; loading?: boolean }) {
+  const base =
+    'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950';
+  return (
+    <button className={`${base} ${BUTTON_STYLES[variant]} ${className}`} {...rest} disabled={disabled || loading}>
       {loading ? (
         <span className="flex items-center gap-1.5">
-          <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" fill="none" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
+          <SpinnerIcon />
           <span>Working…</span>
         </span>
       ) : (
@@ -71,44 +115,122 @@ export function Button({ variant = 'primary', className = '', children, loading 
   );
 }
 
-export function Input(props: any) {
-  return <input {...props} className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-600 focus:border-cyan-500 ${props.className ?? ''}`} />;
-}
+type MiniTone = 'secondary' | 'danger' | 'success';
 
-export function Textarea(props: any) {
-  return <textarea {...props} className={`w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 ${props.className ?? ''}`} />;
-}
+const MINI_TONES: Record<MiniTone, string> = {
+  secondary: 'text-slate-300 hover:bg-slate-800 active:bg-slate-700 focus:ring-slate-500',
+  danger: 'text-rose-400 hover:bg-rose-500/10 active:bg-rose-500/20 focus:ring-rose-500',
+  success: 'text-emerald-400 hover:bg-emerald-500/10 active:bg-emerald-500/20 focus:ring-emerald-500'
+};
 
-export function Select(props: any) {
-  return <select {...props} className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 ${props.className ?? ''}`} />;
-}
-
-export function SortSelect({ key, sortConfig, handleSort, getSortIndicator, options = ['asc', 'desc', 'none'] }: {
-  key: string;
-  sortConfig: { key: string | number | symbol; direction: 'asc' | 'desc' | 'none' };
-  handleSort: (key: string) => void;
-  getSortIndicator: (key: string) => string;
-  options?: string[];
+/** Compact text button for table row actions. */
+export function MiniBtn({
+  label,
+  onClick,
+  tone = 'secondary',
+  busy = false,
+  disabled = false
+}: {
+  label: string;
+  onClick?: () => void;
+  tone?: MiniTone;
+  busy?: boolean;
+  disabled?: boolean;
 }) {
-  const isActive = sortConfig.key === key;
-  const currentDirection = isActive ? sortConfig.direction : 'none';
-
   return (
-    <div className="flex flex-col items-center gap-0.5">
-      <span className="text-xs uppercase tracking-wide text-slate-500 cursor-pointer select-none hover:text-slate-300 transition-colors"
-            onClick={() => handleSort(key)}>
-        {options.map((opt) => (
-          <span key={opt} className={`mx-1 cursor-pointer select-none transition-colors ${currentDirection === opt ? 'text-cyan-400 font-medium' : 'text-slate-500 hover:text-slate-300'}`}
-                onClick={(e) => { e.stopPropagation(); handleSort(key); }}>
-            {opt === 'asc' ? '↑' : opt === 'desc' ? '↓' : '⇅'}
-          </span>
-        ))}
-      </span>
+    <button
+      disabled={busy || disabled}
+      onClick={onClick}
+      className={`rounded px-2 py-1 text-xs font-medium transition-all duration-150 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950 ${MINI_TONES[tone]}`}
+    >
+      {busy ? <SpinnerIcon className="h-3 w-3" /> : label}
+    </button>
+  );
+}
+
+export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      {...props}
+      className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-600 focus:border-cyan-500 ${className}`}
+    />
+  );
+}
+
+export function Textarea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return (
+    <textarea
+      {...props}
+      className={`w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 ${className}`}
+    />
+  );
+}
+
+export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...props}
+      className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 ${className}`}
+    />
+  );
+}
+
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <label className="mb-1 block text-xs text-slate-400">{label}</label>
+      {children}
     </div>
   );
 }
 
-export function Card({ title, action, children, className = '' }: { title?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
+/** Clickable, sortable table header cell for use with `useSort`. */
+export function SortableTh<K>({
+  label,
+  sortKey,
+  sort,
+  onSort
+}: {
+  label: string;
+  sortKey: K;
+  sort: SortConfig<K>;
+  onSort: (key: K) => void;
+}) {
+  const active = sort.key === sortKey && sort.direction !== 'none';
+  const indicator = !active ? '⇅' : sort.direction === 'asc' ? '↑' : '↓';
+  return (
+    <th className="pb-2" aria-sort={!active ? 'none' : sort.direction === 'asc' ? 'ascending' : 'descending'}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="flex select-none items-center gap-1 uppercase tracking-wide hover:text-slate-300"
+      >
+        <span>{label}</span>
+        <span className={active ? 'text-cyan-400' : 'text-slate-600'}>{indicator}</span>
+      </button>
+    </th>
+  );
+}
+
+export function NotAdmin() {
+  return (
+    <Card className="text-center">
+      <p className="text-sm text-slate-500">This section is only available to administrators.</p>
+    </Card>
+  );
+}
+
+export function Card({
+  title,
+  action,
+  children,
+  className = ''
+}: {
+  title?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
     <div className={`rounded-xl border border-slate-800 bg-slate-900/60 ${className}`}>
       {(title || action) && (
@@ -134,8 +256,18 @@ export function PageHeader({ title, desc, action }: { title: string; desc?: stri
   );
 }
 
-export function Badge({ tone = 'slate', children, className = '' }: { tone?: 'slate' | 'green' | 'cyan' | 'amber' | 'rose' | 'violet'; children: ReactNode; className?: string }) {
-  const tones: Record<string, string> = {
+export type Tone = 'slate' | 'green' | 'cyan' | 'amber' | 'rose' | 'violet';
+
+export function Badge({
+  tone = 'slate',
+  children,
+  className = ''
+}: {
+  tone?: Tone;
+  children: ReactNode;
+  className?: string;
+}) {
+  const tones: Record<Tone, string> = {
     slate: 'bg-slate-800 text-slate-300',
     green: 'bg-emerald-500/15 text-emerald-400',
     cyan: 'bg-cyan-500/15 text-cyan-300',
@@ -143,19 +275,34 @@ export function Badge({ tone = 'slate', children, className = '' }: { tone?: 'sl
     rose: 'bg-rose-500/15 text-rose-300',
     violet: 'bg-violet-500/15 text-violet-300'
   };
-  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}>{children}</span>;
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}
+    >
+      {children}
+    </span>
+  );
 }
 
-export function stateTone(state: string | undefined): 'green' | 'amber' | 'rose' | 'slate' | 'cyan' {
+/** Pulsing "N containers" badge for images/volumes that are in use. */
+export function InUseBadge({ count }: { count: number }) {
+  return (
+    <Badge tone="amber" className="flex items-center gap-1">
+      <span className="relative flex h-2 w-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+      </span>
+      {count} container{count !== 1 ? 's' : ''}
+    </Badge>
+  );
+}
+
+export function stateTone(state: string | null | undefined): Tone {
   if (!state) return 'slate';
   if (state === 'running') return 'green';
   if (state === 'exited' || state === 'dead') return 'rose';
   if (state === 'restarting' || state === 'created' || state === 'paused') return 'amber';
   return 'cyan';
-}
-
-export function stateLabel(state: string | undefined): string {
-  return state ?? 'unknown';
 }
 
 export function JobStatusPill({ status }: { status: string | null | undefined }) {
@@ -167,15 +314,27 @@ export function JobStatusPill({ status }: { status: string | null | undefined })
 }
 
 export function toast(message: string, kind: 'error' | 'success' | 'info' = 'info') {
-  const colors = { error: 'border-rose-500 bg-rose-950 text-rose-200', success: 'border-emerald-500 bg-emerald-950 text-emerald-200', info: 'border-cyan-500 bg-cyan-950 text-cyan-200' };
+  const colors = {
+    error: 'border-rose-500 bg-rose-950 text-rose-200',
+    success: 'border-emerald-500 bg-emerald-950 text-emerald-200',
+    info: 'border-cyan-500 bg-cyan-950 text-cyan-200'
+  };
   const el = document.createElement('div');
-  el.className = `fixed bottom-4 right-4 z-[100] max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-xl ${colors[kind]}`;
+  el.className = `fixed top-4 right-4 z-[100] max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-xl ${colors[kind]}`;
   el.textContent = message;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 4500);
 }
 
-export function Progress({ value = 0, max = 100, className = '' }: { value: number; max?: number; className?: string }) {
+export function Progress({
+  value = 0,
+  max = 100,
+  className = ''
+}: {
+  value: number;
+  max?: number;
+  className?: string;
+}) {
   const pct = Math.max(0, Math.min(100, (value / max) * 100));
   return (
     <div className={`w-full h-2 bg-slate-800 rounded-full overflow-hidden ${className}`}>
@@ -187,37 +346,36 @@ export function Progress({ value = 0, max = 100, className = '' }: { value: numb
   );
 }
 
+export const NAV_SHORTCUTS: Record<string, { path: string; label: string }> = {
+  d: { path: '/', label: 'Dashboard' },
+  s: { path: '/stacks', label: 'Stacks' },
+  c: { path: '/containers', label: 'Containers' },
+  i: { path: '/images', label: 'Images' },
+  v: { path: '/volumes', label: 'Volumes' },
+  n: { path: '/networks', label: 'Networks' },
+  y: { path: '/system', label: 'System' }
+};
+
 export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
-  if (!open) return null;
+  const rows: Array<[string, string]> = [
+    ['Esc', 'Close dialog'],
+    ['Ctrl/Cmd + K', 'Focus the filter field'],
+    ['?', 'Show this help'],
+    ...Object.entries(NAV_SHORTCUTS).map(([key, { label }]): [string, string] => [
+      `G then ${key.toUpperCase()}`,
+      `Go to ${label}`
+    ])
+  ];
   return (
-    <Modal open={open} title="Keyboard Shortcuts" onClose={onClose}>
-      <div className="space-y-3 text-sm">
-        <dl className="grid grid-cols-2 gap-2">
-          <dt className="text-slate-500">Global</dt>
-          <dd className="text-slate-300 font-mono">Esc</dd>
-          <dt>Close modal / cancel</dt>
-          <dd className="font-mono">Ctrl/Cmd + K</dd>
-          <dt>Focus search / filter</dt>
-          <dd className="font-mono">R</dd>
-          <dt>Refresh current page</dt>
-          <dd className="font-mono">G then D</dd>
-          <dt>Go to Dashboard</dt>
-          <dd className="font-mono">G then C</dd>
-          <dt>Go to Containers</dt>
-          <dd className="font-mono">G then S</dd>
-          <dt>Go to Stacks</dt>
-          <dd className="font-mono">G then V</dd>
-          <dt>Go to Volumes</dt>
-          <dd className="font-mono">G then N</dd>
-          <dt>Go to Networks</dt>
-          <dd className="font-mono">G then I</dd>
-          <dt>Go to Images</dt>
-          <dd className="font-mono">G then Y</dd>
-          <dt>Go to System</dt>
-          <dd className="font-mono">?</dd>
-          <dt>Show this help</dt>
-        </dl>
-      </div>
+    <Modal open={open} title="Keyboard shortcuts" onClose={onClose}>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+        {rows.map(([keys, action]) => (
+          <div key={keys} className="contents">
+            <dt className="font-mono text-slate-300">{keys}</dt>
+            <dd className="text-slate-400">{action}</dd>
+          </div>
+        ))}
+      </dl>
     </Modal>
   );
 }

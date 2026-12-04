@@ -20,7 +20,8 @@ export interface TokenDisplay extends ApiToken {
   stack_name?: string | null;
 }
 
-export const SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'];
+export const SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'] as const;
+export type Scope = (typeof SCOPES)[number];
 
 export async function createToken(input: {
   name: string;
@@ -54,7 +55,10 @@ export async function markTokenUsed(id: number): Promise<void> {
 }
 
 export async function revokeToken(id: number): Promise<void> {
-  const rows = await query<ApiToken>('UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING *', [id]);
+  const rows = await query<ApiToken>(
+    'UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING *',
+    [id]
+  );
   if (!rows[0]) throw notFound('Token not found or already revoked');
 }
 

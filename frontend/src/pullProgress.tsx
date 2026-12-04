@@ -1,0 +1,199 @@
+/**
+ * Turns `docker compose pull/up` layer progress lines, which compose prints again on every update
+ * when not attached to a terminal, e.g.
+ *   ` c795bf66a383 Downloading [=====>     ]  70.25MB/112.6MB`
+ *   ` 2013d9003084 Download complete 0B`
+ * into one state per layer, shown as progress bars instead of hundreds of log lines.
+ */
+import { useState } from 'react';
+
+type Phase = 'waiting' | 'downloading' | 'verifying' | 'downloaded' | 'extracting' | 'done';
+
+export interface LayerState {
+  id: string;
+  phase: Phase;
+  /** Bytes of the current phase (download or extract), when compose reports them. */
+  current: number | null;
+  total: number | null;
+  /** Largest size seen for this layer, used to weight the overall bar. */
+  size: number | null;
+}
+
+export type Layers = Record<string, LayerState>;
+
+const LAYER_RE =
+  /^\s*([0-9a-f]{12})\s+(Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b(.*)$/;
+const BYTES_RE = /([\d.]+)\s*([kMGT]?B)\s*\/\s*([\d.]+)\s*([kMGT]?B)/;
+const UNITS: Record<string, number> = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
+
+const PHASES: Record<string, Phase> = {
+  'Pulling fs layer': 'waiting',
+  Waiting: 'waiting',
+  Downloading: 'downloading',
+  'Verifying Checksum': 'verifying',
+  'Download complete': 'downloaded',
+  Extracting: 'extracting',
+  'Pull complete': 'done',
+  'Already exists': 'done'
+};
+
+const ORDER: Phase[] = ['waiting', 'downloading', 'verifying', 'downloaded', 'extracting', 'done'];
+
+/** Whether a log line is layer pull progress (shown as bars rather than text). */
+export const isPullLine = (line: string) => LAYER_RE.test(line);
+
+const toBytes = (n: string, unit: string) => Number(n) * (UNITS[unit] ?? 1);
+
+/** Applies a log line to the layer state. Returns null if the line is not layer progress (keep it in the log). */
+export function applyPullLine(layers: Layers, line: string): Layers | null {
+  const m = LAYER_RE.exec(line);
+  if (!m) return null;
+  const [, id, status, rest] = m;
+  const prev = layers[id];
+  const bytes = BYTES_RE.exec(rest);
+  const current = bytes ? toBytes(bytes[1], bytes[2]) : null;
+  const total = bytes ? toBytes(bytes[3], bytes[4]) : null;
+  const phase = PHASES[status];
+  // Lines can arrive out of order across layers but not within one; never move a layer backwards.
+  if (prev && ORDER.indexOf(phase) < ORDER.indexOf(prev.phase)) return layers;
+  return {
+    ...layers,
+    [id]: {
+      id,
+      phase,
+      current,
+      total,
+      size: phase === 'downloading' && total ? total : (prev?.size ?? total)
+    }
+  };
+}
+
+/** 0..1 for one layer: download is 70% of the work, extraction 30%. */
+function layerFraction(l: LayerState): number {
+  const part = l.current !== null && l.total ? Math.min(1, l.current / l.total) : 0;
+  switch (l.phase) {
+    case 'waiting':
+      return 0;
+    case 'downloading':
+      return 0.7 * part;
+    case 'verifying':
+    case 'downloaded':
+      return 0.7;
+    case 'extracting':
+      return 0.7 + 0.3 * part;
+    case 'done':
+      return 1;
+  }
+}
+
+export function pullSummary(layers: Layers) {
+  const list = Object.values(layers);
+  const sizes = list.map((l) => l.size).filter((s): s is number => !!s);
+  const fallback = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
+  let weighted = 0;
+  let weights = 0;
+  for (const l of list) {
+    const w = l.size ?? fallback;
+    weighted += w * layerFraction(l);
+    weights += w;
+  }
+  const downloaded = list.reduce(
+    (sum, l) =>
+      sum + (l.phase === 'downloading' ? (l.current ?? 0) : ORDER.indexOf(l.phase) > 1 && l.size ? l.size : 0),
+    0
+  );
+  return {
+    fraction: weights ? weighted / weights : 0,
+    done: list.filter((l) => l.phase === 'done').length,
+    total: list.length,
+    downloaded,
+    size: sizes.reduce((a, b) => a + b, 0)
+  };
+}
+
+export function fmtBytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)} kB`;
+  return `${n} B`;
+}
+
+const PHASE_LABEL: Record<Phase, string> = {
+  waiting: 'Waiting',
+  downloading: 'Downloading',
+  verifying: 'Verifying',
+  downloaded: 'Downloaded',
+  extracting: 'Extracting',
+  done: 'Done'
+};
+
+export function PullProgress({ layers }: { layers: Layers }) {
+  const [showAll, setShowAll] = useState(false);
+  const list = Object.values(layers);
+  if (list.length === 0) return null;
+  const s = pullSummary(layers);
+  const complete = s.done === s.total;
+  const active = list.filter((l) => l.phase !== 'done' && l.phase !== 'waiting');
+  const shown = showAll ? list : active;
+
+  return (
+    <div className="mb-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+      <div className="mb-1.5 flex items-baseline justify-between gap-3 text-xs">
+        <span className={complete ? 'text-emerald-300' : 'text-slate-300'}>
+          {complete ? 'Images pulled' : 'Pulling images'} · {s.done} of {s.total} layers
+        </span>
+        <span className="font-mono text-slate-500">
+          {s.size > 0 && `${fmtBytes(s.downloaded)} / ${fmtBytes(s.size)} · `}
+          {Math.round(s.fraction * 100)}%
+        </span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+        <div
+          className={`relative h-full overflow-hidden rounded-full transition-all duration-500 ease-out ${
+            complete ? 'bg-emerald-500' : 'bg-gradient-to-r from-cyan-500 to-emerald-500'
+          }`}
+          style={{ width: `${Math.round(s.fraction * 100)}%` }}
+        >
+          {!complete && <div className="op-shimmer absolute inset-0" />}
+        </div>
+      </div>
+
+      {shown.length > 0 && (
+        <div className="mt-2.5 space-y-1">
+          {shown.map((l) => {
+            const pct = Math.round(layerFraction(l) * 100);
+            return (
+              <div
+                key={l.id}
+                className="grid grid-cols-[7rem_5.5rem_1fr_9rem] items-center gap-2 font-mono text-[11px]"
+              >
+                <span className="text-slate-500">{l.id}</span>
+                <span className={l.phase === 'done' ? 'text-emerald-400' : 'text-cyan-300'}>
+                  {PHASE_LABEL[l.phase]}
+                </span>
+                <div className="h-1 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${l.phase === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <span className="text-right text-slate-500">
+                  {l.current !== null && l.total
+                    ? `${fmtBytes(l.current)} / ${fmtBytes(l.total)}`
+                    : l.size
+                      ? fmtBytes(l.size)
+                      : ''}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {list.length > active.length && (
+        <button onClick={() => setShowAll((v) => !v)} className="mt-2 text-[11px] text-slate-500 hover:text-slate-300">
+          {showAll ? 'Show active layers only' : `Show all ${list.length} layers`}
+        </button>
+      )}
+    </div>
+  );
+}

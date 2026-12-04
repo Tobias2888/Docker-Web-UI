@@ -13,7 +13,12 @@ export interface DeployJob {
   finished_at: Date | null;
 }
 
-export async function createJob(input: { stackId: number; action: 'up' | 'down'; userId: number | null; label: string | null }): Promise<DeployJob> {
+export async function createJob(input: {
+  stackId: number;
+  action: 'up' | 'down';
+  userId: number | null;
+  label: string | null;
+}): Promise<DeployJob> {
   const rows = await query<DeployJob>(
     `INSERT INTO deploy_jobs (stack_id, action, triggered_by, triggered_by_label) VALUES ($1,$2,$3,$4) RETURNING *`,
     [input.stackId, input.action, input.userId, input.label]

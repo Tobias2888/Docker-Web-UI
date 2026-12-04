@@ -73,7 +73,14 @@ async function pollStack(client: Client, name: string, want: string, timeoutMs =
   return last;
 }
 
-async function expectStatus(client: Client, method: string, path: string, status: number, body?: any, headers?: Record<string, string>) {
+async function expectStatus(
+  client: Client,
+  method: string,
+  path: string,
+  status: number,
+  body?: any,
+  headers?: Record<string, string>
+) {
   const res = await client.req(method, path, body, headers);
   expect(res.status, `${method} ${path}`).toBe(status);
   return res;
@@ -91,7 +98,13 @@ describe('docker-web-ui integration', () => {
     const fixtureName = `dwui-ui-fixture-${process.pid}`;
     dockerRm(fixtureName);
     dockerRm(`dwui-ui-lifecycle-${process.pid}`);
-    if (dockerRun({ name: fixtureName, image: ALPINE, cmd: ['/bin/sh', '-c', 'while true; do echo "heartbeat $(date +%s)"; sleep 1; done'] })) {
+    if (
+      dockerRun({
+        name: fixtureName,
+        image: ALPINE,
+        cmd: ['/bin/sh', '-c', 'while true; do echo "heartbeat $(date +%s)"; sleep 1; done']
+      })
+    ) {
       (globalThis as any).__fixtureName = fixtureName;
     }
 
@@ -143,8 +156,14 @@ describe('docker-web-ui integration', () => {
     it('changes password; old password no longer works', async () => {
       const c = new ApiClient(server.url);
       await c.post('/api/auth/login', { email: 'admin@example.com', password: PASSWORD });
-      await expectStatus(c, 'POST', '/api/auth/change-password', 401, { currentPassword: 'wrong', newPassword: PASSWORD + 'X' });
-      await expectStatus(c, 'POST', '/api/auth/change-password', 200, { currentPassword: PASSWORD, newPassword: PASSWORD + 'X' });
+      await expectStatus(c, 'POST', '/api/auth/change-password', 401, {
+        currentPassword: 'wrong',
+        newPassword: PASSWORD + 'X'
+      });
+      await expectStatus(c, 'POST', '/api/auth/change-password', 200, {
+        currentPassword: PASSWORD,
+        newPassword: PASSWORD + 'X'
+      });
       await expectStatus(c, 'POST', '/api/auth/login', 401, { email: 'admin@example.com', password: PASSWORD });
       await expectStatus(c, 'POST', '/api/auth/login', 200, { email: 'admin@example.com', password: PASSWORD + 'X' });
     });
@@ -158,7 +177,14 @@ describe('docker-web-ui integration', () => {
 
     it('enforces the CSRF origin check on mutating requests', async () => {
       await expectStatus(admin, 'POST', '/api/auth/logout', 403, {}, { origin: 'http://evil.example.com' });
-      await expectStatus(admin, 'PUT', '/api/stacks/nope/flags', 403, { trusted: true }, { origin: 'http://evil.example.com' });
+      await expectStatus(
+        admin,
+        'PUT',
+        '/api/stacks/nope/flags',
+        403,
+        { trusted: true },
+        { origin: 'http://evil.example.com' }
+      );
       await expectStatus(admin, 'GET', '/api/auth/me', 200, undefined, { origin: new URL(server.url).origin });
     });
 
@@ -184,21 +210,54 @@ describe('docker-web-ui integration', () => {
 
   describe('admin users & tokens', () => {
     it('creates roles: operator, auditor, stack members', async () => {
-      const op = await admin.post('/api/admin/users', { email: 'op@example.com', name: 'Op', password: PASSWORD, role: 'global_operator' });
+      const op = await admin.post('/api/admin/users', {
+        email: 'op@example.com',
+        name: 'Op',
+        password: PASSWORD,
+        role: 'global_operator'
+      });
       expect(op.status).toBe(200);
-      await expectStatus(admin, 'POST', '/api/admin/users', 200, { email: 'auditor@example.com', name: 'Auditor', password: PASSWORD, role: 'global_auditor' });
-      const mem = await admin.post('/api/admin/users', { email: 'member@example.com', name: 'Member', password: PASSWORD, role: 'stack_member' });
+      await expectStatus(admin, 'POST', '/api/admin/users', 200, {
+        email: 'auditor@example.com',
+        name: 'Auditor',
+        password: PASSWORD,
+        role: 'global_auditor'
+      });
+      const mem = await admin.post('/api/admin/users', {
+        email: 'member@example.com',
+        name: 'Member',
+        password: PASSWORD,
+        role: 'stack_member'
+      });
       memberId = mem.json.user.id;
-      await admin.post('/api/admin/users', { email: 'member2@example.com', name: 'Member2', password: PASSWORD, role: 'stack_member' });
-      await expectStatus(admin, 'POST', '/api/admin/users', 400, { email: 'op@example.com', name: 'Dup', password: PASSWORD, role: 'stack_member' });
+      await admin.post('/api/admin/users', {
+        email: 'member2@example.com',
+        name: 'Member2',
+        password: PASSWORD,
+        role: 'stack_member'
+      });
+      await expectStatus(admin, 'POST', '/api/admin/users', 400, {
+        email: 'op@example.com',
+        name: 'Dup',
+        password: PASSWORD,
+        role: 'stack_member'
+      });
     });
 
     it('lists users; admin cannot edit self; updates role, and disables/enables accounts', async () => {
       const r = await admin.get('/api/admin/users');
       expect(r.json.users.length).toBeGreaterThanOrEqual(5);
       await expectStatus(admin, 'PUT', `/api/admin/users/${adminId}`, 400, { name: 'x' });
-      await expectStatus(admin, 'PUT', `/api/admin/users/${memberId}`, 200, { role: 'stack_member', name: 'Member Renamed' });
-      const disabled = await admin.post('/api/admin/users', { email: 'dis@example.com', name: 'Dis', password: PASSWORD, role: 'stack_member' });
+      await expectStatus(admin, 'PUT', `/api/admin/users/${memberId}`, 200, {
+        role: 'stack_member',
+        name: 'Member Renamed'
+      });
+      const disabled = await admin.post('/api/admin/users', {
+        email: 'dis@example.com',
+        name: 'Dis',
+        password: PASSWORD,
+        role: 'stack_member'
+      });
       const disId = disabled.json.user.id;
       await expectStatus(admin, 'PUT', `/api/admin/users/${disId}`, 200, { isActive: false });
       const c = new ApiClient(server.url);
@@ -230,8 +289,8 @@ describe('docker-web-ui integration', () => {
     it('rejects an unsafe manifest via safe-compose', async () => {
       const r = await admin.put('/api/stacks/alpha/manifest', { yaml: UNSAFE_YAML });
       expect(r.status).toBe(400);
-      expect(r.json.code).toBe('SAFE_COMPOSE_VIOLATION');
-      expect(r.json.message).toContain('privileged');
+      expect(r.json.error.code).toBe('SAFE_COMPOSE_VIOLATION');
+      expect(r.json.error.message).toContain('privileged');
     });
 
     it('accepts a valid manifest and stores env encrypted', async () => {
@@ -440,7 +499,7 @@ describe('docker-web-ui integration', () => {
       await ws.ready;
       // The 'ready' message might arrive before the message handler is fully set up
       // Wait a bit and check messages
-      await new Promise(r => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 100));
       const readyMsg = ws.messages.find((m) => m?.type === 'ready');
       expect(readyMsg).toBeDefined();
 
@@ -511,7 +570,12 @@ describe('docker-web-ui integration', () => {
 
   describe('registries', () => {
     it('encrypts credentials and syncs the docker config', async () => {
-      await expectStatus(admin, 'POST', '/api/registries', 200, { name: 'demo-reg', serverUrl: 'registry.example.com', username: 'robot', token: 'mock-token' });
+      await expectStatus(admin, 'POST', '/api/registries', 200, {
+        name: 'demo-reg',
+        serverUrl: 'registry.example.com',
+        username: 'robot',
+        token: 'mock-token'
+      });
       const fs = await import('node:fs/promises');
       const cfg = JSON.parse(await fs.readFile(`${server.dataDir}/docker-config/config.json`, 'utf8'));
       expect(cfg.auths['https://registry.example.com'].auth).toBe(Buffer.from('robot:mock-token').toString('base64'));
@@ -524,12 +588,17 @@ describe('docker-web-ui integration', () => {
       const yaml = `services:\n  app:\n    image: registry.example.com/me/app:1.0\n    mem_limit: 512m\n    cpus: 0.5\n`;
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/manifest', 200, { yaml });
       const usage = await admin.get('/api/registries/1/usage');
-      expect(usage.json.usage.some((u: any) => u.stack === 'alpha' && u.images.includes('registry.example.com/me/app:1.0'))).toBe(true);
+      expect(
+        usage.json.usage.some((u: any) => u.stack === 'alpha' && u.images.includes('registry.example.com/me/app:1.0'))
+      ).toBe(true);
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/manifest', 200, { yaml: NGINX_YAML });
     });
 
     it('respects registry enable/disable in policy', async () => {
       await expectStatus(admin, 'PUT', '/api/registries/1', 200, { enabled: false });
+      const fs = await import('node:fs/promises');
+      const cfg = JSON.parse(await fs.readFile(`${server.dataDir}/docker-config/config.json`, 'utf8'));
+      expect(cfg.auths['https://registry.example.com']).toBeUndefined();
       const yaml = `services:\n  app:\n    image: registry.example.com/me/app:1.0\n    mem_limit: 512m\n    cpus: 0.5\n`;
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/manifest', 400, { yaml });
       await expectStatus(admin, 'PUT', '/api/registries/1', 200, { enabled: true });
@@ -605,20 +674,31 @@ describe('docker-web-ui integration', () => {
     });
 
     it('dockerhub hooks match token & repo', async () => {
-      let res = await admin.post('/api/v1/webhooks/dockerhub', { repository: { repo_name: 'acme/app' }, push_data: { tag: '1.2.0', token: 'dh-token-123' } });
+      let res = await admin.post('/api/v1/webhooks/dockerhub', {
+        repository: { repo_name: 'acme/app' },
+        push_data: { tag: '1.2.0', token: 'dh-token-123' }
+      });
       expect(res.status).toBe(200);
       expect(res.json.handled).toBe(1);
-      res = await admin.post('/api/v1/webhooks/dockerhub', { repository: { repo_name: 'other/app' }, push_data: { tag: 'x', token: 'dh-token-123' } });
+      res = await admin.post('/api/v1/webhooks/dockerhub', {
+        repository: { repo_name: 'other/app' },
+        push_data: { tag: 'x', token: 'dh-token-123' }
+      });
       expect(res.status).toBe(200);
       expect(res.json.handled).toBe(0);
-      res = await admin.post('/api/v1/webhooks/dockerhub?token=dh-token-123', { repository: { repo_name: 'acme/app' }, push_data: { tag: '1.2.1' } });
+      res = await admin.post('/api/v1/webhooks/dockerhub?token=dh-token-123', {
+        repository: { repo_name: 'acme/app' },
+        push_data: { tag: '1.2.1' }
+      });
       expect(res.json.handled).toBe(1);
     });
 
     it('generic hooks deploy with a per-hook token', async () => {
       const bad = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, { 'x-stack-token': 'wrong' });
       expect(bad.status).toBe(401);
-      const good = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, { 'x-stack-token': 'gen-secret-0123456789' });
+      const good = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, {
+        'x-stack-token': 'gen-secret-0123456789'
+      });
       expect(good.status).toBe(200);
       expect(good.json.ok).toBe(true);
       const list = await admin.get('/api/webhooks/inbound');
@@ -627,12 +707,16 @@ describe('docker-web-ui integration', () => {
 
     it('webhooks are admin-only', async () => {
       await expectStatus(member, 'GET', '/api/webhooks/inbound', 403);
-      await expectStatus(operator, 'POST', '/api/webhooks/inbound', 403, { kind: 'github', name: 'x', stackName: 'alpha' });
+      await expectStatus(operator, 'POST', '/api/webhooks/inbound', 403, {
+        kind: 'github',
+        name: 'x',
+        stackName: 'alpha'
+      });
     });
 
     let outWebhookId: number;
     let listener: http.Server;
-    let received: Array<{ body: any; headers: http.IncomingHttpHeaders }> = [];
+    const received: Array<{ body: any; headers: http.IncomingHttpHeaders }> = [];
 
     it('delivers outbound notifications with an HMAC-signed generic channel', { timeout: 60000 }, async () => {
       const port = await freePort();
@@ -664,7 +748,10 @@ describe('docker-web-ui integration', () => {
       const sent = received[0];
       expect(sent.headers['x-webhook-signature']).toBeTruthy();
       expect(sent.body.event).toBe('test');
-      const expected = crypto.createHmac('sha256', 'out-secret-0123456789').update(JSON.stringify({ event: 'test', text: 'Test message from Docker Web UI', data: {} })).digest('hex');
+      const expected = crypto
+        .createHmac('sha256', 'out-secret-0123456789')
+        .update(JSON.stringify({ event: 'test', text: 'Test message from Docker Web UI', data: {} }))
+        .digest('hex');
       expect(sent.headers['x-webhook-signature']).toBe(expected);
 
       const test = await admin.post(`/api/webhooks/outbound/${outWebhookId}/test`);
@@ -694,7 +781,9 @@ describe('docker-web-ui integration', () => {
       expect(test.status).toBe(200);
       expect(test.json.status).toBe('failed');
       const deliveries = await admin.get('/api/webhooks/deliveries?limit=50');
-      expect(deliveries.json.deliveries.some((d: any) => d.webhook_id === dead.json.id && d.status === 'failed')).toBe(true);
+      expect(deliveries.json.deliveries.some((d: any) => d.webhook_id === dead.json.id && d.status === 'failed')).toBe(
+        true
+      );
       await expectStatus(admin, 'DELETE', `/api/webhooks/outbound/${dead.json.id}`, 200);
       await expectStatus(admin, 'PUT', `/api/webhooks/outbound/${outWebhookId}`, 200, { enabled: false });
       await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${githubHookId}`, 200);
@@ -710,7 +799,11 @@ describe('docker-web-ui integration', () => {
     it('creates a second stack and a scoped token', async () => {
       await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'beta' });
       await expectStatus(admin, 'PUT', '/api/stacks/beta/manifest', 200, { yaml: NGINX_YAML_BETA });
-      const created = await admin.post('/api/admin/tokens', { name: 'ci-token', stackName: 'beta', scopes: ['manifest', 'deploy', 'down', 'status', 'logs'] });
+      const created = await admin.post('/api/admin/tokens', {
+        name: 'ci-token',
+        stackName: 'beta',
+        scopes: ['manifest', 'deploy', 'down', 'status', 'logs']
+      });
       expect(created.status).toBe(200);
       token = created.json.token;
       beta = new ApiClient(server.url);
@@ -724,14 +817,22 @@ describe('docker-web-ui integration', () => {
     });
 
     it('updates manifests with env, enforcing safe-compose', async () => {
-      const r = await beta.put('/api/v1/stacks/beta/manifest', { yaml: NGINX_YAML_BETA, env: 'FOO=v1' }, { authorization: `Bearer ${token}` });
+      const r = await beta.put(
+        '/api/v1/stacks/beta/manifest',
+        { yaml: NGINX_YAML_BETA, env: 'FOO=v1' },
+        { authorization: `Bearer ${token}` }
+      );
       expect(r.status).toBe(200);
       expect(r.json.ok).toBe(true);
-      const bad = await beta.put('/api/v1/stacks/beta/manifest', { yaml: UNSAFE_YAML }, { authorization: `Bearer ${token}` });
+      const bad = await beta.put(
+        '/api/v1/stacks/beta/manifest',
+        { yaml: UNSAFE_YAML },
+        { authorization: `Bearer ${token}` }
+      );
       expect(bad.status).toBe(400);
       console.log('bad.json:', JSON.stringify(bad.json, null, 2));
       // Fastify error format has code at top level
-      expect(bad.json.code).toBe('SAFE_COMPOSE_VIOLATION');
+      expect(bad.json.error.code).toBe('SAFE_COMPOSE_VIOLATION');
     });
 
     it('deploys and shows jobs via token', { timeout: 180000 }, async () => {
@@ -740,37 +841,64 @@ describe('docker-web-ui integration', () => {
       expect(up.status).toBe(200);
       expect(up.json.ok).toBe(true);
 
-      await waitForCondition(async () => {
-        const s = await beta.get('/api/v1/stacks/beta/status', { authorization: `Bearer ${token}` });
-        return s.json.recentJobs[0]?.status === 'success' && s.json.stack.last_deploy_status === 'success';
-      }, 120000, 1000);
+      await waitForCondition(
+        async () => {
+          const s = await beta.get('/api/v1/stacks/beta/status', { authorization: `Bearer ${token}` });
+          return s.json.recentJobs[0]?.status === 'success' && s.json.stack.last_deploy_status === 'success';
+        },
+        120000,
+        1000
+      );
 
       const status = await beta.get('/api/v1/stacks/beta/status', { authorization: `Bearer ${token}` });
       expect(status.json.recentJobs[0].action).toBe('up');
 
       await beta.post('/api/v1/stacks/beta/down', undefined, { authorization: `Bearer ${token}` });
-      await waitForCondition(async () => {
-        const s = await beta.get('/api/v1/stacks/beta/status', { authorization: `Bearer ${token}` });
-        return s.json.recentJobs[0]?.action === 'down' && s.json.recentJobs[0]?.status === 'success';
-      }, 120000, 1000);
+      await waitForCondition(
+        async () => {
+          const s = await beta.get('/api/v1/stacks/beta/status', { authorization: `Bearer ${token}` });
+          return s.json.recentJobs[0]?.action === 'down' && s.json.recentJobs[0]?.status === 'success';
+        },
+        120000,
+        1000
+      );
     });
 
     it('enforces scopes, stack binding, expiry and revocation', async () => {
-      const scoped = await admin.post('/api/admin/tokens', { name: 'status-only', stackName: 'beta', scopes: ['status'] });
+      const scoped = await admin.post('/api/admin/tokens', {
+        name: 'status-only',
+        stackName: 'beta',
+        scopes: ['status']
+      });
       const statusToken = scoped.json.token;
       await beta.get('/api/v1/stacks', { authorization: `Bearer ${statusToken}` });
-      const deploy = await beta.post('/api/v1/stacks/beta/deploy', undefined, { authorization: `Bearer ${statusToken}` });
+      const deploy = await beta.post('/api/v1/stacks/beta/deploy', undefined, {
+        authorization: `Bearer ${statusToken}`
+      });
       expect(deploy.status).toBe(403);
 
       await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'gamma' });
-      const w = await beta.put('/api/v1/stacks/gamma/manifest', { yaml: NGINX_YAML }, { authorization: `Bearer ${token}` });
+      const w = await beta.put(
+        '/api/v1/stacks/gamma/manifest',
+        { yaml: NGINX_YAML },
+        { authorization: `Bearer ${token}` }
+      );
       expect(w.status).toBe(403);
 
-      const expired = await admin.post('/api/admin/tokens', { name: 'expired', stackName: 'beta', scopes: ['status'], expiresAt: '2020-01-01T00:00:00Z' });
+      const expired = await admin.post('/api/admin/tokens', {
+        name: 'expired',
+        stackName: 'beta',
+        scopes: ['status'],
+        expiresAt: '2020-01-01T00:00:00Z'
+      });
       const e = await beta.get('/api/v1/stacks', { authorization: `Bearer ${expired.json.token}` });
       expect(e.status).toBe(401);
 
-      const created = await admin.post('/api/admin/tokens', { name: 'revoke-me', stackName: 'beta', scopes: ['status'] });
+      const created = await admin.post('/api/admin/tokens', {
+        name: 'revoke-me',
+        stackName: 'beta',
+        scopes: ['status']
+      });
       const tokens = await admin.get('/api/admin/tokens');
       const row = tokens.json.tokens.find((t: any) => t.name === 'revoke-me');
       await expectStatus(admin, 'POST', `/api/admin/tokens/${row.id}/revoke`, 200);
@@ -786,30 +914,200 @@ describe('docker-web-ui integration', () => {
     });
   });
 
+  describe('MCP for AI agents', () => {
+    let agent: ApiClient;
+    let readToken = '';
+    let operateToken = '';
+    let rpcId = 0;
+    const rpc = (token: string, method: string, params?: unknown) => {
+      agent ??= new ApiClient(server.url);
+      return agent.post('/mcp', { jsonrpc: '2.0', id: ++rpcId, method, params }, { authorization: `Bearer ${token}` });
+    };
+    const call = async (token: string, name: string, args: unknown = {}) => {
+      const r = await rpc(token, 'tools/call', { name, arguments: args });
+      expect(r.status).toBe(200);
+      return r.json.result;
+    };
+
+    it('creates read-only and operate tokens', async () => {
+      const r = await admin.post('/api/admin/mcp-tokens', { name: 'claude-read', access: 'read' });
+      expect(r.status).toBe(200);
+      readToken = r.json.token;
+      operateToken = (await admin.post('/api/admin/mcp-tokens', { name: 'claude-ops', access: 'operate' })).json.token;
+      expect(operateToken.length).toBeGreaterThan(20);
+      const list = await admin.get('/api/admin/tokens');
+      expect(JSON.stringify(list.json)).not.toContain('token_hash');
+    });
+
+    it('rejects missing, wrong and non-MCP tokens', async () => {
+      const anon = new ApiClient(server.url);
+      expect((await anon.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401);
+      expect((await rpc('x'.repeat(40), 'ping')).status).toBe(401);
+      const v1 = await admin.post('/api/admin/tokens', { name: 'v1-only', stackName: 'alpha', scopes: ['status'] });
+      expect((await rpc(v1.json.token, 'ping')).status).toBe(403);
+      // and MCP tokens do not work on the v1 API
+      const res = await new ApiClient(server.url).get('/api/v1/stacks', { authorization: `Bearer ${readToken}` });
+      expect(res.status).toBe(403);
+    });
+
+    it('speaks the MCP handshake', async () => {
+      const init = await rpc(readToken, 'initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1' }
+      });
+      expect(init.json.result.protocolVersion).toBe('2025-06-18');
+      expect(init.json.result.capabilities.tools).toBeTruthy();
+      expect(init.json.result.serverInfo.name).toBe('docker-web-ui');
+      const note = await agent.post(
+        '/mcp',
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { authorization: `Bearer ${readToken}` }
+      );
+      expect(note.status).toBe(202);
+      expect((await rpc(readToken, 'nope')).json.error.code).toBe(-32601);
+      expect((await new ApiClient(server.url).get('/mcp')).status).toBe(405);
+    });
+
+    it('lists only read tools for read-only tokens, and all for operate tokens', async () => {
+      const read = (await rpc(readToken, 'tools/list')).json.result.tools.map((t: any) => t.name);
+      expect(read).toContain('list_containers');
+      expect(read).not.toContain('container_action');
+      const ops = (await rpc(operateToken, 'tools/list')).json.result.tools.map((t: any) => t.name);
+      expect(ops).toEqual(expect.arrayContaining(['container_action', 'stack_action']));
+      for (const t of (await rpc(operateToken, 'tools/list')).json.result.tools) {
+        expect(t.inputSchema.type).toBe('object');
+      }
+    });
+
+    it('answers read tools without leaking env values', async () => {
+      const stacks = await call(readToken, 'list_stacks');
+      expect(stacks.structuredContent.managed.map((s: any) => s.name)).toContain('alpha');
+      const stack = await call(readToken, 'get_stack', { name: 'alpha' });
+      expect(stack.isError).toBeFalsy();
+      expect(stack.structuredContent.compose_yaml).toContain('services');
+      const containers = await call(readToken, 'list_containers', { filter: 'alpha' });
+      expect(Array.isArray(containers.structuredContent.result)).toBe(true);
+      const info = await call(readToken, 'system_info');
+      expect(info.structuredContent.docker_version).toBeTruthy();
+      const bad = await call(readToken, 'get_container', { container: 'does-not-exist-xyz' });
+      expect(bad.isError).toBe(true);
+      const invalid = await call(readToken, 'container_logs', { tail: 5 });
+      expect(invalid.isError).toBe(true);
+      expect(invalid.content[0].text).toContain('container');
+    });
+
+    it('refuses operate tools for read-only tokens', async () => {
+      const r = await call(readToken, 'stack_action', { stack: 'alpha', action: 'deploy' });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain('read-only');
+    });
+
+    it(
+      'deploys with an operate token, waits for the result, and records it under the token',
+      { timeout: 120000 },
+      async () => {
+        await waitForCondition(
+          async () => (await admin.get('/api/stacks/alpha/status')).json.deploying === false,
+          30000,
+          500
+        );
+        const r = await call(operateToken, 'stack_action', { stack: 'alpha', action: 'deploy' });
+        expect(r.isError).toBeFalsy();
+        expect(['success', 'failed']).toContain(r.structuredContent.status);
+        const log = await admin.get('/api/admin/audit?actor=claude-ops&limit=100');
+        const actions = log.json.entries.map((e: any) => e.action);
+        expect(actions).toContain('stack.up');
+        expect(log.json.entries.find((e: any) => e.action === 'stack.up').actor_type).toBe('token');
+        const reads = await admin.get('/api/admin/audit?actor=claude-read&action=mcp.call&limit=100');
+        expect(reads.json.entries.map((e: any) => e.resource_id)).toContain('get_stack');
+      }
+    );
+  });
+
   describe('audit trail', () => {
     it('records security-relevant actions and never leaks secrets', async () => {
-      const r = await admin.get('/api/admin/audit?limit=200');
+      const r = await admin.get('/api/admin/audit?limit=1000');
       expect(r.status).toBe(200);
       const actions = r.json.entries.map((e: any) => e.action);
-      for (const want of ['auth.setup', 'auth.login', 'stack.create', 'stack.manifest.update', 'stack.grant', 'user.create', 'token.create', 'registry.create', 'webhook.inbound.create', 'webhook.outbound.create', 'stack.up']) {
+      for (const want of [
+        'auth.setup',
+        'auth.login',
+        'stack.create',
+        'stack.manifest.update',
+        'stack.grant',
+        'user.create',
+        'token.create',
+        'registry.create',
+        'webhook.inbound.create',
+        'webhook.outbound.create',
+        'stack.up'
+      ]) {
         expect(actions, want).toContain(want);
       }
       for (const e of r.json.entries) {
         expect(JSON.stringify(e)).not.toMatch(/mock-token|dh-token-123|gh-secret|out-secret/);
       }
     });
+
+    it('records failed logins with a reason but never the password', async () => {
+      const anon = new ApiClient(server.url);
+      await anon.post('/api/auth/login', { email: 'nobody@example.com', password: 'Sup3r-Secret-Guess!' });
+      const r = await admin.get('/api/admin/audit?action=auth.login.failed&actor=nobody@example.com');
+      expect(r.json.entries.length).toBeGreaterThan(0);
+      expect(r.json.entries[0].detail.reason).toBe('unknown user');
+      expect(JSON.stringify(r.json.entries)).not.toContain('Sup3r-Secret-Guess!');
+    });
+
+    it('attributes deploys to the user who started them, including the outcome', async () => {
+      const r = await admin.get('/api/admin/audit?resource=stack&resourceId=alpha&action=stack.up&limit=1000');
+      // Webhook- and token-started deploys exist too; take one the admin started from the UI.
+      const started = r.json.entries.find((e: any) => e.action === 'stack.up' && e.actor_type === 'user');
+      expect(started.actor_label).toBe('admin@example.com');
+      expect(started.ip).toBeTruthy();
+      const outcome = r.json.entries.find(
+        (e: any) => /^stack\.up\.(succeeded|failed)$/.test(e.action) && e.detail?.job === started.detail.job
+      );
+      expect(outcome?.actor_label).toBe('admin@example.com');
+      expect(outcome?.actor_type).toBe('user');
+      expect(outcome?.detail.durationMs).toBeGreaterThanOrEqual(0);
+    });
+
+    it('filters and pages through the log', async () => {
+      const first = await admin.get('/api/admin/audit?limit=10');
+      expect(first.json.entries).toHaveLength(10);
+      expect(first.json.nextBefore).toBeTruthy();
+      const second = await admin.get(`/api/admin/audit?limit=10&before=${first.json.nextBefore}`);
+      const ids = new Set(first.json.entries.map((e: any) => e.id));
+      expect(second.json.entries.some((e: any) => ids.has(e.id))).toBe(false);
+      const failures = await admin.get('/api/admin/audit?failures=1&limit=1000');
+      expect(failures.json.entries.every((e: any) => /\.(failed|rejected)$/.test(e.action))).toBe(true);
+      const search = await admin.get('/api/admin/audit?q=nobody@example&limit=1000');
+      expect(search.json.entries.length).toBeGreaterThan(0);
+      const actors = await admin.get('/api/admin/audit/actors');
+      expect(actors.json.actors.map((a: any) => a.actor_label)).toContain('admin@example.com');
+      await expectStatus(new ApiClient(server.url), 'GET', '/api/admin/audit', 401);
+    });
   });
 
   it('cleans up stacks', { timeout: 60000 }, async () => {
-    await waitForCondition(async () => {
-      const s = await admin.get('/api/stacks/alpha/status');
-      return s.json.deploying === false;
-    }, 30000, 500).catch(() => {});
+    await waitForCondition(
+      async () => {
+        const s = await admin.get('/api/stacks/alpha/status');
+        return s.json.deploying === false;
+      },
+      30000,
+      500
+    ).catch(() => {});
     await admin.post('/api/stacks/alpha/deploy', { action: 'down' }).catch(() => {});
-    await waitForCondition(async () => {
-      const s = await admin.get('/api/stacks/alpha/status');
-      return s.json.deploying === false;
-    }, 30000, 500).catch(() => {});
+    await waitForCondition(
+      async () => {
+        const s = await admin.get('/api/stacks/alpha/status');
+        return s.json.deploying === false;
+      },
+      30000,
+      500
+    ).catch(() => {});
     for (const name of ['alpha', 'beta', 'gamma']) {
       await admin.del(`/api/stacks/${name}`).catch(() => {});
     }

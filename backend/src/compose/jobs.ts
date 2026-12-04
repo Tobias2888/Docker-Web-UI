@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { docker } from '../dockerclient/client';
-import { conflict, badRequest } from '../lib/errors';
+import { containerHealth, docker, portMappings, type PortMapping } from '../dockerclient/client';
+import { conflict, badRequest, errorMessage } from '../lib/errors';
 import { scrubSecretsInText } from '../lib/redact';
 import type { Stack } from '../db/repos/stacks';
 import { updateStackStatus, findStackByName } from '../db/repos/stacks';
@@ -16,7 +16,7 @@ export interface ContainerStatus {
   state: string;
   health: string | null;
   restarting: boolean;
-  ports: string[];
+  ports: PortMapping[];
 }
 
 export type JobEvent =
@@ -30,8 +30,20 @@ export function getActiveJob(stackName: string): ActiveJob | null {
   return activeJobs.get(stackName) ?? null;
 }
 
+/** Who started a deploy job, recorded in the audit log for its start and its outcome. */
+export interface JobActor {
+  type: 'user' | 'token' | 'system';
+  /** User or token id; null for system actors. */
+  id: number | null;
+  label: string | null;
+  ip?: string | null;
+}
+
 export class ActiveJob {
   readonly stack: Stack;
+  actor: JobActor = { type: 'system', id: null, label: null };
+  pull: manager.PullPolicy | null = null;
+  readonly startedAt = Date.now();
   readonly action: 'up' | 'down';
   readonly id: number;
   private emitter = new EventEmitter();
@@ -108,15 +120,7 @@ export async function containerStatusesForProject(stackName: string): Promise<Co
   });
   const out: ContainerStatus[] = [];
   for (const c of containers) {
-    let health: string | null = null;
-    if (c.State === 'running' || c.State === 'restarting') {
-      try {
-        const insp: any = await docker.getContainer(c.Id).inspect();
-        health = insp.State?.Health?.Status ?? null;
-      } catch {
-        health = null;
-      }
-    }
+    const health = await containerHealth(c);
     out.push({
       id: c.Id.slice(0, 12),
       name: c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12),
@@ -124,7 +128,7 @@ export async function containerStatusesForProject(stackName: string): Promise<Co
       state: c.State,
       health,
       restarting: c.State === 'restarting',
-      ports: (c.Ports ?? []).map((p: any) => (p.PublicPort ? `${p.IP ?? ''}:${p.PublicPort}->${p.PrivatePort}/${p.Type}` : `${p.PrivatePort}/${p.Type}`))
+      ports: portMappings(c.Ports)
     });
   }
   return out;
@@ -133,31 +137,59 @@ export async function containerStatusesForProject(stackName: string): Promise<Co
 export async function startJob(
   stackName: string,
   action: 'up' | 'down',
-  actor: { id: number | null; label: string | null },
-  opts: { env?: Record<string, string> } = {}
+  actor: JobActor,
+  opts: { env?: Record<string, string>; pull?: manager.PullPolicy } = {}
 ): Promise<ActiveJob> {
-  if (activeJobs.has(stackName)) throw conflict('A deployment for this stack is already running');
   const stack = await findStackByName(stackName);
   if (!stack) throw badRequest('Stack not found');
-
-  if (action === 'up') {
-    if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');
-    await manager.validateStackYaml(stack, stack.compose_yaml);
-  } else if (!stack.compose_yaml || !stack.compose_yaml.trim()) {
-    throw badRequest('Stack has no compose manifest; cannot run down');
+  try {
+    if (activeJobs.has(stackName)) throw conflict('A deployment for this stack is already running');
+    if (action === 'up') {
+      if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');
+      await manager.validateStackYaml(stack, stack.compose_yaml);
+    } else if (!stack.compose_yaml || !stack.compose_yaml.trim()) {
+      throw badRequest('Stack has no compose manifest; cannot run down');
+    }
+  } catch (err) {
+    // A refused deploy (policy violation, one already running) is still an attempt worth recording.
+    await audit({
+      actorType: actor.type,
+      actorId: actor.id,
+      actorLabel: actor.label,
+      ip: actor.ip ?? null,
+      action: `stack.${action}.rejected`,
+      resource: 'stack',
+      resourceId: stack.name,
+      detail: { reason: errorMessage(err) }
+    });
+    throw err;
   }
 
   await updateStackStatus(stack.id, 'running', null);
-  const jobRow = await createJob({ stackId: stack.id, action, userId: actor.id, label: actor.label });
+  const jobRow = await createJob({
+    stackId: stack.id,
+    action,
+    userId: actor.type === 'user' ? actor.id : null,
+    label: actor.type === 'token' ? `token:${actor.label}` : actor.label
+  });
   const job = new ActiveJob(stack, action, jobRow.id);
+  job.actor = actor;
+  job.pull = action === 'up' ? (opts.pull ?? 'always') : null;
   activeJobs.set(stackName, job);
 
-  void runJob(stackName, job, action, actor, opts.env ?? null);
+  void runJob(stackName, job, action, actor, opts.env ?? null, opts.pull ?? 'always');
 
   return job;
 }
 
-async function runJob(stackName: string, job: ActiveJob, action: 'up' | 'down', actor: { id: number | null; label: string | null }, extraEnv: Record<string, string> | null) {
+async function runJob(
+  stackName: string,
+  job: ActiveJob,
+  action: 'up' | 'down',
+  actor: JobActor,
+  extraEnv: Record<string, string> | null,
+  pull: manager.PullPolicy
+) {
   const stack = job.stack;
   let envText = manager.envContentFor(stack);
   if (extraEnv && Object.keys(extraEnv).length) {
@@ -175,8 +207,8 @@ async function runJob(stackName: string, job: ActiveJob, action: 'up' | 'down', 
     await manager.ensureStackFiles(stack, stack.compose_yaml, envText);
     await manager.syncDockerConfig();
     preflightOk = true;
-  } catch (err: any) {
-    job.log('stderr', `failed to prepare stack files: ${err.message}`);
+  } catch (err) {
+    job.log('stderr', `failed to prepare stack files: ${errorMessage(err)}`);
   }
 
   if (!preflightOk) {
@@ -185,19 +217,44 @@ async function runJob(stackName: string, job: ActiveJob, action: 'up' | 'down', 
   }
 
   notify('deploy.started', { stack: stack.name, action, actor: actor.label });
-  await audit({ actorType: 'system', actorId: actor.id, actorLabel: actor.label, action: `stack.${action}`, resource: 'stack', resourceId: stack.name, detail: { started: true } });
+  await audit({
+    actorType: actor.type,
+    actorId: actor.id,
+    actorLabel: actor.label,
+    ip: actor.ip ?? null,
+    action: `stack.${action}`,
+    resource: 'stack',
+    resourceId: stack.name,
+    detail: {
+      job: job.id,
+      ...(job.pull ? { pull: job.pull } : {}),
+      ...(extraEnv ? { envKeys: Object.keys(extraEnv) } : {})
+    }
+  });
 
-  const cmd = action === 'up' ? manager.buildUpCommand(stack) : manager.buildDownCommand(stack);
+  const composeOpts = { withEnvFile: envText !== null, pull };
+  const cmd =
+    action === 'up' ? manager.buildUpCommand(stack, composeOpts) : manager.buildDownCommand(stack, composeOpts);
   const child = manager.runCommand(cmd);
 
-  child.stdout?.on('data', (buf: Buffer) => {
-    for (const line of buf.toString().split(/\r?\n/)) if (line) job.log('stdout', line);
-    appendJobOutput(job.id, buf.toString()).catch(() => {});
+  // Stored output is written in order, one append at a time, and awaited before the job finishes.
+  let persisted: Promise<void> = Promise.resolve();
+  const persist = (line: string) => {
+    // Per-layer pull progress is repeated on every update; live viewers render it as bars, history does not need it.
+    if (isTransientPullLine(line)) return;
+    const text = scrubSecretsInText(line) + '\n';
+    persisted = persisted.then(() => appendJobOutput(job.id, text).catch(() => {}));
+  };
+  const stdout = lineSplitter((line) => {
+    job.log('stdout', line);
+    persist(line);
   });
-  child.stderr?.on('data', (buf: Buffer) => {
-    for (const line of buf.toString().split(/\r?\n/)) if (line) job.log('stderr', line);
-    appendJobOutput(job.id, buf.toString()).catch(() => {});
+  const stderr = lineSplitter((line) => {
+    job.log('stderr', line);
+    persist(line);
   });
+  child.stdout?.on('data', (buf: Buffer) => stdout.push(buf.toString()));
+  child.stderr?.on('data', (buf: Buffer) => stderr.push(buf.toString()));
 
   job.startPoller(async () => {
     try {
@@ -207,7 +264,13 @@ async function runJob(stackName: string, job: ActiveJob, action: 'up' | 'down', 
     }
   });
 
+  let closed = false;
   const close = async (code: number) => {
+    if (closed) return;
+    closed = true;
+    stdout.flush();
+    stderr.flush();
+    await persisted;
     await finishUp(job, code ?? 1);
   };
   child.on('close', close);
@@ -217,10 +280,33 @@ async function runJob(stackName: string, job: ActiveJob, action: 'up' | 'down', 
   });
 }
 
+/** Calls `onLine` for each complete line; output chunks can end mid-line. */
+export function lineSplitter(onLine: (line: string) => void) {
+  let rest = '';
+  return {
+    push(chunk: string) {
+      const parts = (rest + chunk).split(/\r?\n|\r/);
+      rest = parts.pop() ?? '';
+      for (const p of parts) if (p.trim()) onLine(p);
+    },
+    flush() {
+      if (rest.trim()) onLine(rest);
+      rest = '';
+    }
+  };
+}
+
+const TRANSIENT_PULL_RE = /^\s*[0-9a-f]{12}\s+(Pulling fs layer|Waiting|Downloading|Verifying Checksum|Extracting)\b/;
+
+/** Layer progress lines compose repeats while pulling (the final "Pull complete" etc. are kept). */
+export const isTransientPullLine = (line: string) => TRANSIENT_PULL_RE.test(line);
+
 async function finishUp(job: ActiveJob, code: number) {
   try {
     job.setStatuses(await containerStatusesForProject(job.stack.name));
-  } catch {}
+  } catch {
+    // best effort: final statuses are refreshed by the next poll anyway
+  }
   const ok = code === 0;
   job.finish(code);
   if (ok) {
@@ -232,6 +318,16 @@ async function finishUp(job: ActiveJob, code: number) {
     await finishJob(job.id, 'failed');
     notify('deploy.failed', { stack: job.stack.name, action: job.action, exitCode: code });
   }
-  await audit({ actorType: 'system', actorId: job.id, actorLabel: `${job.stack.name}:${job.action}`, action: `stack.${job.action}`, resource: 'stack', resourceId: job.stack.name, detail: { exitCode: code } });
+  // The outcome is attributed to whoever started the job.
+  await audit({
+    actorType: job.actor.type,
+    actorId: job.actor.id,
+    actorLabel: job.actor.label,
+    ip: job.actor.ip ?? null,
+    action: `stack.${job.action}.${ok ? 'succeeded' : 'failed'}`,
+    resource: 'stack',
+    resourceId: job.stack.name,
+    detail: { job: job.id, exitCode: code, durationMs: Date.now() - job.startedAt }
+  });
   activeJobs.delete(job.stack.name);
 }

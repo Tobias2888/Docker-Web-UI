@@ -33,11 +33,15 @@ services:
       SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-72}
       TRUST_PROXY: ${TRUST_PROXY:-0}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - appdata:/data
+      # Same path inside and outside: relative mounts in stacks (./data) must resolve to a real host path.
+      - ${STACKS_DIR}:${STACKS_DIR}
     healthcheck:
       test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/healthz']
       interval: 30s

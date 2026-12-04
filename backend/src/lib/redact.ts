@@ -12,7 +12,13 @@ const SECRET_KEYS = new Set([
 
 export function redactValue(key: string, value: unknown): unknown {
   const k = key.toLowerCase();
-  if (SECRET_KEYS.has(k) || k.includes('secret') || k.includes('password') || k.includes('token') || k.includes('token')) {
+  if (
+    SECRET_KEYS.has(k) ||
+    k.includes('secret') ||
+    k.includes('password') ||
+    k.includes('token') ||
+    k.includes('token')
+  ) {
     return '[REDACTED]';
   }
   return value;

@@ -33,7 +33,12 @@ export class ApiClient {
     return [...this.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
   }
 
-  async req(method: string, path: string, body?: any, extraHeaders: Record<string, string> = {}): Promise<HttpResponse> {
+  async req(
+    method: string,
+    path: string,
+    body?: any,
+    extraHeaders: Record<string, string> = {}
+  ): Promise<HttpResponse> {
     const headers: Record<string, string> = { ...extraHeaders };
     const cookie = this.cookieHeader();
     if (cookie) headers.cookie = cookie;
@@ -51,7 +56,9 @@ export class ApiClient {
     let json: any = null;
     try {
       json = JSON.parse(text);
-    } catch {}
+    } catch {
+      // not JSON: callers use `text`
+    }
     return { status: res.status, json, text };
   }
 
@@ -181,7 +188,9 @@ export function openWs(base: string, path: string, cookie?: string): WsClient {
     close() {
       try {
         socket.close();
-      } catch {}
+      } catch {
+        // already closed
+      }
     }
   };
 }

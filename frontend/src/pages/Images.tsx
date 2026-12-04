@@ -1,75 +1,126 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, short } from '../api';
-import { useAuth } from '../auth';
-import { Badge, Button, Card, Input, Modal, PageHeader, SortSelect, toast, EmptyState } from '../ui';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { api, errorMessage, fmtSize, short } from '../api';
+import { confirmDialog } from '../confirm';
+import { usePermissions } from '../auth';
+import { Badge, Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast, EmptyState } from '../ui';
 import { useSort } from '../hooks/useSort';
+import type { ImageSummary } from '../types';
+
+interface Row {
+  id: string;
+  repo: string;
+  tag: string;
+  size: number;
+  created: number;
+  containers: number;
+}
+
+function toRow(im: ImageSummary): Row {
+  const ref = im.RepoTags?.[0] ?? '<none>:<none>';
+  const sep = ref.lastIndexOf(':');
+  return {
+    id: im.Id,
+    repo: sep > 0 ? ref.slice(0, sep) : ref,
+    tag: sep > 0 ? ref.slice(sep + 1) : '<none>',
+    size: im.Size,
+    created: im.Created,
+    containers: Math.max(im.Containers ?? 0, 0)
+  };
+}
 
 export default function Images() {
-  const { user } = useAuth();
-  const canManage = user?.role === 'admin' || user?.role === 'global_operator';
-  const [images, setImages] = useState<any[]>([]);
+  const { canManage } = usePermissions();
+  const [images, setImages] = useState<ImageSummary[]>([]);
   const [pullOpen, setPullOpen] = useState(false);
   const [ref, setRef] = useState('');
+  /** Latest status line per image reference being pulled. */
   const [progress, setProgress] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
-  const esRef = useRef<EventSource | null>(null);
+  const sources = useRef(new Set<EventSource>());
 
-  const { sortedItems: sortedImages, sortConfig, handleSort, getSortIndicator } = useSort(images, { key: 'Created', direction: 'desc' });
+  const rows = useMemo(() => images.map(toRow), [images]);
+  const { sortedItems, sort, handleSort } = useSort<Row>(rows, { key: 'created', direction: 'desc' });
 
   async function load() {
     try {
-      const list = await api.get<any[]>('/api/images');
-      setImages(list);
-    } catch {}
+      setImages(await api.get<ImageSummary[]>('/api/images'));
+    } catch (e) {
+      console.error('Failed to load images:', e);
+    }
   }
 
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load().catch(() => {}), 20000);
+    const t = setInterval(() => void load(), 20000);
+    const open = sources.current;
     return () => {
       clearInterval(t);
-      esRef.current?.close();
+      open.forEach((es) => es.close());
     };
   }, []);
 
-  async function pull(e: FormEvent) {
+  function pull(e: FormEvent) {
     e.preventDefault();
+    const target = ref.trim();
+    if (!target) return;
     setPullOpen(false);
-    setProgress((p) => ({ ...p, [ref]: 'queued…' }));
-    const target = ref;
+    setRef('');
+    const update = (status: string) => setProgress((p) => ({ ...p, [target]: status }));
+    update('queued…');
+
     const es = new EventSource(`/api/images/pull?ref=${encodeURIComponent(target)}`);
-    esRef.current = es;
-    es.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.status === 'in_progress') setProgress((p) => ({ ...p, [target]: msg.message }));
-      if (msg.status === 'done' || msg.status === 'error') {
-        setProgress((p) => ({ ...p, [target]: msg.status === 'done' ? 'complete' : `error: ${msg.message}` }));
-        es.close();
-        if (msg.status === 'error') toast(msg.message, 'error');
-        void load();
-      }
+    sources.current.add(es);
+    const finish = (status: string, ok: boolean) => {
+      es.close();
+      sources.current.delete(es);
+      update(status);
+      if (!ok) toast(status, 'error');
+      void load();
     };
-    es.onerror = () => es.close();
+    const parse = (ev: MessageEvent) =>
+      JSON.parse(ev.data as string) as { id?: string; status?: string; message?: string };
+
+    es.onmessage = (ev) => update(parse(ev).status || 'pulling…');
+    es.addEventListener('progress', (ev) => {
+      const msg = parse(ev as MessageEvent);
+      update(`${msg.id}: ${msg.status}`);
+    });
+    es.addEventListener('done', () => finish('complete', true));
+    es.addEventListener('failed', (ev) => finish(`error: ${parse(ev as MessageEvent).message}`, false));
+    es.onerror = () => {
+      if (es.readyState !== EventSource.CLOSED) finish('error: connection lost', false);
+    };
   }
 
-  async function act(id: string, action: 'remove' | 'prune') {
-    if (action === 'remove' && !confirm('Delete this image?')) return;
-    setBusy(`${id}:${action}`);
+  async function remove(id: string, label: string) {
+    const ok = await confirmDialog({
+      title: `Delete image ${label}?`,
+      message: 'You will have to pull or build it again to use it.',
+      confirmLabel: 'Delete image'
+    });
+    if (!ok) return;
+    setBusy(id);
     try {
-      if (action === 'remove') await api.del(`/api/images/${id}`);
-      else await api.post('/api/images/prune');
+      await api.del(`/api/images/${id}`);
       await load();
-      toast(action === 'remove' ? 'Image deleted' : 'Images pruned', 'success');
-    } catch (err: any) {
-      toast(err.message, 'error');
+      toast('Image deleted', 'success');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     } finally {
       setBusy('');
     }
   }
 
+  const th = (label: string, key: keyof Row) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  );
+
   return (
     <div>
-      <PageHeader title="Images" action={canManage ? <Button onClick={() => setPullOpen(true)}>Pull image</Button> : undefined} />
+      <PageHeader
+        title="Images"
+        action={canManage ? <Button onClick={() => setPullOpen(true)}>Pull image</Button> : undefined}
+      />
       <Card>
         {Object.keys(progress).length > 0 && (
           <div className="mb-3 space-y-1">
@@ -80,86 +131,45 @@ export default function Images() {
             ))}
           </div>
         )}
-        {images.length === 0 ? (
+        {sortedItems.length === 0 ? (
           <EmptyState title="No images" hint="Pull an image from a registry to get started." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('RepoTags')}>
-                      <span>Repository</span>
-                      <SortSelect key="RepoTags" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('RepoTags')}>
-                      <span>Tag</span>
-                      <SortSelect key="RepoTags" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Id')}>
-                      <span>ID</span>
-                      <SortSelect key="Id" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Size')}>
-                      <span>Size</span>
-                      <SortSelect key="Size" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Created')}>
-                      <span>Created</span>
-                      <SortSelect key="Created" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>
-                  {canManage && <th className="pb-2">
-                    <div className="flex flex-col items-center gap-0.5 cursor-pointer select-none hover:text-slate-300"
-                         onClick={() => handleSort('Containers')}>
-                      <span>In Use</span>
-                      <SortSelect key="Containers" sortConfig={sortConfig} handleSort={handleSort} getSortIndicator={getSortIndicator} />
-                    </div>
-                  </th>}
+                  {th('Repository', 'repo')}
+                  {th('Tag', 'tag')}
+                  {th('ID', 'id')}
+                  {th('Size', 'size')}
+                  {th('Created', 'created')}
+                  {canManage && th('In use', 'containers')}
                   {canManage && <th className="pb-2 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {sortedImages.map((im) => {
-                  const tags = (im.RepoTags ?? ['<none>:<none>']);
-                  const [repo, tag] = tags[0]?.split(':') ?? ['<none>', '<none>'];
-                  const inUse = (im.Containers ?? 0) > 0;
+                {sortedItems.map((im) => {
+                  const inUse = im.containers > 0;
                   return (
-                    <tr key={im.Id} className="border-t border-slate-800">
-                      <td className="py-2 font-medium text-slate-200">{repo}</td>
-                      <td className="py-2"><Badge tone="cyan">{tag}</Badge></td>
-                      <td className="py-2 text-slate-500">{short(im.Id.replace('sha256:', ''), 12)}</td>
-                      <td className="py-2 text-slate-400">{fmtSize(im.Size)}</td>
-                      <td className="py-2 text-slate-500">{new Date(im.Created * 1000).toLocaleDateString()}</td>
-                      {canManage && (
-                        <td className="py-2">
-                          {inUse && (
-                            <Badge tone="amber" className="flex items-center gap-1">
-                              <span className="relative flex h-2 w-2">
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                                <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-                              </span>
-                              {im.Containers} container{im.Containers !== 1 ? 's' : ''}
-                            </Badge>
-                          )}
-                        </td>
-                      )}
+                    <tr key={im.id} className="border-t border-slate-800">
+                      <td className="py-2 font-medium text-slate-200">{im.repo}</td>
+                      <td className="py-2">
+                        <Badge tone="cyan">{im.tag}</Badge>
+                      </td>
+                      <td className="py-2 text-slate-500">{short(im.id.replace('sha256:', ''), 12)}</td>
+                      <td className="py-2 text-slate-400">{fmtSize(im.size)}</td>
+                      <td className="py-2 text-slate-500">{new Date(im.created * 1000).toLocaleDateString()}</td>
+                      {canManage && <td className="py-2">{inUse && <InUseBadge count={im.containers} />}</td>}
                       {canManage && (
                         <td className="py-2 text-right">
-                          <Button variant="ghost" className="text-xs text-rose-400" loading={busy === `${im.Id}:remove`} onClick={() => void act(im.Id, 'remove')} disabled={inUse} title={inUse ? 'Image is in use by containers' : undefined}>
+                          <Button
+                            variant="ghost"
+                            className="text-xs text-rose-400"
+                            loading={busy === im.id}
+                            onClick={() => void remove(im.id, `${im.repo}:${im.tag}`)}
+                            disabled={inUse}
+                            title={inUse ? 'Image is in use by containers' : undefined}
+                          >
                             Delete
                           </Button>
                         </td>
@@ -173,24 +183,23 @@ export default function Images() {
         )}
       </Card>
 
-      <Modal open={pullOpen} title="Pull image" onClose={() => setPullOpen(false)} footer={<Button onClick={pull} loading={Object.keys(progress).length > 0}>Pull</Button>}>
+      <Modal
+        open={pullOpen}
+        title="Pull image"
+        onClose={() => setPullOpen(false)}
+        footer={<Button onClick={pull}>Pull</Button>}
+      >
         <form onSubmit={pull}>
           <label className="mb-1 block text-xs text-slate-400">Image reference</label>
-          <Input value={ref} onChange={(e: any) => setRef(e.target.value)} placeholder="ghcr.io/org/app:latest" className="w-full font-mono" />
+          <Input
+            value={ref}
+            onChange={(e) => setRef(e.target.value)}
+            placeholder="ghcr.io/org/app:latest"
+            className="w-full font-mono"
+          />
           <p className="mt-2 text-xs text-slate-500">Only registries enabled in Settings → Registries may be used.</p>
         </form>
       </Modal>
     </div>
   );
-}
-
-function fmtSize(bytes: number): string {
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let i = 0;
-  let n = bytes;
-  while (n > 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }

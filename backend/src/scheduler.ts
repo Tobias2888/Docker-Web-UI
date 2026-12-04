@@ -76,16 +76,20 @@ async function tick(): Promise<void> {
 }
 
 async function triggerAuto(stackId: number): Promise<void> {
-  const { findByIdOrFail } = await import('./db/repos/stacks');
-  const stack: Stack | null = await findByIdOrFail(stackId);
+  const { findStackById } = await import('./db/repos/stacks');
+  const stack: Stack | null = await findStackById(stackId);
   if (!stack) return;
   if (getActiveJob(stack.name)) {
-    notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
+    void notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
     return;
   }
   try {
-    await startJob(stack.name, 'up', { id: null, label: 'schedule' });
-  } catch (err: any) {
-    notify('deploy.failed', { stack: stack.name, action: 'up', error: String(err?.message ?? 'scheduled deploy could not start') });
+    await startJob(stack.name, 'up', { type: 'system', id: null, label: 'schedule' });
+  } catch (err) {
+    void notify('deploy.failed', {
+      stack: stack.name,
+      action: 'up',
+      error: err instanceof Error ? err.message : 'scheduled deploy could not start'
+    });
   }
 }

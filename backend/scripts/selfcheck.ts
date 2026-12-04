@@ -6,7 +6,16 @@ const ctx = {
   allowBuild: false,
   enabledRegistries: ['ghcr.io'],
   portRange: [1024, 65535],
-  publicRegistries: ['docker.io', 'index.docker.io', 'registry-1.docker.io', 'ghcr.io', 'quay.io', 'gcr.io', 'registry.gitlab.com', 'public.ecr.aws']
+  publicRegistries: [
+    'docker.io',
+    'index.docker.io',
+    'registry-1.docker.io',
+    'ghcr.io',
+    'quay.io',
+    'gcr.io',
+    'registry.gitlab.com',
+    'public.ecr.aws'
+  ]
 };
 
 let failures = 0;
@@ -23,7 +32,9 @@ function issues(yaml: string): string[] {
   return validateManifest(yaml, ctx).issues.map((i) => i.message);
 }
 
-check('good manifest passes', issues(`
+check(
+  'good manifest passes',
+  issues(`
 services:
   web:
     image: nginx:1.25
@@ -31,18 +42,24 @@ services:
     cpus: 0.5
     ports:
       - "8080:80"
-`).length === 0);
+`).length === 0
+);
 
-check('privileged rejected', issues(`
+check(
+  'privileged rejected',
+  issues(`
 services:
   web:
     image: nginx
     privileged: true
     mem_limit: 512m
     cpus: 0.5
-`).some((m) => m.includes('privileged')));
+`).some((m) => m.includes('privileged'))
+);
 
-check('host bind mount rejected', issues(`
+check(
+  'host bind mount rejected',
+  issues(`
 services:
   web:
     image: nginx
@@ -50,9 +67,12 @@ services:
     cpus: 0.5
     volumes:
       - /etc:/etc
-`).some((m) => m.includes('bind mount')));
+`).some((m) => m.includes('bind mount'))
+);
 
-check('docker.sock bind rejected', issues(`
+check(
+  'docker.sock bind rejected',
+  issues(`
 services:
   web:
     image: nginx
@@ -60,18 +80,24 @@ services:
     cpus: 0.5
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-`).some((m) => m.includes('bind mount')));
+`).some((m) => m.includes('bind mount'))
+);
 
-check('host network rejected', issues(`
+check(
+  'host network rejected',
+  issues(`
 services:
   web:
     image: nginx
     mem_limit: 512m
     cpus: 0.5
     network_mode: host
-`).some((m) => m.includes('host network')));
+`).some((m) => m.includes('host network'))
+);
 
-check('low port rejected', issues(`
+check(
+  'low port rejected',
+  issues(`
 services:
   web:
     image: nginx
@@ -79,46 +105,62 @@ services:
     cpus: 0.5
     ports:
       - "80:80"
-`).some((m) => m.includes('within')));
+`).some((m) => m.includes('within'))
+);
 
-check('missing resource limits rejected', issues(`
+check(
+  'missing resource limits rejected',
+  issues(`
 services:
   web:
     image: nginx
-`).some((m) => m.includes('memory limit')));
+`).some((m) => m.includes('memory limit'))
+);
 
-check('build rejected when not allowed', issues(`
+check(
+  'build rejected when not allowed',
+  issues(`
 services:
   web:
     build: ./web
     mem_limit: 512m
     cpus: 0.5
-`).some((m) => m.includes('build')));
+`).some((m) => m.includes('build'))
+);
 
-check('allowed custom registry passes', issues(`
+check(
+  'allowed custom registry passes',
+  issues(`
 services:
   app:
     image: ghcr.io/me/my-app:1.0
     mem_limit: 512m
     cpus: 0.5
-`).length === 0);
+`).length === 0
+);
 
-check('unknown registry rejected', issues(`
+check(
+  'unknown registry rejected',
+  issues(`
 services:
   app:
     image: evil-registry.example.com/me/app
     mem_limit: 512m
     cpus: 0.5
-`).some((m) => m.includes('not from an allowed registry')));
+`).some((m) => m.includes('not from an allowed registry'))
+);
 
-check('env secret redaction', (() => {
-  const secret = 'S3CR3T';
-  const pw = hashPassword(secret);
-  if (!verifyPassword(secret, pw)) return false;
-  const enc = encryptSecret(secret, 'k');
-  if (decryptSecret(enc, 'k') !== secret) return false;
-  return true;
-})());
+check(
+  'env secret redaction',
+  (() => {
+    const secret = 'S3CR3T';
+    const pw = hashPassword(secret);
+    if (!verifyPassword(secret, pw)) return false;
+    const enc = encryptSecret(secret, 'k');
+    if (decryptSecret(enc, 'k') !== secret) return false;
+    return true;
+  })()
+);
 
 check('hmac roundtrip', hmacVerify('s', 'payload', hmacSign('s', 'payload')));
 

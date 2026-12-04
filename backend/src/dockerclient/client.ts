@@ -5,7 +5,58 @@ import { decryptSecret } from '../lib/crypto';
 
 export const docker: Docker = new Docker({ socketPath: config.dockerSocket });
 
-export async function registryAuthFor(imageRef: string): Promise<{ username?: string; password?: string; serveraddress?: string } | null> {
+/** Container name for the audit log (IDs alone are unreadable there); falls back to the short ID. */
+export async function containerNameFor(id: string): Promise<string> {
+  try {
+    return (await docker.getContainer(id).inspect()).Name.replace(/^\//, '');
+  } catch {
+    return id.slice(0, 12);
+  }
+}
+
+/** Health status (`healthy`, `unhealthy`, `starting`) of a running container, or null if it has no healthcheck. */
+export async function containerHealth(c: Pick<Docker.ContainerInfo, 'Id' | 'State'>): Promise<string | null> {
+  if (c.State !== 'running' && c.State !== 'restarting') return null;
+  try {
+    const info = await docker.getContainer(c.Id).inspect();
+    return info.State?.Health?.Status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A container port, and where it is published on the host (if it is). */
+export interface PortMapping {
+  containerPort: number;
+  hostPort: number | null;
+  /** Host address the port is bound to; null for all interfaces (0.0.0.0 / ::). */
+  hostIp: string | null;
+  protocol: string;
+}
+
+const WILDCARD_IPS = new Set(['', '0.0.0.0', '::']);
+
+/**
+ * Docker lists a port published on all interfaces twice (0.0.0.0 and ::), and an exposed
+ * port once per binding; this returns each mapping once, sorted by container port.
+ */
+export function portMappings(ports: Docker.Port[] | undefined): PortMapping[] {
+  const out = new Map<string, PortMapping>();
+  for (const p of ports ?? []) {
+    const hostIp = p.IP && !WILDCARD_IPS.has(p.IP) ? p.IP : null;
+    const m: PortMapping = { containerPort: p.PrivatePort, hostPort: p.PublicPort ?? null, hostIp, protocol: p.Type };
+    out.set(`${m.hostIp}|${m.hostPort}|${m.containerPort}|${m.protocol}`, m);
+  }
+  // An unpublished entry is redundant when the same container port is also published.
+  const published = new Set([...out.values()].filter((m) => m.hostPort).map((m) => `${m.containerPort}/${m.protocol}`));
+  return [...out.values()]
+    .filter((m) => m.hostPort || !published.has(`${m.containerPort}/${m.protocol}`))
+    .sort((a, b) => a.containerPort - b.containerPort || (a.hostPort ?? 0) - (b.hostPort ?? 0));
+}
+
+export async function registryAuthFor(
+  imageRef: string
+): Promise<{ username?: string; password?: string; serveraddress?: string } | null> {
   const registries = await listRegistries();
   const enabled = registries.filter((r) => r.enabled && r.token_enc);
   if (enabled.length === 0) return null;

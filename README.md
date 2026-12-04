@@ -14,13 +14,51 @@ Self-hosted web UI and API to manage Docker stacks, containers, images, volumes 
 
 ```bash
 cp .env.example .env
-# edit .env and set APP_SECRET + POSTGRES_PASSWORD
+# edit .env and set APP_SECRET, POSTGRES_PASSWORD and STACKS_DIR
+mkdir -p "$(grep ^STACKS_DIR= .env | cut -d= -f2)"
 docker compose up -d
 ```
+
+**Stack folder (`STACKS_DIR`).** Each stack lives in its own folder, `$STACKS_DIR/<stack>`, with its
+`docker-compose.yml` and `.env`. The folder is mounted into the app at the *same* path, so relative paths
+in a stack (e.g. `./n8n:/workflows`) resolve to `$STACKS_DIR/<stack>/n8n` on the host, where the Docker
+engine looks for them. Put files a stack needs (configs, seed data, workflow exports) into its folder; the
+stack page shows the exact path. With Docker Desktop the folder must be in a shared location (your home
+folder is shared by default). Bind mounts still require the stack to be marked *trusted*.
 
 Open `http://<host>:3000` and complete the first-run wizard (creates the admin user).
 
 > **Mounting the Docker socket** gives the container the same privileges as the host user running your Docker daemon. Run only on hosts you control.
+
+## Activity log
+
+**Activity** (admins) records who did what: sign-ins (including failed attempts and why they failed),
+sign-outs, every change to stacks, containers, images, volumes, networks, registries, users, tokens and
+webhooks, deploys with their outcome and duration, container terminal sessions, and every call made by
+an AI agent. Entries show the person, API token or system actor (schedule, webhook) and the IP address.
+Filter by person, kind of action, time range, text, or failures only. Each managed stack's Overview shows
+the activity for that stack. Entries older than `AUDIT_RETENTION_DAYS` (default 365, `0` keeps them
+forever) are deleted daily.
+
+## AI agents (MCP)
+
+AI agents can use Docker Web UI through the [Model Context Protocol](https://modelcontextprotocol.io) at
+`http://<host>:3000/mcp` (Streamable HTTP). Create a token under **Admin → Agents**; the dialog shows
+ready-to-copy setup for Claude Code and other clients, e.g.
+
+```bash
+claude mcp add --transport http docker-web-ui http://<host>:3000/mcp --header "Authorization: Bearer <token>"
+```
+
+| Access | Tools |
+|---|---|
+| Read-only | `list_stacks`, `get_stack`, `get_deploy_output`, `list_containers`, `get_container`, `container_logs`, `list_images`, `list_volumes`, `list_networks`, `system_info` |
+| Read & operate | additionally `container_action` (start/stop/restart) and `stack_action` (deploy, pull & deploy, down; start/stop/restart for external stacks) |
+
+By design there are no tools to delete anything, open a shell or edit compose files. Environment variable
+*values* are never returned (only their names), and log output is passed through secret masking. A token
+never has more rights than its creator currently has, and it cannot stop Docker Web UI's own container.
+Every call is recorded in Activity under the token's name.
 
 ## Architecture
 
@@ -70,4 +108,12 @@ DOCKER_SOCKET=/var/run/docker.sock npm run dev
 
 # Frontend (http://localhost:5173, proxies /api to :3000)
 cd frontend && npm install && npm run dev
+```
+
+Both packages use ESLint and Prettier (config in `.prettierrc.json` at the repo root):
+
+```bash
+npm run lint           # ESLint (no `any`, no empty catch blocks, react-hooks rules)
+npm run format         # rewrite files with Prettier
+npm run format:check   # verify formatting (for CI)
 ```

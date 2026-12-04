@@ -1,124 +1,215 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { api, ApiError, timeAgo, containerDisplayStatus, containerStatusTone } from '../api';
-import { useAuth } from '../auth';
-import { Badge, Button, Card, Input, JobStatusPill, PageHeader, Spinner, Textarea, toast, stateTone } from '../ui';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
+import { PortLinks } from '../ports';
+import { ActivityFeed } from './Activity';
+import { api, errorMessage, timeAgo, containerDisplayStatus, containerStatusTone, isRunningStatus } from '../api';
+import { usePermissions } from '../auth';
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  JobStatusPill,
+  MiniBtn,
+  PageHeader,
+  Select,
+  Spinner,
+  Textarea,
+  toast,
+  stateTone
+} from '../ui';
+import {
+  containerKey,
+  containerOp,
+  isActive,
+  OpInline,
+  stackDeployOp,
+  stackKey,
+  useOps,
+  useRefreshWhileRunning
+} from '../ops';
+import { applyPullLine, isPullLine, PullProgress, type Layers } from '../pullProgress';
+import type { DeployJob, GrantLevel, GrantsResponse, JobEvent, StackContainer, StackDetail as Stack } from '../types';
+
+type Tab = 'overview' | 'logs' | 'config' | 'settings';
+
+const MAX_LINES = 500;
+const appendLine = (prev: string[], line: string) => [...prev.slice(-(MAX_LINES - 1)), line];
 
 export default function StackDetail() {
   const { name = '' } = useParams();
-  const { user } = useAuth();
-  const [stack, setStack] = useState<any>(null);
-  const [jobs, setJobs] = useState<any[]>([]);
-  const [containers, setContainers] = useState<any[]>([]);
+  const { isAdmin } = usePermissions();
+  const [stack, setStack] = useState<Stack | null>(null);
+  const [jobs, setJobs] = useState<DeployJob[]>([]);
+  const [containers, setContainers] = useState<StackContainer[]>([]);
   const [yaml, setYaml] = useState('');
   const [env, setEnv] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [acting, setActing] = useState(false);
-  const [logs, setLogs] = useState<string[]>([]);
+  const [deployLines, setDeployLines] = useState<string[]>([]);
+  const [pullLayers, setPullLayers] = useState<Layers>({});
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [logLines, setLogLines] = useState<string[]>([]);
   const [following, setFollowing] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
-  const [grants, setGrants] = useState<any[]>([]);
+  const [grants, setGrants] = useState<GrantsResponse>({ grants: [], users: [] });
   const [flagCron, setFlagCron] = useState('');
   const [flagTrusted, setFlagTrusted] = useState(false);
   const [flagBuild, setFlagBuild] = useState(false);
   const [grantUserId, setGrantUserId] = useState('');
-  const [grantLevel, setGrantLevel] = useState('view');
-  const abortRef = useRef<AbortController | null>(null);
+  const [grantLevel, setGrantLevel] = useState<GrantLevel>('view');
+  const deployStream = useRef<EventSource | null>(null);
+  const logStream = useRef<EventSource | null>(null);
+  // The tab lives in the URL (?tab=config), so reload and back/forward keep it.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = (searchParams.get('tab') as Tab | null) ?? 'overview';
+  const setTab = (t: Tab) => setSearchParams(t === 'overview' ? {} : { tab: t }, { replace: true });
+  // Reloads (e.g. after a deploy) must not overwrite edits that are not saved yet.
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
-  async function loadStack() {
-    const r = await api.get<any>(`/api/stacks/${name}`);
+  async function loadStack(opts: { keepEdits?: boolean } = {}) {
+    const r = await api.get<Stack>(`/api/stacks/${name}`);
     setStack(r);
+    if (opts.keepEdits && dirtyRef.current) return;
     setYaml(r.manifest ?? '');
     setEnv(r.env ?? '');
     setFlagCron(r.auto_redeploy_cron ?? '');
-    setFlagTrusted(!!r.trusted);
-    setFlagBuild(!!r.allow_build);
+    setFlagTrusted(r.trusted);
+    setFlagBuild(r.allow_build);
     setDirty(false);
   }
 
   async function loadJobs() {
     try {
-      const r = await api.get<{ jobs: any[] }>(`/api/stacks/${name}/jobs`);
-      setJobs(r.jobs);
-    } catch {}
+      setJobs((await api.get<{ jobs: DeployJob[] }>(`/api/stacks/${name}/jobs`)).jobs);
+    } catch {
+      // keep the previous list; the next poll retries
+    }
   }
 
   async function loadContainers() {
     try {
-      const r = await api.get<{ containers: any[] }>(`/api/stacks/${name}/status`);
-      setContainers(r.containers);
-    } catch {}
+      setContainers((await api.get<{ containers: StackContainer[] }>(`/api/stacks/${name}/status`)).containers);
+    } catch {
+      // keep the previous list; the next poll retries
+    }
   }
 
-  async function loadAll() {
+  async function loadGrants() {
+    if (!isAdmin) return;
     try {
-      await Promise.all([loadStack(), loadJobs(), loadContainers()]);
-    } catch (e: any) {
-      toast(e.message, 'error');
+      setGrants(await api.get<GrantsResponse>(`/api/stacks/${name}/grants`));
+    } catch (e) {
+      toast(errorMessage(e), 'error');
     }
   }
 
   useEffect(() => {
-    void loadAll();
+    loadStack().catch((e: unknown) => toast(errorMessage(e), 'error'));
+    void loadJobs();
+    void loadContainers();
+    void loadGrants();
     const t = setInterval(() => {
       void loadJobs();
-      void loadContainers().catch(() => {});
+      void loadContainers();
     }, 15000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      deployStream.current?.close();
+      logStream.current?.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload everything when the stack changes
   }, [name]);
 
-  async function saveManifest() {
+  async function saveManifest(): Promise<boolean> {
     setSaving(true);
     try {
       await api.put(`/api/stacks/${name}/manifest`, { yaml });
       await api.put(`/api/stacks/${name}/env`, { env });
-      setDirty(false);
       toast('Saved', 'success');
       await loadStack();
-    } catch (e: any) {
-      toast(e instanceof ApiError ? e.message : 'Save failed', 'error');
+      return true;
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function run(action: 'up' | 'down') {
-    if (acting) return;
-    setActing(true);
-    setStatusOpen(true);
-    setLogs([]);
-    try {
-      await api.post(`/api/stacks/${name}/deploy`, { action });
-      poll();
-    } catch (e: any) {
-      toast(e.message, 'error');
-      setActing(false);
-    }
+  async function saveAndDeploy() {
+    if (dirty && !(await saveManifest())) return;
+    run('up');
   }
 
-  function poll() {
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const url = `/api/stacks/${name}/stream`;
-    const es = new EventSource(url);
+  const ops = useOps();
+  const deployOp = ops.get(stackKey(name));
+  const acting = isActive(deployOp);
+  const anyBusy = acting || containers.some((c) => isActive(ops.get(containerKey(c.id))));
+  useRefreshWhileRunning(anyBusy, () => void loadContainers());
+
+  function run(action: 'up' | 'down', pullAll = false) {
+    if (acting) return;
+    setTab('overview');
+    setDeployOpen(true);
+    setDeployLines([]);
+    setPullLayers({});
+    void ops.run(
+      stackDeployOp(name, action, {
+        pullAll,
+        onJobStarted: followDeploy,
+        onSettled: () => {
+          void loadJobs();
+          void loadContainers();
+          loadStack({ keepEdits: true }).catch(() => {});
+        }
+      })
+    );
+  }
+
+  function followDeploy() {
+    deployStream.current?.close();
+    const es = new EventSource(`/api/stacks/${name}/stream`);
+    deployStream.current = es;
+    const finish = () => {
+      es.close();
+      deployStream.current = null;
+      void loadJobs();
+      void loadContainers();
+      loadStack().catch(() => {});
+    };
     es.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
+      const msg = JSON.parse(ev.data as string) as JobEvent;
       if (msg.type === 'log') {
-        setLogs((prev) => [...prev.slice(-500), msg.line]);
+        const { line } = msg;
+        if (isPullLine(line)) setPullLayers((prev) => applyPullLine(prev, line) ?? prev);
+        else setDeployLines((prev) => appendLine(prev, line));
       }
-      if (msg.type === 'job') {
-        setJobs((prev) => [msg.job, ...prev.filter((j) => j.id !== msg.job.id)]);
-      }
-      if (msg.type === 'done' || msg.type === 'job.finished') {
-        es.close();
-        setActing(false);
-        void loadContainers();
-      }
+      if (msg.type === 'status') setContainers(msg.containers);
+      if (msg.type === 'done') finish();
+    };
+    es.onerror = finish;
+  }
+
+  function toggleFollow() {
+    if (logStream.current) {
+      logStream.current.close();
+      logStream.current = null;
+      setFollowing(false);
+      return;
+    }
+    setLogLines([]);
+    const es = new EventSource(`/api/stacks/${name}/logs?follow=1&tail=300`);
+    logStream.current = es;
+    setFollowing(true);
+    es.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data as string) as { name: string; line: string };
+      setLogLines((prev) => appendLine(prev, `${msg.name} | ${msg.line}`));
     };
     es.onerror = () => {
       es.close();
-      setActing(false);
+      logStream.current = null;
+      setFollowing(false);
     };
   }
 
@@ -130,72 +221,48 @@ export default function StackDetail() {
         autoRedeployCron: flagCron || null
       });
       toast('Flags updated', 'success');
-    } catch (e: any) {
-      toast(e.message, 'error');
+      await loadStack();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
     }
   }
 
-  async function toggleFollow() {
-    if (following) {
-      setFollowing(false);
-      return;
-    }
-    setFollowing(true);
-    const es = new EventSource(`/api/stacks/${name}/logs?follow=1&tail=300`);
-    es.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      setLogs((prev) => [...prev.slice(-500), msg.line]);
-    };
-    es.onerror = () => {
-      es.close();
-      setFollowing(false);
-    };
-  }
-
-  async function loadGrants() {
-    if (user?.role !== 'admin') return;
-    try {
-      const r = await api.get<{ grants: any[]; users: any[] }>(`/api/stacks/${name}/grants`);
-      setGrants((prev) => {
-        const users = r.users;
-        (window as any).__grantUsers = users;
-        return r.grants;
-      });
-    } catch {}
-  }
-
-  async function addGrant(e: React.FormEvent) {
+  async function addGrant(e: FormEvent) {
     e.preventDefault();
+    if (!grantUserId) return;
     try {
       await api.post(`/api/stacks/${name}/grants`, { userId: Number(grantUserId), level: grantLevel });
       setGrantUserId('');
       toast('Grant added', 'success');
       await loadGrants();
-    } catch (err: any) {
-      toast(err.message, 'error');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     }
   }
 
-  async function revokeGrant(userId: string) {
+  async function revokeGrant(userId: number) {
     try {
       await api.del(`/api/stacks/${name}/grants/${userId}`);
       toast('Grant removed', 'success');
       await loadGrants();
-    } catch (err: any) {
-      toast(err.message, 'error');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     }
   }
 
-  useEffect(() => {
-    void loadGrants();
-  }, [name]);
-
-  const canManage = stack?.level === 'manage';
-  const canDeploy = stack && (stack.level === 'manage' || stack.level === 'deploy');
-
   if (!stack) return <Spinner label="Loading stack…" />;
 
-  const users: any[] = (window as any).__grantUsers ?? [];
+  const canManage = stack.level === 'manage';
+  const canDeploy = stack.level === 'manage' || stack.level === 'deploy';
+
+  const tabs: Array<{ id: Tab; label: string; show: boolean; dot?: boolean }> = [
+    { id: 'overview', label: 'Overview', show: true },
+    { id: 'logs', label: 'Logs', show: true },
+    { id: 'config', label: 'Compose & env', show: canManage, dot: dirty },
+    { id: 'settings', label: 'Settings & access', show: isAdmin }
+  ];
+  const activityFilter = { resource: 'stack', resourceId: stack.name };
+  const activeTab = tabs.find((t) => t.id === tab && t.show) ? tab : 'overview';
 
   return (
     <div className="space-y-4">
@@ -203,18 +270,23 @@ export default function StackDetail() {
         title={stack.name}
         desc={`Created ${timeAgo(stack.created_at)} · level ${stack.level}`}
         action={
-          <div className="flex gap-2">
-            {canDeploy && (
-              <>
-                <Button onClick={() => void run('up')} loading={acting}>
-                  Deploy
-                </Button>
-                <Button variant="secondary" onClick={() => void run('down')} disabled={acting}>
-                  Down
-                </Button>
-              </>
-            )}
-          </div>
+          canDeploy && (
+            <div className="flex gap-2">
+              <DeployButton
+                busy={acting}
+                deploying={acting && (deployOp?.action === 'up' || deployOp?.action === 'pull')}
+                onDeploy={(pullAll) => run('up', pullAll)}
+              />
+              <Button
+                variant="secondary"
+                onClick={() => run('down')}
+                loading={acting && deployOp?.action === 'down'}
+                disabled={acting}
+              >
+                Down
+              </Button>
+            </div>
+          )
         }
       />
 
@@ -225,25 +297,69 @@ export default function StackDetail() {
         {stack.auto_redeploy_cron && <Badge tone="cyan">{stack.auto_redeploy_cron}</Badge>}
       </div>
 
-      {stack.last_deploy_error && <div className="rounded-lg border border-rose-800 bg-rose-950 px-4 py-3 text-sm text-rose-200">Last error: {stack.last_deploy_error}</div>}
+      {deployOp && (
+        <Card>
+          <OpInline op={deployOp} />
+        </Card>
+      )}
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <Card title="Containers" className="xl:col-span-1">
-          {containers.length === 0 ? (
-            <p className="text-sm text-slate-500">No containers for this stack.</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                  <th className="pb-1">Name</th>
-                  <th className="pb-1">Status</th>
-                  {canManage && <th className="pb-1 text-right">Actions</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {containers.map((c: any) => {
-                  const displayStatus = containerDisplayStatus(c.state, c.health);
-                  return (
+      {stack.last_deploy_error && (
+        <div className="rounded-lg border border-rose-800 bg-rose-950 px-4 py-3 text-sm text-rose-200">
+          Last error: {stack.last_deploy_error}
+        </div>
+      )}
+
+      <div role="tablist" className="flex gap-1 border-b border-slate-800">
+        {tabs
+          .filter((t) => t.show)
+          .map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={activeTab === t.id}
+              onClick={() => setTab(t.id)}
+              className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                activeTab === t.id
+                  ? 'border-cyan-400 text-cyan-300'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {t.label}
+              {t.dot && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" title="Unsaved changes" />}
+            </button>
+          ))}
+      </div>
+
+      {activeTab === 'overview' && (
+        <>
+          {deployOpen && (
+            <Card
+              title="Deploy output"
+              action={
+                <Button variant="ghost" onClick={() => setDeployOpen(false)}>
+                  Close
+                </Button>
+              }
+            >
+              <PullProgress layers={pullLayers} />
+              <TerminalBox lines={deployLines} />
+            </Card>
+          )}
+          <Card title="Containers">
+            {containers.length === 0 ? (
+              <p className="text-sm text-slate-500">No containers for this stack.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                    <th className="pb-1">Name</th>
+                    <th className="pb-1">Status</th>
+                    <th className="pb-1">Ports</th>
+                    {canManage && <th className="pb-1 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {containers.map((c) => (
                     <tr key={c.id} className="border-b border-slate-800 last:border-0">
                       <td className="py-1.5">
                         <Link to={`/containers/${c.id}`} className="text-cyan-300 hover:underline">
@@ -251,186 +367,353 @@ export default function StackDetail() {
                         </Link>
                       </td>
                       <td className="py-1.5">
-                        <Badge tone={containerStatusTone(c.state, c.health)}>{displayStatus}</Badge>
+                        {ops.get(containerKey(c.id)) ? (
+                          <OpInline op={ops.get(containerKey(c.id))} className="max-w-[10rem]" />
+                        ) : (
+                          <Badge tone={containerStatusTone(c.state, c.health)}>
+                            {containerDisplayStatus(c.state, c.health)}
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="py-1.5">
+                        <PortLinks ports={c.ports} />
                       </td>
                       {canManage && (
                         <td className="py-1.5 text-right">
-                          <ContainerActions container={c} stackName={name} onChange={loadContainers} />
+                          <ContainerActions container={c} disabled={acting} onChange={() => void loadContainers()} />
                         </td>
                       )}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+          {isAdmin && (
+            <Card title="Activity">
+              <ActivityFeed filter={activityFilter} compact />
+            </Card>
           )}
-        </Card>
-
-        <Card title="Recent deploys" className="xl:col-span-2">
-          {jobs.length === 0 ? (
-            <p className="text-sm text-slate-500">No deployments yet.</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                  <th className="pb-1">Time</th>
-                  <th className="pb-1">Action</th>
-                  <th className="pb-1">Status</th>
-                  <th className="pb-1">Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.map((j: any) => (
-                  <tr key={j.id} className="border-b border-slate-800 last:border-0">
-                    <td className="py-1.5 text-slate-400">{timeAgo(j.started_at)}</td>
-                    <td className="py-1.5">{j.action}</td>
-                    <td className="py-1.5"><JobStatusPill status={j.status} /></td>
-                    <td className="py-1.5 text-xs text-slate-500">{j.triggered_by_label ?? 'user'}</td>
+          <Card title="Recent deploys">
+            {jobs.length === 0 ? (
+              <p className="text-sm text-slate-500">No deployments yet.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                    <th className="pb-1">Time</th>
+                    <th className="pb-1">Action</th>
+                    <th className="pb-1">Status</th>
+                    <th className="pb-1">Source</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
-      </div>
+                </thead>
+                <tbody>
+                  {jobs.map((j) => (
+                    <tr key={j.id} className="border-b border-slate-800 last:border-0">
+                      <td className="py-1.5 text-slate-400">{timeAgo(j.started_at)}</td>
+                      <td className="py-1.5">{j.action}</td>
+                      <td className="py-1.5">
+                        <JobStatusPill status={j.status} />
+                      </td>
+                      <td className="py-1.5 text-xs text-slate-500">{j.triggered_by_label ?? 'user'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </>
+      )}
 
-      {statusOpen && (
-        <Card
-          title="Deploy output"
-          action={
-            <Button variant="ghost" onClick={() => setStatusOpen(false)}>
-              Close
+      {activeTab === 'logs' && (
+        <Card title="Live logs" action={following ? <Badge tone="cyan">streaming</Badge> : undefined}>
+          <div className="mb-2">
+            <Button variant="secondary" onClick={toggleFollow}>
+              {following ? 'Stop' : 'Follow logs'}
             </Button>
-          }
-        >
-          <TerminalBox lines={logs} autoScroll />
+          </div>
+          {following || logLines.length > 0 ? (
+            <TerminalBox lines={logLines} />
+          ) : (
+            <p className="text-sm text-slate-500">Logs of all containers of this stack, streamed live.</p>
+          )}
         </Card>
       )}
 
-      {canManage && (
+      {activeTab === 'config' && canManage && (
+        <>
+          {stack.files_dir && <FilesDir dir={stack.files_dir} />}
+          <div className="grid gap-4 xl:grid-cols-3">
+            <Card title="Compose manifest" className="xl:col-span-2">
+              <Textarea
+                rows={26}
+                value={yaml}
+                onChange={(e) => {
+                  setYaml(e.target.value);
+                  setDirty(true);
+                }}
+                spellCheck={false}
+                className="font-mono text-xs"
+              />
+            </Card>
+            <Card title="Environment (.env)">
+              <Textarea
+                rows={26}
+                value={env}
+                onChange={(e) => {
+                  setEnv(e.target.value);
+                  setDirty(true);
+                }}
+                spellCheck={false}
+                className="font-mono text-xs"
+                placeholder="KEY=value lines (secrets encrypted at rest)"
+              />
+            </Card>
+          </div>
+          <div className="sticky bottom-0 flex items-center justify-end gap-3 rounded-lg border border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
+            <span className={`mr-auto text-xs ${dirty ? 'text-amber-300' : 'text-slate-500'}`}>
+              {dirty ? 'Unsaved changes' : 'All changes saved'}
+            </span>
+            <Button variant="secondary" onClick={() => void saveManifest()} loading={saving} disabled={!dirty}>
+              Save
+            </Button>
+            {canDeploy && (
+              <Button onClick={() => void saveAndDeploy()} disabled={saving || acting}>
+                Save & deploy
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+
+      {activeTab === 'settings' && isAdmin && (
         <div className="grid gap-4 xl:grid-cols-2">
-          <Card title="Compose manifest">
-            <div className="mb-3 space-y-2">
-              <Textarea rows={22} value={yaml} onChange={(e: any) => { setYaml(e.target.value); setDirty(true); }} spellCheck={false} className="font-mono text-xs" />
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-500">{dirty ? 'Unsaved changes' : 'Saved'}</span>
-                <Button onClick={() => void saveManifest()} loading={saving} disabled={!dirty}>
-                  Save manifest
-                </Button>
+          <Card title="Deploy flags">
+            <div className="space-y-3 text-sm">
+              <Toggle checked={flagTrusted} onChange={setFlagTrusted} label="Trusted (bypasses safe-compose policy)" />
+              <Toggle checked={flagBuild} onChange={setFlagBuild} label="Allow build (docker compose build)" />
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Auto-redeploy cron</label>
+                <Input
+                  value={flagCron}
+                  onChange={(e) => setFlagCron(e.target.value)}
+                  placeholder="0 4 * * *"
+                  className="w-full"
+                />
               </div>
+              <Button onClick={() => void saveFlags()}>Save flags</Button>
             </div>
           </Card>
-          <div className="space-y-4">
-            <Card title="Environment (.env)">
-              <Textarea rows={8} value={env} onChange={(e: any) => { setEnv(e.target.value); setDirty(true); }} spellCheck={false} className="font-mono text-xs" placeholder="KEY=value lines (secrets encrypted at rest)" />
-            </Card>
-            <Card title="Deploy flags">
-              <div className="space-y-3 text-sm">
-                <Toggle checked={flagTrusted} onChange={setFlagTrusted} label="Trusted (bypasses safe-compose policy — admin only)" />
-                <Toggle checked={flagBuild} onChange={setFlagBuild} label="Allow build (docker compose build)" />
+          <Card title="Access grants">
+            <div className="space-y-3">
+              <form onSubmit={addGrant} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <label className="mb-1 block text-xs text-slate-400">Auto-redeploy cron</label>
-                  <Input value={flagCron} onChange={(e: any) => setFlagCron(e.target.value)} placeholder="0 4 * * *" className="w-full" />
+                  <label className="mb-1 block text-xs text-slate-400">User</label>
+                  <Select value={grantUserId} onChange={(e) => setGrantUserId(e.target.value)}>
+                    <option value="">Select…</option>
+                    {grants.users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.email}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
-                <Button onClick={() => void saveFlags()}>Save flags</Button>
-              </div>
-            </Card>
-            <Card title="Live logs" action={following ? <Badge tone="cyan">streaming</Badge> : undefined}>
-              <div className="mb-2">
-                <Button variant="secondary" onClick={() => void toggleFollow()}>{following ? 'Stop' : 'Follow logs'}</Button>
-              </div>
-              {logs.length > 0 && <TerminalBox lines={logs} autoScroll />}
-            </Card>
-          </div>
-        </div>
-      )}
-
-      {user?.role === 'admin' && (
-        <Card title="Access grants">
-          <div className="space-y-3">
-            <form onSubmit={addGrant} className="flex flex-wrap items-end gap-2">
-              <div>
-                <label className="mb-1 block text-xs text-slate-400">User</label>
-                <select value={grantUserId} onChange={(e: any) => setGrantUserId(e.target.value)} className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm">
-                  <option value="">Select…</option>
-                  {users.map((u: any) => (
-                    <option key={u.id} value={u.id}>
-                      {u.email}
-                    </option>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Level</label>
+                  <Select value={grantLevel} onChange={(e) => setGrantLevel(e.target.value as GrantLevel)}>
+                    <option value="view">view</option>
+                    <option value="deploy">deploy</option>
+                    <option value="manage">manage</option>
+                  </Select>
+                </div>
+                <Button type="submit" disabled={!grantUserId}>
+                  Add grant
+                </Button>
+              </form>
+              <table className="w-full text-sm">
+                <tbody>
+                  {grants.grants.map((g) => (
+                    <tr key={g.user_id} className="border-b border-slate-800 last:border-0">
+                      <td className="py-1.5">{g.email}</td>
+                      <td className="py-1.5">
+                        <Badge tone="violet">{g.level}</Badge>
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <Button
+                          variant="ghost"
+                          className="text-xs text-rose-400"
+                          onClick={() => void revokeGrant(g.user_id)}
+                        >
+                          Revoke
+                        </Button>
+                      </td>
+                    </tr>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-slate-400">Level</label>
-                <select value={grantLevel} onChange={(e: any) => setGrantLevel(e.target.value)} className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm">
-                  <option value="view">view</option>
-                  <option value="deploy">deploy</option>
-                  <option value="manage">manage</option>
-                </select>
-              </div>
-              <Button type="submit">Add grant</Button>
-            </form>
-            <table className="w-full text-sm">
-              <tbody>
-                {grants.map((g: any) => (
-                  <tr key={g.user_id} className="border-b border-slate-800 last:border-0">
-                    <td className="py-1.5">{g.email}</td>
-                    <td className="py-1.5"><Badge tone="violet">{g.level}</Badge></td>
-                    <td className="py-1.5 text-right">
-                      <Button variant="ghost" className="text-xs text-rose-400" onClick={() => void revokeGrant(g.user_id)}>
-                        Revoke
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   );
 }
 
-function ContainerActions({ container, stackName, onChange }: { container: any; stackName: string; onChange: () => void }) {
-  const [busyAction, setBusyAction] = useState('');
+/** Deploy, with a menu for "Pull & redeploy" (download the newest version of every image first). */
+function DeployButton({
+  busy,
+  deploying,
+  onDeploy
+}: {
+  busy: boolean;
+  deploying: boolean;
+  onDeploy: (pullAll: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
 
-  async function act(action: string) {
-    setBusyAction(action);
-    try {
-      await api.post(`/api/containers/${container.id}/${action}`);
-      onChange();
-    } catch (e: any) {
-      toast(e.message, 'error');
-    } finally {
-      setBusyAction('');
-    }
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const choose = (pullAll: boolean) => {
+    setOpen(false);
+    onDeploy(pullAll);
+  };
+
+  return (
+    <div ref={ref} className="relative flex">
+      <Button
+        onClick={() => choose(false)}
+        loading={deploying}
+        disabled={busy}
+        className="rounded-r-none"
+        title="Deploy with the images already on this machine (missing ones are pulled)"
+      >
+        Deploy
+      </Button>
+      <Button
+        onClick={() => setOpen((v) => !v)}
+        disabled={busy}
+        className="rounded-l-none border-l border-cyan-700 px-2"
+        aria-label="More deploy options"
+        aria-expanded={open}
+      >
+        ▾
+      </Button>
+      {open && (
+        <div className="absolute right-0 top-full z-40 mt-1 w-72 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-2xl">
+          <button onClick={() => choose(false)} className="block w-full px-4 py-2.5 text-left hover:bg-slate-800">
+            <div className="text-sm text-slate-100">Deploy</div>
+            <div className="text-xs text-slate-500">Use local images, pull only missing ones</div>
+          </button>
+          <button
+            onClick={() => choose(true)}
+            className="block w-full border-t border-slate-800 px-4 py-2.5 text-left hover:bg-slate-800"
+          >
+            <div className="text-sm text-slate-100">Pull & redeploy</div>
+            <div className="text-xs text-slate-500">Download the newest version of every image, then deploy</div>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ContainerActions({
+  container,
+  disabled,
+  onChange
+}: {
+  container: StackContainer;
+  disabled: boolean;
+  onChange: () => void;
+}) {
+  const ops = useOps();
+  const op = ops.get(containerKey(container.id));
+  const busy = isActive(op);
+  const busyAction = busy ? op?.action : undefined;
+
+  function act(action: 'start' | 'stop' | 'restart') {
+    void ops.run(containerOp(container.id, container.name, action, onChange));
   }
-
-  const displayStatus = containerDisplayStatus(container.state, container.health);
-  const isRunning = displayStatus === 'running' || displayStatus === 'healthy' || displayStatus === 'unhealthy';
 
   return (
     <div className="flex justify-end gap-1">
-      {isRunning ? (
+      {isRunningStatus(containerDisplayStatus(container.state, container.health)) ? (
         <>
-          <button disabled={busyAction === 'stop'} onClick={() => void act('stop')} className="rounded px-1.5 py-0.5 text-xs text-rose-400 hover:bg-rose-500/10 disabled:opacity-40">Stop</button>
-          <button disabled={busyAction === 'restart'} onClick={() => void act('restart')} className="rounded px-1.5 py-0.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40">Restart</button>
+          <MiniBtn
+            label="Stop"
+            tone="danger"
+            busy={busyAction === 'stop'}
+            disabled={busy || disabled}
+            onClick={() => act('stop')}
+          />
+          <MiniBtn
+            label="Restart"
+            busy={busyAction === 'restart'}
+            disabled={busy || disabled}
+            onClick={() => act('restart')}
+          />
         </>
       ) : (
-        <button disabled={busyAction === 'start'} onClick={() => void act('start')} className="rounded px-1.5 py-0.5 text-xs text-emerald-400 hover:bg-emerald-500/10 disabled:opacity-40">Start</button>
+        <MiniBtn
+          label="Start"
+          tone="success"
+          busy={busyAction === 'start'}
+          disabled={busy || disabled}
+          onClick={() => act('start')}
+        />
       )}
     </div>
   );
 }
 
-function TerminalBox({ lines, autoScroll = true }: { lines: string[]; autoScroll?: boolean }) {
+function FilesDir({ dir }: { dir: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(dir);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast('Could not copy to the clipboard', 'error');
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
+      <span className="text-slate-500">Stack folder</span>
+      <code className="rounded bg-slate-950 px-1.5 py-0.5 text-slate-300">{dir}</code>
+      <button onClick={() => void copy()} className="text-cyan-400 hover:underline">
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+      <span className="text-slate-500">
+        · relative paths like <code className="text-slate-400">./data</code> in the manifest refer to this folder
+      </span>
+    </div>
+  );
+}
+
+function TerminalBox({ lines }: { lines: string[] }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (autoScroll && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [lines, autoScroll]);
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [lines]);
   return (
-    <div ref={ref} className="max-h-80 overflow-auto rounded-lg bg-black p-3 font-mono text-xs leading-relaxed text-emerald-300 whitespace-pre-wrap">
+    <div
+      ref={ref}
+      className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-black p-3 font-mono text-xs leading-relaxed text-emerald-300"
+    >
       {lines.length === 0 ? <span className="text-slate-600">Waiting for output…</span> : lines.join('\n')}
     </div>
   );
@@ -440,7 +723,12 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
   return (
     <label className="flex cursor-pointer items-center justify-between gap-2">
       <span className="text-slate-300">{label}</span>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-4 w-4 accent-cyan-500" />
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 accent-cyan-500"
+      />
     </label>
   );
 }

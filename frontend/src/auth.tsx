@@ -20,7 +20,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function refresh() {
     try {
-      const [me, setup] = await Promise.all([api.get<{ user: PublicUser }>('/api/auth/me'), api.get<{ required: boolean }>('/api/auth/setup-required')]);
+      const [me, setup] = await Promise.all([
+        api.get<{ user: PublicUser }>('/api/auth/me'),
+        api.get<{ required: boolean }>('/api/auth/setup-required')
+      ]);
       setUser(me.user);
       setSetupRequired(setup.required);
     } catch {
@@ -57,11 +60,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }
 
-  return <Ctx.Provider value={{ user, loading, setupRequired, refresh, logout, login, setup }}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ user, loading, setupRequired, refresh, logout, login, setup }}>{children}</Ctx.Provider>
+  );
 }
 
 export function useAuth(): AuthCtx {
   const ctx = useContext(Ctx);
   if (!ctx) throw new Error('useAuth outside provider');
   return ctx;
+}
+/** Role-derived capabilities. The server enforces the same rules; this only decides what to show. */
+export function usePermissions(): { isAdmin: boolean; canManage: boolean; canViewHost: boolean } {
+  const { user } = useAuth();
+  const role = user?.role;
+  return {
+    isAdmin: role === 'admin',
+    canManage: role === 'admin' || role === 'global_operator',
+    /** Global roles see host-wide resources; stack members only see stacks granted to them. */
+    canViewHost: !!role && role !== 'stack_member'
+  };
 }

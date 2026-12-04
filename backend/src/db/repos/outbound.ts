@@ -3,6 +3,10 @@ import { notFound } from '../../lib/errors';
 
 export type OutboundTargetType = 'discord' | 'slack' | 'telegram' | 'ntfy' | 'generic';
 
+export interface OutboundTemplate {
+  message: string;
+}
+
 export interface OutboundWebhook {
   id: number;
   name: string;
@@ -10,8 +14,8 @@ export interface OutboundWebhook {
   url: string;
   signing_secret_hash: string | null;
   events: string[];
-  template: any;
-  headers: any;
+  template: OutboundTemplate | null;
+  headers: Record<string, string>;
   enabled: boolean;
   retry_count: number;
   timeout_ms: number;
@@ -26,8 +30,8 @@ export async function createOutbound(input: {
   url: string;
   signingSecretHash: string | null;
   events: string[];
-  template: any;
-  headers: any;
+  template: OutboundTemplate | undefined | null;
+  headers: Record<string, string>;
   retry: number;
   timeoutMs: number;
   createdBy: number | null;
@@ -35,7 +39,18 @@ export async function createOutbound(input: {
   const rows = await query<OutboundWebhook>(
     `INSERT INTO outbound_webhooks (name, target_type, url, signing_secret_hash, events, template, headers, retry_count, timeout_ms, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [input.name, input.targetType, input.url, input.signingSecretHash, input.events, input.template ? JSON.stringify(input.template) : null, JSON.stringify(input.headers ?? {}), input.retry, input.timeoutMs, input.createdBy]
+    [
+      input.name,
+      input.targetType,
+      input.url,
+      input.signingSecretHash,
+      input.events,
+      input.template ? JSON.stringify(input.template) : null,
+      JSON.stringify(input.headers ?? {}),
+      input.retry,
+      input.timeoutMs,
+      input.createdBy
+    ]
   );
   return rows[0];
 }
@@ -52,8 +67,8 @@ export async function getOutbound(id: number): Promise<OutboundWebhook> {
 
 export async function updateOutbound(id: number, patch: Partial<OutboundWebhook>): Promise<OutboundWebhook> {
   const sets: string[] = [];
-  const params: any[] = [];
-  const map: Record<string, any> = {
+  const params: unknown[] = [];
+  const map: Record<string, unknown> = {
     name: patch.name,
     target_type: patch.target_type,
     url: patch.url,
@@ -66,12 +81,18 @@ export async function updateOutbound(id: number, patch: Partial<OutboundWebhook>
     timeout_ms: patch.timeout_ms
   };
   for (const [col, val] of Object.entries(map)) {
-    if (val !== undefined) { params.push(val); sets.push(`${col} = $${params.length}`); }
+    if (val !== undefined) {
+      params.push(val);
+      sets.push(`${col} = $${params.length}`);
+    }
   }
   if (sets.length === 0) return getOutbound(id);
   params.push(id);
   sets.push('updated_at = now()');
-  const rows = await query<OutboundWebhook>(`UPDATE outbound_webhooks SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
+  const rows = await query<OutboundWebhook>(
+    `UPDATE outbound_webhooks SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+    params
+  );
   return rows[0];
 }
 
@@ -85,14 +106,18 @@ export interface Delivery {
   event: string | null;
   status: string | null;
   attempts: number;
-  request_snapshot: any;
+  request_snapshot: unknown;
   response_status: number | null;
   error: string | null;
   created_at: Date;
   completed_at: Date | null;
 }
 
-export async function createDelivery(input: { webhookId: number; event: string; requestSnapshot: any }): Promise<Delivery> {
+export async function createDelivery(input: {
+  webhookId: number;
+  event: string;
+  requestSnapshot: unknown;
+}): Promise<Delivery> {
   const rows = await query<Delivery>(
     `INSERT INTO webhook_deliveries (webhook_id, event, request_snapshot) VALUES ($1,$2,$3) RETURNING *`,
     [input.webhookId, input.event, JSON.stringify(input.requestSnapshot)]
@@ -100,7 +125,13 @@ export async function createDelivery(input: { webhookId: number; event: string; 
   return rows[0];
 }
 
-export async function finalizeDelivery(id: number, status: string, responseStatus: number | null, error: string | null, attempts: number): Promise<void> {
+export async function finalizeDelivery(
+  id: number,
+  status: string,
+  responseStatus: number | null,
+  error: string | null,
+  attempts: number
+): Promise<void> {
   await query(
     `UPDATE webhook_deliveries SET status = $2, response_status = $3, error = $4, attempts = $5, completed_at = now() WHERE id = $1`,
     [id, status, responseStatus, error, attempts]

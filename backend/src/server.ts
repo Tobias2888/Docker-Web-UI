@@ -5,6 +5,7 @@ import { initScheduler } from './scheduler';
 import { startMonitor } from './streaming/monitor';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
+import { pruneAudit } from './audit';
 
 const RETRY_MS = 2000;
 const MAX_ATTEMPTS = 60;
@@ -27,11 +28,24 @@ async function main(): Promise<void> {
   const app = await buildApp();
   await manager.setDockerConfigEnv();
   await manager.syncDockerConfig().catch(() => {});
+  // Write every stack's compose file and .env, so each stack folder exists (e.g. after moving STACKS_DIR)
+  // and extra files can be put next to the compose file before the first deploy.
+  await manager
+    .writeAllStackFiles()
+    .catch((err: unknown) => console.error('[server] writing stack files failed:', err));
   await initScheduler();
   startMonitor();
-  setInterval(() => {
-    void pruneExpiredSessions().catch(() => {});
-  }, 60 * 60 * 1000);
+  setInterval(
+    () => {
+      void pruneExpiredSessions().catch(() => {});
+    },
+    60 * 60 * 1000
+  );
+  if (config.auditRetentionDays > 0) {
+    const prune = () => void pruneAudit(config.auditRetentionDays).catch(() => {});
+    prune();
+    setInterval(prune, 24 * 60 * 60 * 1000);
+  }
 
   await app.listen({ port: config.port, host: '0.0.0.0' });
   console.log(`[server] listening on :${config.port} (${config.nodeEnv})`);
