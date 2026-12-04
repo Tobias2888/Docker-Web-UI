@@ -11,6 +11,15 @@
 
 ## Running locally
 
+The repository's `docker-compose.yml` uses the published image. To run your local changes in Docker instead,
+build it from the repository:
+
+```bash
+docker compose up -d --build
+```
+
+Or run backend and frontend directly:
+
 ```bash
 # Backend (needs a Postgres; e.g. docker run -e POSTGRES_PASSWORD=dwui -d postgres:17)
 cd backend && npm install && npm run typecheck && npm run selfcheck
