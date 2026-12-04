@@ -7,12 +7,13 @@ import {
   containerStatusTone,
   fmtSize,
   isRunningStatus,
-  short
+  short,
+  errorMessage
 } from '../api';
 import { usePermissions } from '../auth';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import { useEvents } from '../ws';
-import { Badge, Card, Input, MiniBtn, PageHeader, SortableTh } from '../ui';
+import { Badge, Card, Input, MiniBtn, PageHeader, SortableTh, Spinner } from '../ui';
 import { useSort } from '../hooks/useSort';
 import { PortLinks, portsText, toPortMappings } from '../ports';
 import type { ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
@@ -35,6 +36,9 @@ interface Row {
 export default function Containers() {
   const { canManage } = usePermissions();
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
+  // Until the first answer, an empty list means "loading", not "none".
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [stats, setStats] = useState<StatsMap>({});
   const [live, setLive] = useState<Record<string, LiveContainer>>({});
   const [q, setQ] = useState('');
@@ -42,8 +46,11 @@ export default function Containers() {
   async function load() {
     try {
       setContainers(await api.get<ContainerSummary[]>('/api/containers'));
+      setLoadError('');
     } catch (e) {
-      console.error('Failed to load containers:', e);
+      setLoadError(errorMessage(e));
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -123,7 +130,11 @@ export default function Containers() {
         action={<Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-56" />}
       />
       <Card>
-        {sortedItems.length === 0 ? (
+        {!loaded ? (
+          <Spinner label="Loading containers…" />
+        ) : loadError && containers.length === 0 ? (
+          <p className="text-sm text-rose-400">{loadError}</p>
+        ) : sortedItems.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>
         ) : (
           <div className="overflow-x-auto">

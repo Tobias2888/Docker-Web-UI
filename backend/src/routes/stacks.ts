@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { badRequest, unprocessable } from '../lib/errors';
+import { badRequest, invalidInput, unprocessable } from '../lib/errors';
 import { requireUser, requireAdmin, requireStackLevel, stackLevelForUser } from '../auth/guard';
 import {
   createStack,
@@ -22,11 +22,18 @@ import { config } from '../config';
 import { auditUser } from '../audit';
 import * as manager from '../compose/manager';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
+import { removeStackResources } from '../compose/remove';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
 import { latestJobs } from '../db/repos/jobs';
 
 const nameParam = z.object({ name: z.string().min(1).max(64) });
 const grantParams = z.object({ name: z.string(), userId: z.coerce.number().int() });
+const deleteQuery = z.object({
+  /** Also delete named volumes and the stack folder (persistent data). */
+  data: z.enum(['true', 'false']).default('false'),
+  /** Also delete the stack's images, unless another container or stack still uses them. */
+  images: z.enum(['true', 'false']).default('false')
+});
 const createSchema = z.object({ name: z.string().min(1).max(64).regex(STACK_NAME_RE) });
 const manifestSchema = z.object({
   yaml: z
@@ -107,11 +114,23 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
 
   app.delete('/api/stacks/:name', async (req) => {
     const { admin, name, stack } = await adminStack(req);
+    const parsed = deleteQuery.safeParse(req.query);
+    if (!parsed.success) throw invalidInput('Invalid delete options', parsed.error);
     const active = getActiveJob(name);
     if (active && !active.done) throw badRequest('Cannot delete a stack with an active deployment');
+    // Containers first: if removing them fails, the stack stays in the list and the delete can be retried.
+    const removed = await removeStackResources(stack, {
+      data: parsed.data.data === 'true',
+      images: parsed.data.images === 'true'
+    });
     await deleteStack(stack.id);
-    await auditUser(req, admin, { action: 'stack.delete', resource: 'stack', resourceId: name });
-    return { ok: true };
+    await auditUser(req, admin, {
+      action: 'stack.delete',
+      resource: 'stack',
+      resourceId: name,
+      detail: { ...removed }
+    });
+    return { ok: true, removed };
   });
 
   app.get('/api/stacks/:name', async (req) => {
@@ -135,7 +154,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.put('/api/stacks/:name/manifest', async (req) => {
     const { user, name, stack } = await stackAccess(req, 'manage');
     const parsed = manifestSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid manifest');
+    if (!parsed.success) throw invalidInput('Invalid manifest', parsed.error);
     const { yaml } = parsed.data;
     await manager.validateStackYaml(stack, yaml);
     const updated = await updateStack(stack.id, { compose_yaml: yaml });
@@ -147,7 +166,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.put('/api/stacks/:name/env', async (req) => {
     const { user, name, stack } = await stackAccess(req, 'manage');
     const parsed = envSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid env content');
+    if (!parsed.success) throw invalidInput('Invalid env content', parsed.error);
     const { env } = parsed.data;
     const updated = await updateStack(stack.id, { env_encrypted: encryptSecret(env, config.appSecret) });
     await manager.ensureStackFiles(updated, updated.compose_yaml, env);
@@ -158,7 +177,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.put('/api/stacks/:name/flags', async (req) => {
     const { admin, name, stack } = await adminStack(req);
     const parsed = flagsSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid flags');
+    if (!parsed.success) throw invalidInput('Invalid flags', parsed.error);
     await updateStack(stack.id, {
       trusted: parsed.data.trusted,
       allow_build: parsed.data.allowBuild,
@@ -171,7 +190,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/stacks/:name/deploy', async (req) => {
     const { user, name } = await stackAccess(req, 'deploy');
     const parsed = deploySchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid action');
+    if (!parsed.success) throw invalidInput('Invalid action', parsed.error);
     const { action, pull } = parsed.data;
     const job = await startJob(name, action, { type: 'user', id: user.id, label: user.email, ip: req.ip }, { pull });
     return { jobId: job.id, stack: name, action, running: true };
@@ -210,7 +229,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/stacks/:name/grants', async (req) => {
     const { admin, name, stack } = await adminStack(req);
     const parsed = grantSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid grant');
+    if (!parsed.success) throw invalidInput('Invalid grant', parsed.error);
     const { userId, level } = parsed.data;
     await setGrant(stack.id, userId, level, admin.id);
     await auditUser(req, admin, {

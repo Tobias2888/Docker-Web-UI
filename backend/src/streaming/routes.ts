@@ -6,7 +6,7 @@ import { containerNameFor, docker } from '../dockerclient/client';
 import { demux, normalizeStats, type RawStats } from '../dockerclient/stream';
 import { hub } from './hub';
 import { auditUser } from '../audit';
-import { requireUser, requireGlobalRead, requireAdmin } from '../auth/guard';
+import { requireUser, requireAdmin } from '../auth/guard';
 import { AppError, forbidden, badRequest } from '../lib/errors';
 import { findStackByName, levelForUser } from '../db/repos/stacks';
 
@@ -83,7 +83,6 @@ async function authorizeContainer(req: FastifyRequest): Promise<string> {
 
 async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void> {
   const id = await authorizeContainer(req);
-  requireGlobalRead(req);
   const stream = (await docker
     .getContainer(id)
     .logs({ stdout: true, stderr: true, timestamps: true, follow: true, tail: 200 })) as Readable;

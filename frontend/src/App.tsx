@@ -14,6 +14,7 @@ import Networks from './pages/Networks';
 import Registries from './pages/Registries';
 import Webhooks from './pages/Webhooks';
 import Admin from './pages/Admin';
+import AiAgents from './pages/AiAgents';
 import System from './pages/System';
 import Activity from './pages/Activity';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/webhooks" element={<Webhooks />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="/admin" element={<Admin />} />
+            <Route path="/agents" element={<AiAgents />} />
             <Route path="*" element={<Dashboard />} />
           </Route>
         </Routes>

@@ -1,6 +1,10 @@
 import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import crypto from 'node:crypto';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { ApiClient, openWs } from '../helpers/client';
 import {
   provisionPostgres,
@@ -8,6 +12,7 @@ import {
   freePort,
   dockerSocket,
   daemonOk,
+  dockerPath,
   dockerPull,
   dockerRun,
   dockerRm,
@@ -412,9 +417,52 @@ describe('docker-web-ui integration', () => {
       await expectStatus(operator, 'GET', '/api/images', 200);
       await expectStatus(operator, 'GET', '/api/volumes', 200);
       await expectStatus(operator, 'GET', '/api/networks', 200);
-      await expectStatus(member, 'GET', '/api/containers', 403);
-      await expectStatus(member, 'GET', '/api/status', 403);
-      await expectStatus(member, 'GET', '/api/images', 403);
+      // Stack members read the host too, but only what belongs to their stacks; host-wide disk usage stays global.
+      await expectStatus(member, 'GET', '/api/system/usage', 403);
+      await expectStatus(auditor, 'GET', '/api/system/usage', 200);
+    });
+
+    it('scopes docker resources to the stacks a member has a grant on', { timeout: 240000 }, async () => {
+      if (!netOk) return;
+      await expectStatus(admin, 'POST', '/api/stacks/alpha/deploy', 200, { action: 'up' });
+      await pollStack(admin, 'alpha', 'success');
+      try {
+        const project = (c: any) => c.Labels?.['com.docker.compose.project'];
+        const all = (await admin.get('/api/containers')).json;
+        const alpha = all.filter((c: any) => project(c) === 'alpha');
+        const outside = all.find((c: any) => project(c) !== 'alpha');
+        expect(alpha.length).toBeGreaterThanOrEqual(1);
+        expect(outside).toBeDefined();
+
+        // member has a grant on alpha: sees exactly its containers, and their images, volumes and networks.
+        const mine = (await expectStatus(member, 'GET', '/api/containers', 200)).json;
+        expect(mine.map((c: any) => c.Id).sort()).toEqual(alpha.map((c: any) => c.Id).sort());
+        await expectStatus(member, 'GET', `/api/containers/${alpha[0].Id}`, 200);
+        await expectStatus(member, 'GET', `/api/containers/${outside.Id}`, 404);
+        const status = (await expectStatus(member, 'GET', '/api/status', 200)).json;
+        expect(status.counts.total).toBe(alpha.length);
+        const images = (await expectStatus(member, 'GET', '/api/images', 200)).json;
+        expect(images.map((i: any) => i.Id).sort()).toEqual([...new Set(alpha.map((c: any) => c.ImageID))].sort());
+        const networks = (await expectStatus(member, 'GET', '/api/networks', 200)).json;
+        expect(networks.some((n: any) => n.Name === 'alpha_default')).toBe(true);
+        expect(networks.some((n: any) => n.Name === 'bridge')).toBe(false);
+        await expectStatus(member, 'GET', '/api/volumes', 200);
+        const stats = (await expectStatus(member, 'GET', '/api/containers/stats', 200)).json;
+        expect(Object.keys(stats).every((id) => alpha.some((c: any) => c.Id === id))).toBe(true);
+
+        // member2 has no grant: sees nothing.
+        expect((await expectStatus(member2, 'GET', '/api/containers', 200)).json).toEqual([]);
+        expect((await expectStatus(member2, 'GET', '/api/images', 200)).json).toEqual([]);
+        expect((await expectStatus(member2, 'GET', '/api/networks', 200)).json).toEqual([]);
+        await expectStatus(member2, 'GET', `/api/containers/${alpha[0].Id}`, 404);
+      } finally {
+        await expectStatus(admin, 'POST', '/api/stacks/alpha/deploy', 200, { action: 'down' });
+        await pollStack(admin, 'alpha', 'success');
+      }
+      // While the stack is down, its images (named in the compose file) stay visible.
+      const after = (await expectStatus(member, 'GET', '/api/images', 200)).json;
+      expect(after.some((i: any) => (i.RepoTags ?? []).includes(NGINX))).toBe(true);
+      expect((await expectStatus(member2, 'GET', '/api/images', 200)).json).toEqual([]);
     });
 
     it('creates, starts, pauses, restarts, stops and removes a container', { timeout: 90000 }, async () => {
@@ -930,12 +978,13 @@ describe('docker-web-ui integration', () => {
     };
 
     it('creates read-only and operate tokens', async () => {
-      const r = await admin.post('/api/admin/mcp-tokens', { name: 'claude-read', access: 'read' });
+      const r = await admin.post('/api/mcp-tokens', { name: 'claude-read', access: 'read' });
       expect(r.status).toBe(200);
       readToken = r.json.token;
-      operateToken = (await admin.post('/api/admin/mcp-tokens', { name: 'claude-ops', access: 'operate' })).json.token;
+      operateToken = (await admin.post('/api/mcp-tokens', { name: 'claude-ops', access: 'operate' })).json.token;
       expect(operateToken.length).toBeGreaterThan(20);
-      const list = await admin.get('/api/admin/tokens');
+      const list = await admin.get('/api/mcp-tokens');
+      expect(list.json.tokens.map((t: any) => t.name)).toEqual(expect.arrayContaining(['claude-read', 'claude-ops']));
       expect(JSON.stringify(list.json)).not.toContain('token_hash');
     });
 
@@ -1023,6 +1072,88 @@ describe('docker-web-ui integration', () => {
         expect(reads.json.entries.map((e: any) => e.resource_id)).toContain('get_stack');
       }
     );
+    describe('tokens of non-admin users', () => {
+      let memberOps = '';
+      let member2Ops = '';
+      let auditorRead = '';
+      const names = (r: any) => r.structuredContent.result.map((c: any) => c.name);
+
+      it('lets every user create agent tokens, limited to what their role allows', async () => {
+        memberOps = (
+          await expectStatus(member, 'POST', '/api/mcp-tokens', 200, { name: 'member-ops', access: 'operate' })
+        ).json.token;
+        member2Ops = (
+          await expectStatus(member2, 'POST', '/api/mcp-tokens', 200, { name: 'member2-ops', access: 'operate' })
+        ).json.token;
+        await expectStatus(auditor, 'POST', '/api/mcp-tokens', 403, { name: 'auditor-ops', access: 'operate' });
+        auditorRead = (
+          await expectStatus(auditor, 'POST', '/api/mcp-tokens', 200, { name: 'auditor-read', access: 'read' })
+        ).json.token;
+
+        // Users see only their own tokens; admins see everyone's, with the creator.
+        const mine = (await member.get('/api/mcp-tokens')).json.tokens;
+        expect(mine.map((t: any) => t.name)).toEqual(['member-ops']);
+        const all = (await admin.get('/api/mcp-tokens')).json.tokens;
+        expect(all.find((t: any) => t.name === 'member-ops').mine).toBe(false);
+        expect(all.find((t: any) => t.name === 'member-ops').created_by_email).toBeTruthy();
+        // Nobody but admins can revoke someone else's token.
+        const adminToken = all.find((t: any) => t.name === 'claude-read');
+        await expectStatus(member, 'POST', `/api/mcp-tokens/${adminToken.id}/revoke`, 404);
+      });
+
+      it("scopes a stack member's agent to the stacks they have a grant on", async () => {
+        const tools = (await rpc(memberOps, 'tools/list')).json.result.tools.map((t: any) => t.name);
+        expect(tools).toContain('stack_action');
+        expect(tools).not.toContain('container_action');
+
+        const stacks = (await call(memberOps, 'list_stacks')).structuredContent;
+        const granted = (await member.get('/api/stacks')).json.stacks.map((s: any) => s.name);
+        expect(stacks.managed.map((s: any) => s.name).sort()).toEqual(granted.sort());
+        expect(stacks.external).toEqual([]);
+
+        const containers = (await call(memberOps, 'list_containers')).structuredContent.result;
+        expect(containers.length).toBeGreaterThanOrEqual(1);
+        expect(containers.every((c: any) => c.stack === 'alpha')).toBe(true);
+        const fixture = (globalThis as any).__fixtureName;
+        if (fixture) {
+          expect((await call(memberOps, 'get_container', { container: fixture })).isError).toBe(true);
+          expect((await call(memberOps, 'container_logs', { container: fixture })).isError).toBe(true);
+          expect(names(await call(auditorRead, 'list_containers'))).toContain(fixture);
+        }
+        const action = await call(memberOps, 'container_action', { container: containers[0].name, action: 'restart' });
+        expect(action.isError).toBe(true);
+
+        const info = (await call(memberOps, 'system_info')).structuredContent;
+        expect(info.containers.total).toBe((await member.get('/api/status')).json.counts.total);
+        expect((await call(memberOps, 'get_stack', { name: 'alpha' })).isError).toBeFalsy();
+      });
+
+      it('lets a member without a grant see and change nothing', async () => {
+        expect((await call(member2Ops, 'list_containers')).structuredContent.result).toEqual([]);
+        expect((await call(member2Ops, 'list_stacks')).structuredContent.managed).toEqual([]);
+        expect((await call(member2Ops, 'get_stack', { name: 'alpha' })).isError).toBe(true);
+        const deploy = await call(member2Ops, 'stack_action', { stack: 'alpha', action: 'deploy' });
+        expect(deploy.isError).toBe(true);
+        expect(deploy.content[0].text).toContain("No stack 'alpha'");
+      });
+
+      it("gives an auditor's agent read access only", async () => {
+        const tools = (await rpc(auditorRead, 'tools/list')).json.result.tools.map((t: any) => t.name);
+        expect(tools).not.toContain('stack_action');
+        expect((await call(auditorRead, 'list_stacks')).structuredContent.managed.length).toBeGreaterThanOrEqual(1);
+      });
+
+      it('stops working while its creator is disabled', async () => {
+        const id = (await member2.get('/api/auth/me')).json.user.id;
+        await expectStatus(admin, 'PUT', `/api/admin/users/${id}`, 200, { isActive: false });
+        try {
+          expect((await rpc(member2Ops, 'ping')).status).toBe(403);
+          expect((await rpc(memberOps, 'ping')).status).toBe(200);
+        } finally {
+          await expectStatus(admin, 'PUT', `/api/admin/users/${id}`, 200, { isActive: true });
+        }
+      });
+    });
   });
 
   describe('audit trail', () => {
@@ -1088,6 +1219,158 @@ describe('docker-web-ui integration', () => {
       expect(actors.json.actors.map((a: any) => a.actor_label)).toContain('admin@example.com');
       await expectStatus(new ApiClient(server.url), 'GET', '/api/admin/audit', 401);
     });
+  });
+
+  it(
+    'deletes a stack with its containers and networks, keeping or deleting its data',
+    { timeout: 240000 },
+    async () => {
+      if (!netOk) return;
+      const yaml = `services:\n  web:\n    image: ${NGINX}\n    mem_limit: 128m\n    cpus: 0.25\n    volumes:\n      - store:/data\nvolumes:\n  store:\n`;
+      const label = (name: string) => `label=com.docker.compose.project=${name}`;
+      const count = (kind: 'ps' | 'network' | 'volume', name: string) =>
+        execFileSync(
+          dockerPath(),
+          kind === 'ps' ? ['ps', '-aq', '--filter', label(name)] : [kind, 'ls', '-q', '--filter', label(name)]
+        )
+          .toString()
+          .trim()
+          .split('\n')
+          .filter(Boolean).length;
+
+      for (const [name, data] of [
+        ['delta', false],
+        ['epsilon', true]
+      ] as const) {
+        await expectStatus(admin, 'POST', '/api/stacks', 200, { name });
+        await expectStatus(admin, 'PUT', `/api/stacks/${name}/manifest`, 200, { yaml });
+        await expectStatus(admin, 'POST', `/api/stacks/${name}/deploy`, 200, { action: 'up' });
+        await pollStack(admin, name, 'success');
+        expect(count('ps', name)).toBe(1);
+        expect(count('volume', name)).toBe(1);
+
+        await expectStatus(member, 'DELETE', `/api/stacks/${name}`, 403);
+        await expectStatus(operator, 'DELETE', `/api/stacks/${name}`, 403);
+        const r = await expectStatus(admin, 'DELETE', `/api/stacks/${name}?data=${data}&images=${data}`, 200);
+        expect(r.json.removed).toMatchObject({ containers: 1, networks: 1, volumes: data ? 1 : 0, folder: data });
+        // alpha's compose file still names the same image, so it is kept even when images are deleted.
+        expect(r.json.removed.images).toBe(0);
+        expect(r.json.removed.imagesKept).toEqual(data ? [NGINX] : []);
+        await expectStatus(admin, 'GET', `/api/stacks/${name}`, 404);
+        expect(count('ps', name)).toBe(0);
+        expect(count('network', name)).toBe(0);
+        expect(count('volume', name)).toBe(data ? 0 : 1);
+      }
+      execFileSync(dockerPath(), ['volume', 'rm', 'delta_store'], { stdio: 'ignore' });
+
+      // An image only this stack uses is deleted; only the stack's tag goes, the image's other tags stay.
+      const own = `dwui-it-delete-${process.pid}:1`;
+      const imageExists = (ref: string) => {
+        try {
+          execFileSync(dockerPath(), ['image', 'inspect', ref], { stdio: 'ignore' });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      execFileSync(dockerPath(), ['tag', ALPINE, own]);
+      try {
+        const zeta = `services:\n  app:\n    image: ${own}\n    command: ['sleep', '3600']\n    mem_limit: 64m\n    cpus: 0.1\n`;
+        await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'zeta' });
+        await expectStatus(admin, 'PUT', '/api/stacks/zeta/manifest', 200, { yaml: zeta });
+        // The tag exists only locally: deploy like the UI's Deploy button, which pulls only missing images.
+        await expectStatus(admin, 'POST', '/api/stacks/zeta/deploy', 200, { action: 'up', pull: 'missing' });
+        await pollStack(admin, 'zeta', 'success');
+        const r = await expectStatus(admin, 'DELETE', '/api/stacks/zeta?data=true&images=true', 200);
+        expect(r.json.removed).toMatchObject({ containers: 1, images: 1, imagesKept: [] });
+        expect(imageExists(own)).toBe(false);
+        expect(imageExists(ALPINE)).toBe(true);
+      } finally {
+        await admin.del('/api/stacks/zeta').catch(() => {});
+        if (imageExists(own)) execFileSync(dockerPath(), ['rmi', own], { stdio: 'ignore' });
+      }
+    }
+  );
+
+  it('imports stacks started outside the app, from their compose file or generated', { timeout: 240000 }, async () => {
+    if (!netOk) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dwui-it-import-'));
+    const compose = (name: string, ...args: string[]) =>
+      execFileSync(dockerPath(), ['compose', '-p', name, '-f', path.join(dir, 'compose.yml'), ...args], {
+        cwd: dir,
+        stdio: 'ignore'
+      });
+    const yaml = `services:\n  web:\n    image: ${NGINX}\n    ports:\n      - "18097:80"\n    environment:\n      GREETING: \${GREETING}\n    volumes:\n      - html:/usr/share/nginx/html\n    mem_limit: 128m\n    cpus: 0.25\nvolumes:\n  html:\n`;
+    fs.writeFileSync(path.join(dir, 'compose.yml'), yaml);
+    fs.writeFileSync(path.join(dir, '.env'), "GREETING='hello world'\n");
+    const containerId = (name: string) =>
+      execFileSync(dockerPath(), ['ps', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${name}`])
+        .toString()
+        .trim();
+    const envOf = (name: string) =>
+      execFileSync(dockerPath(), ['inspect', containerId(name), '--format', '{{json .Config.Env}}']).toString();
+    try {
+      // 1. The compose file is readable: it is used as is, with its .env.
+      compose('ext-file', 'up', '-d');
+      await expectStatus(operator, 'GET', '/api/external-stacks/ext-file/import', 403);
+      const p1 = (await expectStatus(admin, 'GET', '/api/external-stacks/ext-file/import', 200)).json;
+      expect(p1).toMatchObject({ source: 'file', composeYaml: yaml, env: "GREETING='hello world'\n", blockers: [] });
+      const before = containerId('ext-file');
+      await expectStatus(admin, 'POST', '/api/external-stacks/ext-file/import', 200, {
+        composeYaml: p1.composeYaml,
+        env: p1.env
+      });
+      expect((await admin.get('/api/stacks/ext-file')).json.manifest).toBe(yaml);
+      expect((await admin.get('/api/external-stacks')).json.stacks.map((s: any) => s.name)).not.toContain('ext-file');
+      expect(containerId('ext-file')).toBe(before); // imported without a deploy: the container is untouched
+      await expectStatus(admin, 'GET', '/api/external-stacks/ext-file/import', 404);
+      await expectStatus(admin, 'DELETE', '/api/stacks/ext-file?data=true', 200);
+
+      // 2. The compose file is gone: one is generated from the containers, values go into .env.
+      compose('ext-gen', 'up', '-d');
+      execFileSync(dockerPath(), [
+        'exec',
+        containerId('ext-gen'),
+        'sh',
+        '-c',
+        'echo kept > /usr/share/nginx/html/marker'
+      ]);
+      fs.rmSync(path.join(dir, 'compose.yml'));
+      const p2 = (await expectStatus(admin, 'GET', '/api/external-stacks/ext-gen/import', 200)).json;
+      expect(p2.source).toBe('generated');
+      expect(p2.composeYaml).toContain(`image: ${NGINX}`);
+      expect(p2.composeYaml).toContain('18097:80');
+      expect(p2.composeYaml).toContain('html:/usr/share/nginx/html');
+      expect(p2.composeYaml).toContain('GREETING: ${GREETING}');
+      expect(p2.composeYaml).toContain('mem_limit: 128m');
+      expect(p2.env).toContain("GREETING='hello world'");
+      const envBefore = envOf('ext-gen');
+      const r = await expectStatus(admin, 'POST', '/api/external-stacks/ext-gen/import', 200, {
+        composeYaml: p2.composeYaml,
+        env: p2.env,
+        deploy: true
+      });
+      expect(r.json.jobId).toBeGreaterThan(0);
+      await pollStack(admin, 'ext-gen', 'success');
+      // compose took over the same volume (data kept) and the same environment
+      const marker = execFileSync(dockerPath(), ['exec', containerId('ext-gen'), 'cat', '/usr/share/nginx/html/marker'])
+        .toString()
+        .trim();
+      expect(marker).toBe('kept');
+      expect(envOf('ext-gen')).toBe(envBefore);
+      await expectStatus(admin, 'DELETE', '/api/stacks/ext-gen?data=true', 200);
+    } finally {
+      for (const name of ['ext-file', 'ext-gen']) {
+        await admin.del(`/api/stacks/${name}?data=true`).catch(() => {});
+        try {
+          fs.writeFileSync(path.join(dir, 'compose.yml'), yaml);
+          compose(name, 'down', '-v');
+        } catch {
+          // already gone
+        }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('cleans up stacks', { timeout: 60000 }, async () => {

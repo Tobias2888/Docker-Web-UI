@@ -7,7 +7,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
-import { AppError } from './lib/errors';
+import { AppError, describeIssues, tooMany } from './lib/errors';
 import { pingDb } from './db/pool';
 import { config } from './config';
 import contextPlugin from './plugins/context';
@@ -20,6 +20,8 @@ import registryRoutes from './routes/registries';
 import webhookRoutes from './routes/webhooks';
 import webhookHandlers from './routes/webhookHandlers';
 import adminRoutes from './routes/admin';
+import mcpTokenRoutes from './routes/mcpTokens';
+import stackImportRoutes from './routes/stackImport';
 import v1Routes from './routes/v1';
 import mcpRoutes from './mcp/server';
 import wsRoutes from './streaming/routes';
@@ -82,9 +84,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(cookie);
   await app.register(rateLimit, {
     global: true,
-    max: 300,
+    max: config.rateLimitPerMinute,
     timeWindow: 60_000,
-    errorResponseBuilder: () => ({ error: { code: 'RATE_LIMITED', message: 'Too many requests' } })
+    // Thrown, so it must be an AppError: a plain object reached the error handler as a 500.
+    errorResponseBuilder: (_req, ctx) => tooMany(`Too many requests; try again in ${ctx.after}`)
   });
   await app.register(websocket, {
     options: { maxPayload: 1024 * 1024 }
@@ -102,7 +105,9 @@ export async function buildApp(): Promise<FastifyInstance> {
       return reply.code(err.status).send(err.toBody());
     }
     if (err instanceof ZodError) {
-      return reply.code(422).send({ error: { code: 'VALIDATION', message: 'Invalid request parameters' } });
+      return reply
+        .code(422)
+        .send({ error: { code: 'VALIDATION', message: `Invalid request parameters: ${describeIssues(err)}` } });
     }
     if ('validation' in err && err.validation) {
       return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Request validation failed' } });
@@ -135,6 +140,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(webhookRoutes);
   await app.register(webhookHandlers);
   await app.register(adminRoutes);
+  await app.register(mcpTokenRoutes);
+  await app.register(stackImportRoutes);
   await app.register(v1Routes);
   await app.register(mcpRoutes);
   await app.register(wsRoutes);

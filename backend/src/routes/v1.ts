@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { hashToken, encryptSecret } from '../lib/crypto';
 import { config } from '../config';
-import { unauthorized, notFound, forbidden, unprocessable } from '../lib/errors';
+import { forbidden, invalidInput, notFound, unauthorized } from '../lib/errors';
 import * as tokensRepo from '../db/repos/tokens';
 import { findStackById, updateStack, type Stack } from '../db/repos/stacks';
 import { getJob, latestJobs } from '../db/repos/jobs';
@@ -83,7 +83,7 @@ export default async function v1Routes(app: FastifyInstance): Promise<void> {
   app.put('/api/v1/stacks/:name/manifest', async (req) => {
     const { token, stack } = await requireTokenForStack(req, 'manifest');
     const parsed = manifestSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid manifest');
+    if (!parsed.success) throw invalidInput('Invalid manifest', parsed.error);
     await manager.validateStackYaml(stack, parsed.data.yaml);
     const envEnc =
       parsed.data.env !== undefined ? encryptSecret(parsed.data.env, config.appSecret) : stack.env_encrypted;

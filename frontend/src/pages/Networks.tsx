@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Button, Card, Field, Input, Modal, PageHeader, Select, SortableTh, toast } from '../ui';
+import { Button, Card, Field, Input, Modal, PageHeader, Select, SortableTh, toast, Spinner } from '../ui';
 import { useSort } from '../hooks/useSort';
 import type { NetworkSummary } from '../types';
 
@@ -20,6 +20,9 @@ interface Row {
 export default function Networks() {
   const { canManage } = usePermissions();
   const [networks, setNetworks] = useState<NetworkSummary[]>([]);
+  // Until the first answer, an empty list means "loading", not "none".
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [driver, setDriver] = useState('bridge');
@@ -42,8 +45,11 @@ export default function Networks() {
   async function load() {
     try {
       setNetworks(await api.get<NetworkSummary[]>('/api/networks'));
+      setLoadError('');
     } catch (e) {
-      console.error('Failed to load networks:', e);
+      setLoadError(errorMessage(e));
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -98,7 +104,11 @@ export default function Networks() {
         action={canManage ? <Button onClick={() => setOpen(true)}>Create network</Button> : undefined}
       />
       <Card>
-        {networks.length === 0 ? (
+        {!loaded ? (
+          <Spinner label="Loading networks…" />
+        ) : loadError && networks.length === 0 ? (
+          <p className="text-sm text-rose-400">{loadError}</p>
+        ) : networks.length === 0 ? (
           <p className="text-sm text-slate-500">No networks.</p>
         ) : (
           <table className="w-full text-sm">

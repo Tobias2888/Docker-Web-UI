@@ -3,7 +3,7 @@ import { api, errorMessage } from '../api';
 import { confirmDialog } from '../confirm';
 import { useAuth } from '../auth';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, Select, toast } from '../ui';
-import AiAgents, { isMcpToken } from './AiAgents';
+import { isMcpToken } from './AiAgents';
 import type { ApiToken, PublicUser, Role, StackSummary } from '../types';
 
 const EMPTY_USER_FORM = { name: '', email: '', password: '', role: 'stack_member' as Role };
@@ -11,7 +11,7 @@ const TOKEN_SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'] as const;
 
 export default function Admin() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<'users' | 'tokens' | 'agents'>('users');
+  const [tab, setTab] = useState<'users' | 'tokens'>('users');
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [stacks, setStacks] = useState<StackSummary[]>([]);
@@ -140,7 +140,7 @@ export default function Admin() {
     <div>
       <PageHeader title="Administration" desc="Users and API tokens · who did what is under Activity" />
       <div className="mb-4 flex gap-2">
-        {(['users', 'tokens', 'agents'] as const).map((t) => (
+        {(['users', 'tokens'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -203,8 +203,6 @@ export default function Admin() {
         </Card>
       )}
 
-      {tab === 'agents' && <AiAgents />}
-
       {tab === 'tokens' && (
         <Card
           title={`API tokens (${tokens.length})`}
@@ -259,14 +257,16 @@ export default function Admin() {
         title="Create user"
         onClose={() => setUserOpen(false)}
         footer={
-          <Button onClick={createUser} loading={busy === 'create'}>
+          <Button type="submit" form="create-user-form" loading={busy === 'create'}>
             Create
           </Button>
         }
       >
-        <form onSubmit={createUser} className="space-y-3 text-sm">
+        <form id="create-user-form" onSubmit={createUser} className="space-y-3 text-sm">
           <Field label="Name">
             <Input
+              required
+              maxLength={100}
               value={userForm.name}
               onChange={(e) => setUserForm({ ...userForm, name: e.target.value })}
               className="w-full"
@@ -275,6 +275,8 @@ export default function Admin() {
           <Field label="Email">
             <Input
               type="email"
+              required
+              maxLength={254}
               value={userForm.email}
               onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
               className="w-full"
@@ -283,6 +285,10 @@ export default function Admin() {
           <Field label="Password (min 12)">
             <Input
               type="password"
+              required
+              minLength={12}
+              maxLength={200}
+              autoComplete="new-password"
               value={userForm.password}
               onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
               className="w-full"

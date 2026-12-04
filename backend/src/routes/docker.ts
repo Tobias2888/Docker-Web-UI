@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { containerNameFor, docker, registryAuthFor } from '../dockerclient/client';
 import { normalizeOneShotStats, type NormalizedStats, type RawStats } from '../dockerclient/stream';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
-import { badRequest, notFound, unprocessable } from '../lib/errors';
+import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
+import { badRequest, invalidInput, notFound, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
 
@@ -181,11 +182,12 @@ async function pullImage(image: string, auth: RegistryAuth): Promise<void> {
 export default async function dockerRoutes(app: FastifyInstance): Promise<void> {
   // ---- status / overview ----
   app.get('/api/status', async (req) => {
-    requireGlobalRead(req);
-    const [info, containers, images] = await Promise.all([
+    const scope = await hostScope(req);
+    const [info, containers, images, refs] = await Promise.all([
       docker.info(),
-      docker.listContainers({ all: true }),
-      docker.listImages()
+      visibleContainers(scope),
+      docker.listImages(),
+      visibleRefs(scope)
     ]);
     const countState = (state: string) => containers.filter((c) => c.State === state).length;
     return {
@@ -203,7 +205,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
         paused: countState('paused'),
         restarting: countState('restarting'),
         total: containers.length,
-        images: images.length
+        images: refs ? refs.images.size : images.length
       }
     };
   });
@@ -214,30 +216,32 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   });
 
   // ---- containers ----
-  app.get('/api/containers', async (req) => {
-    requireGlobalRead(req);
-    return docker.listContainers({ all: true });
-  });
+  app.get('/api/containers', async (req) => visibleContainers(await hostScope(req)));
 
   app.get('/api/containers/stats', async (req) => {
-    requireGlobalRead(req);
-    return containerStats();
+    const refs = await visibleRefs(await hostScope(req));
+    const stats = await containerStats();
+    return refs ? Object.fromEntries(Object.entries(stats).filter(([id]) => refs.containers.has(id))) : stats;
   });
 
   app.get('/api/containers/:id', async (req) => {
-    requireGlobalRead(req);
+    const scope = await hostScope(req);
     const { id } = idParam.parse(req.params);
+    let info: Docker.ContainerInspectInfo;
     try {
-      return await docker.getContainer(id).inspect();
+      info = await docker.getContainer(id).inspect();
     } catch {
       throw notFound('Container not found');
     }
+    // Out of scope looks the same as missing, so names of other containers do not leak.
+    if (!inScope(scope, info.Config?.Labels)) throw notFound('Container not found');
+    return info;
   });
 
   app.post('/api/containers', async (req) => {
     const u = requireGlobalManage(req);
     const parsed = createContainerSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid container config');
+    if (!parsed.success) throw invalidInput('Invalid container config', parsed.error);
     const body = parsed.data;
     const create = buildCreateOptions(body);
     const auth = await registryAuthFor(body.image);
@@ -314,8 +318,9 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   // ---- images ----
   app.get('/api/images', async (req) => {
-    requireGlobalRead(req);
-    return docker.listImages({ all: false });
+    const refs = await visibleRefs(await hostScope(req));
+    const images = await docker.listImages({ all: false });
+    return refs ? images.filter((i) => refs.images.has(i.Id)) : images;
   });
 
   app.get('/api/images/pull', async (req, reply) => {
@@ -381,13 +386,16 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.get('/api/images/:id', async (req) => {
-    requireGlobalRead(req);
+    const refs = await visibleRefs(await hostScope(req));
     const { id } = idParam.parse(req.params);
+    let info: Docker.ImageInspectInfo;
     try {
-      return await docker.getImage(id).inspect();
+      info = await docker.getImage(id).inspect();
     } catch {
       throw notFound('Image not found');
     }
+    if (refs && !refs.images.has(info.Id)) throw notFound('Image not found');
+    return info;
   });
 
   app.delete('/api/images/:id', async (req) => {
@@ -406,7 +414,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const u = requireGlobalManage(req);
     const { id } = idParam.parse(req.params);
     const parsed = tagSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid tag');
+    if (!parsed.success) throw invalidInput('Invalid tag', parsed.error);
     const { repo, tag } = parsed.data;
     try {
       await docker.getImage(id).tag({ repo, tag });
@@ -426,13 +434,17 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   // ---- volumes ----
   app.get('/api/volumes', async (req) => {
-    requireGlobalRead(req);
+    const scope = await hostScope(req);
+    const refs = await visibleRefs(scope);
     const [v, df] = await Promise.all([docker.listVolumes(), docker.df()]);
     const usage = new Map<string, { size: number; refCount: number }>();
     for (const vs of (df.Volumes ?? []) as Array<{ Name: string; UsageData?: { Size?: number; RefCount?: number } }>) {
       usage.set(vs.Name, { size: vs.UsageData?.Size ?? 0, refCount: vs.UsageData?.RefCount ?? 0 });
     }
-    return (v.Volumes ?? []).map((vol) => ({
+    const volumes = (v.Volumes ?? []).filter(
+      (vol) => !refs || refs.volumes.has(vol.Name) || inScope(scope, vol.Labels)
+    );
+    return volumes.map((vol) => ({
       ...vol,
       size: usage.get(vol.Name)?.size ?? 0,
       refCount: usage.get(vol.Name)?.refCount ?? 0
@@ -440,19 +452,23 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.get('/api/volumes/:name', async (req) => {
-    requireGlobalRead(req);
+    const scope = await hostScope(req);
+    const refs = await visibleRefs(scope);
     const { name } = nameParam.parse(req.params);
+    let info: Docker.VolumeInspectInfo;
     try {
-      return await docker.getVolume(name).inspect();
+      info = await docker.getVolume(name).inspect();
     } catch {
       throw notFound('Volume not found');
     }
+    if (refs && !refs.volumes.has(info.Name) && !inScope(scope, info.Labels)) throw notFound('Volume not found');
+    return info;
   });
 
   app.post('/api/volumes', async (req) => {
     const u = requireGlobalManage(req);
     const parsed = volumeSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid volume');
+    if (!parsed.success) throw invalidInput('Invalid volume', parsed.error);
     const v = await docker.createVolume({ Name: parsed.data.name, Driver: parsed.data.driver ?? 'local' });
     await auditUser(req, u, { action: 'volume.create', resource: 'volume', resourceId: v.Name });
     return v;
@@ -472,24 +488,30 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   // ---- networks ----
   app.get('/api/networks', async (req) => {
-    requireGlobalRead(req);
-    return docker.listNetworks();
+    const scope = await hostScope(req);
+    const refs = await visibleRefs(scope);
+    const networks = await docker.listNetworks();
+    return refs ? networks.filter((n) => refs.networks.has(n.Id) || inScope(scope, n.Labels)) : networks;
   });
 
   app.get('/api/networks/:id', async (req) => {
-    requireGlobalRead(req);
+    const scope = await hostScope(req);
+    const refs = await visibleRefs(scope);
     const { id } = idParam.parse(req.params);
+    let info: Docker.NetworkInspectInfo;
     try {
-      return await docker.getNetwork(id).inspect();
+      info = (await docker.getNetwork(id).inspect()) as Docker.NetworkInspectInfo;
     } catch {
       throw notFound('Network not found');
     }
+    if (refs && !refs.networks.has(info.Id) && !inScope(scope, info.Labels)) throw notFound('Network not found');
+    return info;
   });
 
   app.post('/api/networks', async (req) => {
     const u = requireGlobalManage(req);
     const parsed = networkSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid network');
+    if (!parsed.success) throw invalidInput('Invalid network', parsed.error);
     const { name, driver, internal } = parsed.data;
     const n = await docker.createNetwork({ Name: name, Driver: driver ?? 'bridge', Internal: internal ?? false });
     await auditUser(req, u, { action: 'network.create', resource: 'network', resourceId: n.id ?? name });

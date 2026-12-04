@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useParams, useSearchParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
 import { ActivityFeed } from './Activity';
 import { api, errorMessage, timeAgo, containerDisplayStatus, containerStatusTone, isRunningStatus } from '../api';
@@ -46,6 +47,8 @@ export default function StackDetail() {
   const [env, setEnv] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
   const [deployLines, setDeployLines] = useState<string[]>([]);
   const [pullLayers, setPullLayers] = useState<Layers>({});
   const [deployOpen, setDeployOpen] = useState(false);
@@ -237,6 +240,59 @@ export default function StackDetail() {
       await loadGrants();
     } catch (err) {
       toast(errorMessage(err), 'error');
+    }
+  }
+
+  async function deleteStack() {
+    // Read when the dialog closes; uncontrolled checkboxes need no state inside the dialog.
+    // Both start ticked: deleting a stack removes everything it left behind unless you keep it.
+    let withData = true;
+    let withImages = true;
+    const ok = await confirmDialog({
+      title: `Delete stack ${name}?`,
+      message: (
+        <div className="space-y-3">
+          <p>
+            Its containers and networks are removed, together with its compose file, environment, access grants,
+            webhooks and deploy history in Docker Web UI.
+          </p>
+          <label className="flex items-start gap-2 text-slate-300">
+            <input type="checkbox" className="mt-0.5" defaultChecked onChange={(e) => (withData = e.target.checked)} />
+            <span>
+              Delete its data: named volumes and the stack folder (including files written to relative paths such as{' '}
+              <code>./data</code>). This cannot be undone.
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              defaultChecked
+              onChange={(e) => (withImages = e.target.checked)}
+            />
+            <span>Delete its images. Images another container or stack still uses are kept.</span>
+          </label>
+        </div>
+      ),
+      confirmLabel: 'Delete stack'
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const r = await api.del<{ removed: { imagesKept: string[] } }>(
+        `/api/stacks/${name}?data=${withData}&images=${withImages}`
+      );
+      const kept = r.removed.imagesKept;
+      toast(
+        kept.length
+          ? `Stack ${name} deleted; kept ${kept.length === 1 ? 'image' : 'images'} still in use: ${kept.join(', ')}`
+          : `Stack ${name} deleted`,
+        'success'
+      );
+      navigate('/stacks');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+      setDeleting(false);
     }
   }
 
@@ -551,6 +607,17 @@ export default function StackDetail() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </Card>
+          <Card title="Delete stack" className="border-rose-900/60 xl:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+              <p className="text-slate-400">
+                Removes the stack from Docker Web UI and everything it left in Docker: containers, networks, and by
+                default its volumes, files and images.
+              </p>
+              <Button variant="danger" onClick={() => void deleteStack()} loading={deleting} disabled={acting}>
+                Delete stack
+              </Button>
             </div>
           </Card>
         </div>

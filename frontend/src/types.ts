@@ -224,6 +224,9 @@ export interface ApiToken {
   expires_at: string | null;
   revoked_at: string | null;
   last_used_at?: string | null;
+  /** AI-agent tokens: who created it, and whether that is the current user. */
+  created_by_email?: string | null;
+  mine?: boolean;
 }
 
 export interface Registry {

@@ -1,12 +1,17 @@
 /**
- * Tools offered to AI agents over MCP. Deliberately limited: agents can inspect everything a global
- * auditor can, and (with an "operate" token) start/stop/restart and deploy, but there are no tools to
- * delete anything, open a shell, or change compose files: with those an agent would effectively be root.
+ * Tools offered to AI agents over MCP. Every call acts with the current rights of the user who created
+ * the token: a stack member's agent sees only their granted stacks (and what belongs to them), exactly as
+ * in the web UI. Deliberately limited even for admins: with an "operate" token agents can start/stop/restart
+ * and deploy, but there are no tools to delete anything, open a shell, or change compose files: with those
+ * an agent would effectively be root.
  */
 import { z } from 'zod';
 import { docker, containerNameFor, portMappings } from '../dockerclient/client';
 import { demux } from '../dockerclient/stream';
-import { listStacks, findStackByName } from '../db/repos/stacks';
+import { listStacksForUser, findStackByName, type GrantLevel, type Stack } from '../db/repos/stacks';
+import type { PublicUser } from '../db/repos/users';
+import { requireStackLevel, stackLevelForUser } from '../auth/guard';
+import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
 import { getJob, latestJobs } from '../db/repos/jobs';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { externalStackAction, getExternal, isOwnContainer, listExternalStacks } from '../routes/externalStacks';
@@ -18,6 +23,9 @@ export type Access = 'read' | 'operate';
 
 export interface ToolContext {
   access: Access;
+  /** The token's creator, with their current role: the token acts with exactly these rights. */
+  user: PublicUser;
+  scope: HostScope;
   /** Token identity, for job attribution and the audit log. */
   actor: { id: number; label: string; ip: string | null };
 }
@@ -33,6 +41,8 @@ interface Tool<S extends z.ZodTypeAny = z.ZodTypeAny> {
   name: string;
   description: string;
   access: Access;
+  /** Only for global roles: stack members cannot do this in the web UI either. */
+  globalOnly?: boolean;
   input: S;
   /** JSON Schema of `input`, as MCP clients expect. */
   inputSchema: Record<string, unknown>;
@@ -59,8 +69,31 @@ async function inspectContainer(ref: string) {
   }
 }
 
-async function readLogs(ref: string, tail: number, since?: string): Promise<string[]> {
+/** A container the caller may see; others look the same as missing, so their names do not leak. */
+async function inspectVisible(ref: string, ctx: ToolContext) {
   const info = await inspectContainer(ref);
+  if (!inScope(ctx.scope, info.Config.Labels)) throw notFound(`No container named or with id '${ref}'`);
+  return info;
+}
+
+/**
+ * The managed stack `name` if the caller holds at least `need` on it; null if there is no managed stack of
+ * that name. A stack the caller has no grant on is reported as missing.
+ */
+async function managedStack(name: string, ctx: ToolContext, need: GrantLevel): Promise<Stack | null> {
+  const stack = await findStackByName(name);
+  if (!stack) return null;
+  if (!(await stackLevelForUser(ctx.user, stack))) throw notFound(`No stack '${name}'`);
+  await requireStackLevel(ctx.user, stack, need);
+  return stack;
+}
+
+/** External (unmanaged) stacks belong to no grant, so only global roles see them. */
+function requireExternalAccess(name: string, ctx: ToolContext): void {
+  if (!ctx.scope.all) throw notFound(`No stack '${name}'`);
+}
+
+async function readLogs(info: Awaited<ReturnType<typeof inspectContainer>>, tail: number, since?: string) {
   const buf = (await docker.getContainer(info.Id).logs({
     stdout: true,
     stderr: true,
@@ -119,8 +152,8 @@ export const TOOLS = [
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
-    run: async () => {
-      const managed = await listStacks();
+    run: async (_args, ctx) => {
+      const managed = await listStacksForUser(ctx.user.id, ctx.scope.all);
       return {
         data: {
           managed: managed.map((s) => ({
@@ -129,7 +162,7 @@ export const TOOLS = [
             last_deployed_at: s.last_deployed_at,
             last_deploy_error: s.last_deploy_error
           })),
-          external: (await listExternalStacks()).map((s) => ({
+          external: (ctx.scope.all ? await listExternalStacks() : []).map((s) => ({
             name: s.name,
             running: s.running,
             containers: s.containers,
@@ -147,8 +180,9 @@ export const TOOLS = [
     access: 'read',
     input: z.object({ name: z.string().min(1) }),
     inputSchema: obj({ name: str('Stack name') }, ['name']),
-    run: async ({ name }) => {
-      const stack = await findStackByName(name);
+    run: async ({ name }, ctx) => {
+      const stack = await managedStack(name, ctx, 'view');
+      if (!stack) requireExternalAccess(name, ctx);
       const containers = await containerStatusesForProject(name);
       if (!stack) {
         const { stack: ext } = await getExternal(name);
@@ -187,8 +221,8 @@ export const TOOLS = [
     inputSchema: obj({ stack: str('Managed stack name'), job_id: { type: 'integer', description: 'Deploy job id' } }, [
       'stack'
     ]),
-    run: async ({ stack: name, job_id }) => {
-      const stack = await findStackByName(name);
+    run: async ({ stack: name, job_id }, ctx) => {
+      const stack = await managedStack(name, ctx, 'view');
       if (!stack) throw notFound(`No managed stack '${name}'`);
       const id = job_id ?? (await latestJobs(stack.id, 1))[0]?.id;
       if (!id) return { data: { message: 'This stack has not been deployed yet' } };
@@ -207,8 +241,8 @@ export const TOOLS = [
     access: 'read',
     input: z.object({ filter: z.string().optional() }),
     inputSchema: obj({ filter: str('Only containers whose name, image or stack contains this text') }),
-    run: async ({ filter }) => {
-      const all = (await docker.listContainers({ all: true })).map(summarizeContainer);
+    run: async ({ filter }, ctx) => {
+      const all = (await visibleContainers(ctx.scope)).map(summarizeContainer);
       const f = filter?.toLowerCase();
       return {
         data: f ? all.filter((c) => [c.name, c.image, c.stack ?? ''].some((v) => v.toLowerCase().includes(f))) : all
@@ -222,8 +256,8 @@ export const TOOLS = [
     access: 'read',
     input: z.object({ container: z.string().min(1) }),
     inputSchema: obj({ container: str('Container name or id') }, ['container']),
-    run: async ({ container }) => {
-      const i = await inspectContainer(container);
+    run: async ({ container }, ctx) => {
+      const i = await inspectVisible(container, ctx);
       return {
         data: {
           id: i.Id.slice(0, 12),
@@ -272,7 +306,9 @@ export const TOOLS = [
       },
       ['container']
     ),
-    run: async ({ container, tail, since }) => ({ data: await readLogs(container, tail, since) })
+    run: async ({ container, tail, since }, ctx) => ({
+      data: await readLogs(await inspectVisible(container, ctx), tail, since)
+    })
   }),
   tool({
     name: 'list_images',
@@ -280,16 +316,22 @@ export const TOOLS = [
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
-    run: async () => {
-      const [images, containers] = await Promise.all([docker.listImages(), docker.listContainers({ all: true })]);
+    run: async (_args, ctx) => {
+      const [images, containers, refs] = await Promise.all([
+        docker.listImages(),
+        visibleContainers(ctx.scope),
+        visibleRefs(ctx.scope)
+      ]);
       return {
-        data: images.map((im) => ({
-          id: im.Id.replace('sha256:', '').slice(0, 12),
-          tags: im.RepoTags ?? [],
-          size_mb: Math.round(im.Size / 1e6),
-          created: new Date(im.Created * 1000).toISOString(),
-          containers: containers.filter((c) => c.ImageID === im.Id).length
-        }))
+        data: images
+          .filter((im) => !refs || refs.images.has(im.Id))
+          .map((im) => ({
+            id: im.Id.replace('sha256:', '').slice(0, 12),
+            tags: im.RepoTags ?? [],
+            size_mb: Math.round(im.Size / 1e6),
+            created: new Date(im.Created * 1000).toISOString(),
+            containers: containers.filter((c) => c.ImageID === im.Id).length
+          }))
       };
     }
   }),
@@ -299,16 +341,22 @@ export const TOOLS = [
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
-    run: async () => {
-      const [{ Volumes }, containers] = await Promise.all([docker.listVolumes(), docker.listContainers({ all: true })]);
+    run: async (_args, ctx) => {
+      const [{ Volumes }, containers, refs] = await Promise.all([
+        docker.listVolumes(),
+        visibleContainers(ctx.scope),
+        visibleRefs(ctx.scope)
+      ]);
       return {
-        data: (Volumes ?? []).map((v) => ({
-          name: v.Name,
-          driver: v.Driver,
-          used_by: containers
-            .filter((c) => c.Mounts?.some((m) => m.Name === v.Name))
-            .map((c) => c.Names[0]?.replace(/^\//, ''))
-        }))
+        data: (Volumes ?? [])
+          .filter((v) => !refs || refs.volumes.has(v.Name) || inScope(ctx.scope, v.Labels))
+          .map((v) => ({
+            name: v.Name,
+            driver: v.Driver,
+            used_by: containers
+              .filter((c) => c.Mounts?.some((m) => m.Name === v.Name))
+              .map((c) => c.Names[0]?.replace(/^\//, ''))
+          }))
       };
     }
   }),
@@ -318,31 +366,45 @@ export const TOOLS = [
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
-    run: async () => ({
-      data: (await docker.listNetworks()).map((n) => ({
-        name: n.Name,
-        driver: n.Driver,
-        scope: n.Scope,
-        internal: n.Internal
-      }))
-    })
+    run: async (_args, ctx) => {
+      const [networks, refs] = await Promise.all([docker.listNetworks(), visibleRefs(ctx.scope)]);
+      return {
+        data: networks
+          .filter((n) => !refs || refs.networks.has(n.Id) || inScope(ctx.scope, n.Labels))
+          .map((n) => ({ name: n.Name, driver: n.Driver, scope: n.Scope, internal: n.Internal }))
+      };
+    }
   }),
   tool({
     name: 'system_info',
-    description: 'Docker engine version, operating system, CPU/memory and container counts.',
+    description:
+      'Docker engine version, operating system, CPU/memory, and counts of the containers and images you can see.',
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
-    run: async () => {
+    run: async (_args, ctx) => {
       const i = await docker.info();
+      const host = { docker_version: i.ServerVersion, os: i.OperatingSystem, cpus: i.NCPU };
+      const memory_gb = Math.round((i.MemTotal / 1e9) * 10) / 10;
+      if (ctx.scope.all) {
+        return {
+          data: {
+            ...host,
+            memory_gb,
+            containers: { total: i.Containers, running: i.ContainersRunning, stopped: i.ContainersStopped },
+            images: i.Images
+          }
+        };
+      }
+      // Same as the dashboard for stack members: host basics, counts of their own containers only.
+      const [mine, refs] = await Promise.all([visibleContainers(ctx.scope), visibleRefs(ctx.scope)]);
+      const running = mine.filter((c) => c.State === 'running').length;
       return {
         data: {
-          docker_version: i.ServerVersion,
-          os: i.OperatingSystem,
-          cpus: i.NCPU,
-          memory_gb: Math.round((i.MemTotal / 1e9) * 10) / 10,
-          containers: { total: i.Containers, running: i.ContainersRunning, stopped: i.ContainersStopped },
-          images: i.Images
+          ...host,
+          memory_gb,
+          containers: { total: mine.length, running, stopped: mine.length - running },
+          images: refs?.images.size ?? 0
         }
       };
     }
@@ -351,12 +413,14 @@ export const TOOLS = [
     name: 'container_action',
     description: 'Start, stop or restart a container. Waits until Docker has finished the action.',
     access: 'operate',
+    globalOnly: true,
     input: z.object({ container: z.string().min(1), action: z.enum(['start', 'stop', 'restart']) }),
     inputSchema: obj(
       { container: str('Container name or id'), action: { type: 'string', enum: ['start', 'stop', 'restart'] } },
       ['container', 'action']
     ),
-    run: async ({ container, action }) => {
+    run: async ({ container, action }, ctx) => {
+      if (!ctx.scope.all) throw forbidden('Stack members cannot control single containers; use stack_action');
       const info = await inspectContainer(container);
       if (action !== 'start' && isOwnContainer(info)) throw forbidden('This container runs Docker Web UI itself');
       const name = await containerNameFor(info.Id);
@@ -396,7 +460,8 @@ export const TOOLS = [
       ['stack', 'action']
     ),
     run: async ({ stack: name, action }, ctx) => {
-      const managed = await findStackByName(name);
+      const managed = await managedStack(name, ctx, 'deploy');
+      if (!managed) requireExternalAccess(name, ctx);
       const actor = { type: 'token' as const, id: ctx.actor.id, label: ctx.actor.label, ip: ctx.actor.ip };
       if (managed) {
         if (action === 'start' || action === 'stop' || action === 'restart')

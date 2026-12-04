@@ -156,7 +156,9 @@ export async function bootServer(opts: {
     DATABASE_URL: opts.databaseUrl,
     APP_SECRET: crypto.randomBytes(32).toString('hex'),
     DATA_DIR: dataDir,
-    DOCKER_SOCKET: opts.dockerSocket
+    DOCKER_SOCKET: opts.dockerSocket,
+    // Every test client shares 127.0.0.1, so the whole suite would count against one client's limit.
+    RATE_LIMIT_PER_MINUTE: '100000'
   };
   const tsxCli = path.resolve(__dirname, '..', '..', 'node_modules', '.bin', 'tsx');
   const child = spawn(tsxCli, [path.resolve(__dirname, '..', '..', 'src', 'server.ts')], {

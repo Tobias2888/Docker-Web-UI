@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
+import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
 import type { ExternalStack, StackSummary } from '../types';
 import { Badge, Button, Card, JobStatusPill, Modal, PageHeader, Input, EmptyState, Spinner, toast } from '../ui';
 
@@ -12,6 +13,7 @@ export default function Stacks() {
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
+  const ops = useOps();
 
   async function load() {
     try {
@@ -98,11 +100,17 @@ export default function Stacks() {
                     Open
                   </Button>
                 </Link>
-                {(s.level === 'deploy' || s.level === 'manage') && (
-                  <Link to={`/stacks/${s.name}`}>
-                    <Button className="text-xs">Deploy</Button>
-                  </Link>
+                {(s.level === 'deploy' || s.level === 'manage') && s.has_manifest && (
+                  <Button
+                    className="text-xs"
+                    title="Deploy with the images already on this machine (missing ones are pulled)"
+                    loading={isActive(ops.get(stackKey(s.name)))}
+                    onClick={() => void ops.run(stackDeployOp(s.name, 'up', { onSettled: () => void load() }))}
+                  >
+                    Deploy
+                  </Button>
                 )}
+                <OpInline op={ops.get(stackKey(s.name))} className="ml-auto max-w-[12rem]" />
               </div>
             </Card>
           ))}
@@ -137,6 +145,15 @@ export default function Stacks() {
                 </div>
                 <div className="mb-1 text-xs text-slate-500">{s.services.join(', ') || 'no services'}</div>
                 {s.workingDir && <div className="truncate font-mono text-xs text-slate-600">{s.workingDir}</div>}
+                {isAdmin && !s.self && (
+                  <div className="mt-3">
+                    <Link to={`/stacks/external/${encodeURIComponent(s.name)}?import=1`}>
+                      <Button variant="secondary" className="text-xs">
+                        Import
+                      </Button>
+                    </Link>
+                  </div>
+                )}
               </Card>
             ))}
           </div>

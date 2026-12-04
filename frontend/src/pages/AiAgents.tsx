@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage, timeAgo } from '../api';
+import { useAuth } from '../auth';
 import { confirmDialog } from '../confirm';
-import { Badge, Button, Card, Field, Input, Modal, toast } from '../ui';
+import { Badge, Button, Card, Field, Input, Modal, PageHeader, toast } from '../ui';
 import type { ApiToken } from '../types';
 
 export const isMcpToken = (t: ApiToken) => (t.scopes ?? []).includes('mcp:read');
@@ -48,8 +49,19 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
   );
 }
 
-/** Admin tab: tokens that let AI agents use Docker Web UI through MCP (Model Context Protocol). */
+/** What an agent can reach, in the words of the current user's role. */
+function reachFor(role: string | undefined): string {
+  if (role === 'stack_member')
+    return 'Your agents see only the stacks you have access to, and can deploy or take down only those where you have deploy or manage access.';
+  if (role === 'global_auditor') return 'As an auditor, your agents can read everything but change nothing.';
+  return 'Your agents can see the whole host.';
+}
+
+/** Tokens that let AI agents use Docker Web UI through MCP (Model Context Protocol), for every user. */
 export default function AiAgents() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const canOperate = user?.role !== 'global_auditor';
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<{ name: string; access: Access; expiresAt: string }>({
@@ -63,7 +75,7 @@ export default function AiAgents() {
 
   async function load() {
     try {
-      setTokens((await api.get<{ tokens: ApiToken[] }>('/api/admin/tokens')).tokens.filter(isMcpToken));
+      setTokens((await api.get<{ tokens: ApiToken[] }>('/api/mcp-tokens')).tokens);
     } catch (e) {
       toast(errorMessage(e), 'error');
     }
@@ -78,7 +90,7 @@ export default function AiAgents() {
     if (!form.name.trim()) return;
     setBusy('create');
     try {
-      const r = await api.post<{ token: string; name: string }>('/api/admin/mcp-tokens', {
+      const r = await api.post<{ token: string; name: string }>('/api/mcp-tokens', {
         name: form.name.trim(),
         access: form.access,
         expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null
@@ -103,7 +115,7 @@ export default function AiAgents() {
     if (!ok) return;
     setBusy(`revoke:${t.id}`);
     try {
-      await api.post(`/api/admin/tokens/${t.id}/revoke`);
+      await api.post(`/api/mcp-tokens/${t.id}/revoke`);
       await load();
       toast('Token revoked', 'success');
     } catch (err) {
@@ -125,7 +137,11 @@ export default function AiAgents() {
 
   return (
     <>
-      <Card title="AI agents (MCP)" action={<Button onClick={() => setOpen(true)}>Connect an agent</Button>}>
+      <PageHeader title="AI agents" desc="Connect AI agents such as Claude Code through MCP" />
+      <Card
+        title={isAdmin ? 'All agent tokens' : 'Your agent tokens'}
+        action={<Button onClick={() => setOpen(true)}>Connect an agent</Button>}
+      >
         <p className="mb-4 text-sm text-slate-400">
           Let AI agents such as Claude Code or Claude Desktop inspect and operate Docker through the{' '}
           <span className="text-slate-300">Model Context Protocol</span> at{' '}
@@ -134,7 +150,7 @@ export default function AiAgents() {
           <Link to="/activity" className="text-cyan-400 hover:underline">
             Activity
           </Link>{' '}
-          under the token&apos;s name.
+          under the token&apos;s name. An agent always acts with your current access, never more: {reachFor(user?.role)}
         </p>
         {tokens.length === 0 ? (
           <p className="text-sm text-slate-500">No agents connected yet.</p>
@@ -144,6 +160,7 @@ export default function AiAgents() {
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                 <th className="pb-2">Name</th>
                 <th className="pb-2">Access</th>
+                {isAdmin && <th className="pb-2">Created by</th>}
                 <th className="pb-2">Last used</th>
                 <th className="pb-2">Expires</th>
                 <th className="pb-2 text-right">Actions</th>
@@ -160,6 +177,11 @@ export default function AiAgents() {
                       <Badge tone="cyan">read-only</Badge>
                     )}
                   </td>
+                  {isAdmin && (
+                    <td className="py-2 text-xs text-slate-400">
+                      {t.mine ? 'you' : (t.created_by_email ?? 'deleted user')}
+                    </td>
+                  )}
                   <td className="py-2 text-xs text-slate-500">{t.last_used_at ? timeAgo(t.last_used_at) : 'never'}</td>
                   <td className="py-2 text-xs text-slate-500">
                     {t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never'}
@@ -208,26 +230,28 @@ export default function AiAgents() {
           <div>
             <div className="mb-1.5 text-xs text-slate-400">Access</div>
             <div className="space-y-2">
-              {(Object.keys(ACCESS) as Access[]).map((a) => (
-                <label
-                  key={a}
-                  className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${
-                    form.access === a ? 'border-cyan-500 bg-cyan-500/10' : 'border-slate-700 hover:border-slate-500'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="access"
-                    checked={form.access === a}
-                    onChange={() => setForm({ ...form, access: a })}
-                    className="mt-0.5 accent-cyan-500"
-                  />
-                  <span>
-                    <span className="block font-medium text-slate-100">{ACCESS[a].label}</span>
-                    <span className="block text-xs text-slate-400">{ACCESS[a].desc}</span>
-                  </span>
-                </label>
-              ))}
+              {(Object.keys(ACCESS) as Access[])
+                .filter((a) => a === 'read' || canOperate)
+                .map((a) => (
+                  <label
+                    key={a}
+                    className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${
+                      form.access === a ? 'border-cyan-500 bg-cyan-500/10' : 'border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="access"
+                      checked={form.access === a}
+                      onChange={() => setForm({ ...form, access: a })}
+                      className="mt-0.5 accent-cyan-500"
+                    />
+                    <span>
+                      <span className="block font-medium text-slate-100">{ACCESS[a].label}</span>
+                      <span className="block text-xs text-slate-400">{ACCESS[a].desc}</span>
+                    </span>
+                  </label>
+                ))}
             </div>
           </div>
           <Field label="Expires (optional)">

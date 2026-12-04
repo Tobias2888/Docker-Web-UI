@@ -32,13 +32,16 @@ export function Modal({
   title,
   onClose,
   children,
-  footer
+  footer,
+  wide = false
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  /** Room for editors (e.g. a compose file) instead of a short form. */
+  wide?: boolean;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -53,7 +56,7 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
-        className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+        className={`max-h-[85vh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">

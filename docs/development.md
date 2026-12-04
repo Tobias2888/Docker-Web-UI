@@ -1,0 +1,46 @@
+# Development
+
+## Architecture
+
+| Layer    | Stack |
+|----------|-------|
+| Backend  | Node 22 + TypeScript + Fastify + dockerode + `docker compose` CLI |
+| Frontend | React + Vite + Tailwind CSS v4 + Recharts + xterm.js |
+| DB       | PostgreSQL 17 |
+| Runtime  | Alpine (non-root `dwui` user), docker CLI + compose plugin |
+
+## Running locally
+
+```bash
+# Backend (needs a Postgres; e.g. docker run -e POSTGRES_PASSWORD=dwui -d postgres:17)
+cd backend && npm install && npm run typecheck && npm run selfcheck
+DATABASE_URL=postgres://dwui:dwui@localhost:5432/dwui \
+APP_SECRET=<32-hex> DATA_DIR=/tmp/dwui-data \
+DOCKER_SOCKET=/var/run/docker.sock npm run dev
+
+# Frontend (http://localhost:5173, proxies /api to :3000)
+cd frontend && npm install && npm run dev
+```
+
+## Tests
+
+```bash
+cd backend
+npm run test:unit          # fast, no Docker needed
+npm run test:integration   # needs a Docker daemon; starts its own Postgres and test containers
+```
+
+## Linting & formatting
+
+Both packages use ESLint and Prettier (config in `.prettierrc.json` at the repo root):
+
+```bash
+npm run lint           # ESLint (no `any`, no empty catch blocks, react-hooks rules)
+npm run format         # rewrite files with Prettier
+npm run format:check   # verify formatting (for CI)
+```
+
+## Container image
+
+`.github/workflows/docker-image.yml` builds the image for amd64 and arm64 on every push to `main` and pushes it
+to `ghcr.io/<owner>/<repo>:latest`. Pull requests only build it.

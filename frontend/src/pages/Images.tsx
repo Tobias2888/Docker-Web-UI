@@ -2,7 +2,19 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, errorMessage, fmtSize, short } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast, EmptyState } from '../ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  InUseBadge,
+  Modal,
+  PageHeader,
+  SortableTh,
+  toast,
+  EmptyState,
+  Spinner
+} from '../ui';
 import { useSort } from '../hooks/useSort';
 import type { ImageSummary } from '../types';
 
@@ -31,6 +43,9 @@ function toRow(im: ImageSummary): Row {
 export default function Images() {
   const { canManage } = usePermissions();
   const [images, setImages] = useState<ImageSummary[]>([]);
+  // Until the first answer, an empty list means "loading", not "none".
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [pullOpen, setPullOpen] = useState(false);
   const [ref, setRef] = useState('');
   /** Latest status line per image reference being pulled. */
@@ -44,8 +59,11 @@ export default function Images() {
   async function load() {
     try {
       setImages(await api.get<ImageSummary[]>('/api/images'));
+      setLoadError('');
     } catch (e) {
-      console.error('Failed to load images:', e);
+      setLoadError(errorMessage(e));
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -131,7 +149,11 @@ export default function Images() {
             ))}
           </div>
         )}
-        {sortedItems.length === 0 ? (
+        {!loaded ? (
+          <Spinner label="Loading images…" />
+        ) : loadError && images.length === 0 ? (
+          <p className="text-sm text-rose-400">{loadError}</p>
+        ) : sortedItems.length === 0 ? (
           <EmptyState title="No images" hint="Pull an image from a registry to get started." />
         ) : (
           <div className="overflow-x-auto">

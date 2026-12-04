@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
+import { usePermissions } from '../auth';
 import { useEvents } from '../ws';
 import { Badge, Button, Card, JobStatusPill, PageHeader, Spinner, Progress } from '../ui';
 import type { ContainerSummary, LiveContainer, StackSummary, StatsMap, StatusResponse, SystemUsage } from '../types';
 
 export default function Dashboard() {
+  const { canViewHost } = usePermissions();
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [sysUsage, setSysUsage] = useState<SystemUsage | null>(null);
   const [stats, setStats] = useState<StatsMap>({});
@@ -14,29 +16,25 @@ export default function Dashboard() {
   const [live, setLive] = useState<Record<string, LiveContainer>>({});
 
   async function load() {
-    try {
-      const [st, ss, cs, su, cstats] = await Promise.all([
-        api.get<StatusResponse>('/api/status'),
-        api.get<{ stacks: StackSummary[] }>('/api/stacks'),
-        api.get<ContainerSummary[]>('/api/containers'),
-        api.get<SystemUsage>('/api/system/usage'),
-        api.get<StatsMap>('/api/containers/stats')
-      ]);
-      setStatus(st);
-      setStacks(ss.stacks);
-      setContainers(cs);
-      setSysUsage(su);
-      setStats(cstats);
-    } catch (e) {
-      console.error('Failed to load dashboard:', e);
-    }
+    // Each panel loads on its own: one failing request must not leave the whole page on its spinner.
+    const settle = <T,>(p: Promise<T>, apply: (v: T) => void, what: string) =>
+      p.then(apply).catch((e: unknown) => console.error(`Failed to load ${what}:`, e));
+    await Promise.all([
+      settle(api.get<StatusResponse>('/api/status'), setStatus, 'Docker status'),
+      settle(api.get<{ stacks: StackSummary[] }>('/api/stacks'), (r) => setStacks(r.stacks), 'stacks'),
+      settle(api.get<ContainerSummary[]>('/api/containers'), setContainers, 'containers'),
+      settle(api.get<StatsMap>('/api/containers/stats'), setStats, 'container stats'),
+      // Disk usage of the whole host: global roles only.
+      canViewHost ? settle(api.get<SystemUsage>('/api/system/usage'), setSysUsage, 'system usage') : undefined
+    ]);
   }
 
   useEffect(() => {
     void load();
     const t = setInterval(() => void load(), 30000);
     return () => clearInterval(t);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canViewHost]);
 
   useEvents((msg) => {
     if (msg.type === 'containers.upsert') setLive((p) => ({ ...p, [msg.data.id]: msg.data }));
@@ -55,7 +53,7 @@ export default function Dashboard() {
     [containers, live]
   );
   const runningNow = merged.filter((c) => c.State === 'running').length;
-  const usage = hostUsage(merged, stats, sysUsage?.info);
+  const usage = hostUsage(merged, stats, sysUsage?.info ?? status?.info);
 
   return (
     <div>
@@ -77,7 +75,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {sysUsage && (
+      {status && (
         <div className="mb-6 grid gap-3 lg:grid-cols-2">
           <Card title="CPU usage">
             <Progress value={usage.cpuHostPct} className="h-3" />

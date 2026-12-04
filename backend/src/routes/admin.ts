@@ -2,19 +2,13 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { hashPassword } from '../lib/crypto';
 import { requireAdmin } from '../auth/guard';
-import { badRequest, notFound, unprocessable } from '../lib/errors';
+import { badRequest, invalidInput, notFound } from '../lib/errors';
 import * as usersRepo from '../db/repos/users';
 import * as tokensRepo from '../db/repos/tokens';
 import { findStackByName } from '../db/repos/stacks';
 import { auditActors, auditUser, listAudit } from '../audit';
-import { MCP_SCOPES } from '../mcp/server';
 import { idParam, parseLimit } from '../lib/params';
 
-const createMcpTokenSchema = z.object({
-  name: z.string().min(1).max(100),
-  access: z.enum(['read', 'operate']),
-  expiresAt: z.string().datetime().nullish()
-});
 const auditQuery = z.object({
   before: z.coerce.number().int().positive().optional(),
   actor: z.string().max(320).optional(),
@@ -64,7 +58,7 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/admin/users', async (req) => {
     const admin = requireAdmin(req);
     const parsed = createUserSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid user input');
+    if (!parsed.success) throw invalidInput('Invalid user input', parsed.error);
     if (await usersRepo.findByEmail(parsed.data.email)) throw badRequest('User with this email already exists');
     const user = await usersRepo.createUser({
       email: parsed.data.email,
@@ -81,7 +75,7 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = idParam.parse(req.params);
     if (id === admin.id) throw badRequest('Cannot edit your own account here; use profile');
     const parsed = updateUserSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid user update');
+    if (!parsed.success) throw invalidInput('Invalid user update', parsed.error);
     const current = await usersRepo.findById(id);
     if (!current) throw notFound('User not found');
     const { password, ...fields } = parsed.data;
@@ -119,7 +113,7 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/admin/tokens', async (req) => {
     const admin = requireAdmin(req);
     const parsed = createTokenSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid token input');
+    if (!parsed.success) throw invalidInput('Invalid token input', parsed.error);
     const stack = await findStackByName(parsed.data.stackName);
     if (!stack) throw notFound('Stack not found');
     const { plain, hash } = tokensRepo.newTokenPair();
@@ -139,32 +133,6 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
       detail: { stack: parsed.data.stackName, scopes: parsed.data.scopes }
     });
     return { token: plain, name: parsed.data.name, scopes: parsed.data.scopes, stack: stack.name, expiresAt };
-  });
-
-  // Tokens for AI agents using the MCP endpoint (/mcp). Not bound to a stack; they act with the creating
-  // admin's current role, read-only unless `operate` is chosen.
-  app.post('/api/admin/mcp-tokens', async (req) => {
-    const admin = requireAdmin(req);
-    const parsed = createMcpTokenSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid token input');
-    const { plain, hash } = tokensRepo.newTokenPair();
-    const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
-    const scopes = parsed.data.access === 'operate' ? [MCP_SCOPES.read, MCP_SCOPES.operate] : [MCP_SCOPES.read];
-    await tokensRepo.createToken({
-      name: parsed.data.name,
-      tokenHash: hash,
-      createdBy: admin.id,
-      stackId: null,
-      scopes,
-      expiresAt
-    });
-    await auditUser(req, admin, {
-      action: 'token.create',
-      resource: 'token',
-      resourceId: parsed.data.name,
-      detail: { kind: 'mcp', access: parsed.data.access }
-    });
-    return { token: plain, name: parsed.data.name, access: parsed.data.access, expiresAt };
   });
 
   app.post('/api/admin/tokens/:id/revoke', async (req) => {

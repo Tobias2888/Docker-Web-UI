@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import ImportStackModal from './ImportStack';
 import { api, containerDisplayStatus, containerStatusTone, errorMessage, isRunningStatus } from '../api';
 import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
@@ -23,7 +24,10 @@ const MAX_LINES = 500;
 /** Read-mostly view of a compose project that was created outside this app. */
 export default function ExternalStackDetail() {
   const { name = '' } = useParams();
-  const { canManage, canViewHost } = usePermissions();
+  const { canManage, canViewHost, isAdmin } = usePermissions();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const importOpen = searchParams.get('import') === '1';
+  const setImportOpen = (open: boolean) => setSearchParams(open ? { import: '1' } : {}, { replace: true });
   const [stack, setStack] = useState<ExternalStack | null>(null);
   const [containers, setContainers] = useState<StackContainer[]>([]);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -95,12 +99,20 @@ export default function ExternalStackDetail() {
 
   return (
     <div className="space-y-4">
+      {isAdmin && !stack.self && (
+        <ImportStackModal name={stack.name} open={importOpen} onClose={() => setImportOpen(false)} />
+      )}
       <PageHeader
         title={stack.name}
         desc={`${stack.running}/${stack.containers} containers running · services: ${stack.services.join(', ') || '—'}`}
         action={
           canManage && (
             <div className="flex gap-2">
+              {isAdmin && !stack.self && (
+                <Button onClick={() => setImportOpen(true)} title="Turn it into a stack managed by Docker Web UI">
+                  Import
+                </Button>
+              )}
               <Button
                 variant="success"
                 onClick={() => runStack('start')}

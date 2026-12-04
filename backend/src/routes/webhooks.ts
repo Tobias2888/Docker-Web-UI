@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAdmin } from '../auth/guard';
-import { unprocessable, notFound } from '../lib/errors';
+import { invalidInput, notFound } from '../lib/errors';
 import { encryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import * as inboundRepo from '../db/repos/webhooks';
@@ -83,7 +83,7 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
   app.post('/api/webhooks/inbound', async (req) => {
     const admin = requireAdmin(req);
     const parsed = inboundCreateSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid inbound webhook');
+    if (!parsed.success) throw invalidInput('Invalid inbound webhook', parsed.error);
     const stack = await findStackByName(parsed.data.stackName);
     if (!stack) throw notFound('Stack not found');
     let secretHash: string | null = null;
@@ -109,7 +109,7 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
     const admin = requireAdmin(req);
     const { id } = idParam.parse(req.params);
     const parsed = inboundUpdateSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid inbound webhook update');
+    if (!parsed.success) throw invalidInput('Invalid inbound webhook update', parsed.error);
     const existing = await inboundRepo.getInbound(id);
     const { name, enabled, config: cfg, secret } = parsed.data;
     await inboundRepo.updateInbound(id, {
@@ -139,7 +139,7 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
   app.post('/api/webhooks/outbound', async (req) => {
     const admin = requireAdmin(req);
     const parsed = outboundCreateSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid outbound webhook');
+    if (!parsed.success) throw invalidInput('Invalid outbound webhook', parsed.error);
     const hook = await outboundRepo.createOutbound({
       name: parsed.data.name,
       targetType: parsed.data.targetType,
@@ -160,7 +160,7 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
     const admin = requireAdmin(req);
     const { id } = idParam.parse(req.params);
     const parsed = outboundUpdateSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid outbound webhook update');
+    if (!parsed.success) throw invalidInput('Invalid outbound webhook update', parsed.error);
     const patch: Partial<OutboundWebhook> = {
       name: parsed.data.name,
       url: parsed.data.url,

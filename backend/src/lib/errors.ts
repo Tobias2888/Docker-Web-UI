@@ -1,3 +1,5 @@
+import type { ZodError } from 'zod';
+
 export class AppError extends Error {
   readonly status: number;
   readonly code: string;
@@ -26,3 +28,12 @@ export const conflict = (message = 'Conflict', code = 'CONFLICT') => new AppErro
 export const tooMany = (message = 'Too many attempts', code = 'RATE_LIMITED') => new AppError(429, code, message);
 export const unprocessable = (message = 'Unprocessable content', code = 'UNPROCESSABLE') =>
   new AppError(422, code, message);
+
+/** Zod issues as one readable line, e.g. "password: String must contain at least 12 character(s)". */
+export function describeIssues(error: ZodError): string {
+  return error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
+}
+
+/** 422 for a body that failed validation, naming what was wrong instead of only that something was. */
+export const invalidInput = (label: string, error: ZodError) =>
+  new AppError(422, 'UNPROCESSABLE', `${label}: ${describeIssues(error)}`);

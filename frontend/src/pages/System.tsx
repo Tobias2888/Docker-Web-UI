@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, PageHeader, Spinner, Progress, Input } from '../ui';
+import { Badge, Button, Card, NotAdmin, PageHeader, Spinner, Progress, Input } from '../ui';
 import type { ContainerSummary, StatsMap, SystemUsage } from '../types';
 
 export default function System() {
-  const { canManage } = usePermissions();
+  const { canManage, canViewHost } = usePermissions();
   const [usage, setUsage] = useState<SystemUsage | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
   const [stats, setStats] = useState<StatsMap>({});
@@ -14,6 +14,7 @@ export default function System() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   async function load() {
+    if (!canViewHost) return;
     try {
       const [u, cs, s] = await Promise.all([
         api.get<SystemUsage>('/api/system/usage'),
@@ -33,8 +34,10 @@ export default function System() {
     void load();
     const t = setInterval(() => void load(), 5000);
     return () => clearInterval(t);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canViewHost]);
 
+  if (!canViewHost) return <NotAdmin />;
   if (!usage) return <Spinner label="Loading system usage…" />;
 
   const host = hostUsage(containers, stats, usage.info);

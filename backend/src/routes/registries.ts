@@ -6,7 +6,7 @@ import { config } from '../config';
 import * as registriesRepo from '../db/repos/registries';
 import { listStacks } from '../db/repos/stacks';
 import { requireAdmin } from '../auth/guard';
-import { unprocessable } from '../lib/errors';
+import { invalidInput, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import * as manager from '../compose/manager';
 import { parseImageRef } from '../safecompose/policy';
@@ -48,7 +48,7 @@ export default async function registryRoutes(app: FastifyInstance): Promise<void
   app.post('/api/registries', async (req) => {
     const admin = requireAdmin(req);
     const parsed = createSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid registry input');
+    if (!parsed.success) throw invalidInput('Invalid registry input', parsed.error);
     const tokenEnc = encryptSecret(parsed.data.token, config.appSecret);
     const r = await registriesRepo.createRegistry({
       name: parsed.data.name,
@@ -66,7 +66,7 @@ export default async function registryRoutes(app: FastifyInstance): Promise<void
     const admin = requireAdmin(req);
     const { id } = idParam.parse(req.params);
     const parsed = updateSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid registry update');
+    if (!parsed.success) throw invalidInput('Invalid registry update', parsed.error);
     const { token, ...fields } = parsed.data;
     await registriesRepo.updateRegistry(id, {
       ...fields,

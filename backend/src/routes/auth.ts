@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { badRequest, conflict, tooMany, unauthorized, unprocessable } from '../lib/errors';
+import { badRequest, conflict, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
 import { hashPassword, verifyPassword, hashToken } from '../lib/crypto';
 import * as usersRepo from '../db/repos/users';
 import * as sessionsRepo from '../db/repos/sessions';
@@ -42,7 +42,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/auth/setup', async (req, reply) => {
     const parsed = setupSchema.safeParse(req.body);
-    if (!parsed.success) throw unprocessable('Invalid setup input');
+    if (!parsed.success) throw invalidInput('Invalid setup input', parsed.error);
     const count = await usersRepo.countUsers();
     if (count > 0) throw conflict('Setup already completed');
     const hash = hashPassword(parsed.data.password);
@@ -129,7 +129,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/auth/change-password', async (req) => {
     const u = requireUser(req);
     const parsed = changePasswordSchema.safeParse(req.body);
-    if (!parsed.success) throw badRequest('Invalid input');
+    if (!parsed.success) throw invalidInput('Invalid input', parsed.error);
     const full = await usersRepo.findById(u.id);
     if (!full) throw unprocessable('User not found');
     if (!verifyPassword(parsed.data.currentPassword, full.password_hash))

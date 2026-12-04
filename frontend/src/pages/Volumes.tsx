@@ -2,13 +2,16 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage, fmtSize } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast } from '../ui';
+import { Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast, Spinner } from '../ui';
 import { useSort } from '../hooks/useSort';
 import type { VolumeSummary } from '../types';
 
 export default function Volumes() {
   const { canManage } = usePermissions();
   const [volumes, setVolumes] = useState<VolumeSummary[]>([]);
+  // Until the first answer, an empty list means "loading", not "none".
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
@@ -18,8 +21,11 @@ export default function Volumes() {
   async function load() {
     try {
       setVolumes(await api.get<VolumeSummary[]>('/api/volumes'));
+      setLoadError('');
     } catch (e) {
-      console.error('Failed to load volumes:', e);
+      setLoadError(errorMessage(e));
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -73,7 +79,11 @@ export default function Volumes() {
         action={canManage ? <Button onClick={() => setOpen(true)}>Create volume</Button> : undefined}
       />
       <Card>
-        {volumes.length === 0 ? (
+        {!loaded ? (
+          <Spinner label="Loading volumes…" />
+        ) : loadError && volumes.length === 0 ? (
+          <p className="text-sm text-rose-400">{loadError}</p>
+        ) : volumes.length === 0 ? (
           <p className="text-sm text-slate-500">No volumes.</p>
         ) : (
           <table className="w-full text-sm">

@@ -3,16 +3,18 @@
  * answering JSON-RPC with plain JSON (no server-initiated messages, so no SSE stream is needed).
  *
  * Auth: `Authorization: Bearer <token>` with an AI-agent token (scope `mcp:read`, optionally `mcp:operate`).
- * The token acts with the current role of the admin who created it, never with more.
+ * The token acts with the current role and stack grants of the user who created it, never with more:
+ * a stack member's agent sees only their granted stacks, an auditor's agent can only read.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { audit } from '../audit';
 import { hashToken } from '../lib/crypto';
-import { AppError } from '../lib/errors';
+import { AppError, describeIssues } from '../lib/errors';
 import * as tokensRepo from '../db/repos/tokens';
 import * as usersRepo from '../db/repos/users';
-import { TOOLS, type Access, type ToolContext, type ToolResult } from './tools';
+import { scopeForUser } from '../auth/scope';
+import { TOOLS, type Access, type AnyTool, type ToolContext, type ToolResult } from './tools';
 
 export const MCP_SCOPES = { read: 'mcp:read', operate: 'mcp:operate' } as const;
 
@@ -41,6 +43,8 @@ const rpcResult = (id: RpcRequest['id'], result: unknown) => ({ jsonrpc: '2.0' a
 interface Caller {
   token: tokensRepo.ApiToken;
   access: Access;
+  /** The token's creator as of this request. */
+  user: usersRepo.PublicUser;
   ip: string;
 }
 
@@ -60,17 +64,25 @@ async function authenticate(req: FastifyRequest, reply: FastifyReply): Promise<C
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return deny(401, 'Token expired');
   const scopes = row.scopes ?? [];
   if (!scopes.includes(MCP_SCOPES.read)) return deny(403, 'This token is not an AI-agent (MCP) token');
-  // The token never has more rights than its creator has now.
+  // The token never has more rights than its creator has now; their role and grants are checked per call.
   const creator = await usersRepo.findById(Number(row.created_by));
-  if (!creator?.is_active || creator.role === 'stack_member' || creator.role === 'global_auditor')
-    return deny(403, 'The admin who created this token can no longer grant this access');
-  const canOperate = creator.role === 'admin' || creator.role === 'global_operator';
+  if (!creator?.is_active) return deny(403, 'The user who created this token is disabled or no longer exists');
+  // Auditors can only read; stack members may operate, limited by their per-stack grants in each tool.
+  const canOperate = creator.role !== 'global_auditor';
   void tokensRepo.markTokenUsed(row.id);
-  return { token: row, access: scopes.includes(MCP_SCOPES.operate) && canOperate ? 'operate' : 'read', ip: req.ip };
+  return {
+    token: row,
+    access: scopes.includes(MCP_SCOPES.operate) && canOperate ? 'operate' : 'read',
+    user: usersRepo.toPublic(creator),
+    ip: req.ip
+  };
 }
 
-function visibleTools(access: Access) {
-  return TOOLS.filter((t) => access === 'operate' || t.access === 'read');
+function visibleTools(caller: Caller): AnyTool[] {
+  const isGlobal = caller.user.role !== 'stack_member';
+  return TOOLS.filter(
+    (t) => (caller.access === 'operate' || t.access === 'read') && (isGlobal || !('globalOnly' in t && t.globalOnly))
+  );
 }
 
 async function callTool(caller: Caller, params: Record<string, unknown> | undefined) {
@@ -79,6 +91,8 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
   if (!tool) throw new RpcFault(-32602, `Unknown tool: ${name}`);
   const ctx: ToolContext = {
     access: caller.access,
+    user: caller.user,
+    scope: await scopeForUser(caller.user),
     actor: { id: Number(caller.token.id), label: caller.token.name, ip: caller.ip }
   };
   const base = { actorType: 'token' as const, actorId: ctx.actor.id, actorLabel: ctx.actor.label, ip: caller.ip };
@@ -114,7 +128,7 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
   } catch (err) {
     const message =
       err instanceof ZodError
-        ? `Invalid arguments: ${err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
+        ? `Invalid arguments: ${describeIssues(err)}`
         : err instanceof AppError || err instanceof Error
           ? err.message
           : String(err);
@@ -152,7 +166,7 @@ async function handle(caller: Caller, msg: RpcRequest): Promise<unknown> {
       return {};
     case 'tools/list':
       return {
-        tools: visibleTools(caller.access).map((t) => ({
+        tools: visibleTools(caller).map((t) => ({
           name: t.name,
           description: t.description,
           inputSchema: t.inputSchema,
