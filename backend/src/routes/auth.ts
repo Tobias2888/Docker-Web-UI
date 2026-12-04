@@ -4,7 +4,12 @@ import { badRequest, conflict, invalidInput, tooMany, unauthorized, unprocessabl
 import { hashPassword, verifyPassword, hashToken } from '../lib/crypto';
 import * as usersRepo from '../db/repos/users';
 import * as sessionsRepo from '../db/repos/sessions';
-import { createSessionForUser, clearSessionCookie, sessionTokenFromRequest } from '../auth/session';
+import {
+  assertCookieCanBeStored,
+  createSessionForUser,
+  clearSessionCookie,
+  sessionTokenFromRequest
+} from '../auth/session';
 import { requireUser } from '../auth/guard';
 import { levelForUser, listStacks } from '../db/repos/stacks';
 import { audit, auditUser } from '../audit';
@@ -41,6 +46,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/auth/setup', async (req, reply) => {
+    assertCookieCanBeStored(req);
     const parsed = setupSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid setup input', parsed.error);
     const count = await usersRepo.countUsers();
@@ -58,6 +64,8 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/auth/login', async (req, reply) => {
+    // Before the password check: a sign-in that cannot stick should not count as an attempt either.
+    assertCookieCanBeStored(req);
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid credentials');
     const { email, password } = parsed.data;

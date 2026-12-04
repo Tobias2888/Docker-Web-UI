@@ -3,11 +3,40 @@ import { randomToken, hashToken } from '../lib/crypto';
 import * as sessionsRepo from '../db/repos/sessions';
 import { config } from '../config';
 import { findById, toPublic, type PublicUser } from '../db/repos/users';
+import { badRequest } from '../lib/errors';
 
 declare module 'fastify' {
   interface FastifyRequest {
     authUser?: PublicUser;
     authSessionId?: number;
+  }
+}
+
+/**
+ * With COOKIE_SECURE the session cookie is HTTPS-only, and a browser on a plain-HTTP page silently drops
+ * it: the sign-in seems to work, and the next request lands back on the login page. The browser's Origin
+ * header tells the page's scheme (also behind a proxy), so refuse up front with an explanation instead.
+ * Browsers accept HTTPS-only cookies on http://localhost, so that stays allowed.
+ */
+export function assertCookieCanBeStored(req: FastifyRequest): void {
+  if (!config.cookieSecure) return;
+  const origin = req.headers.origin;
+  if (!origin) return;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return;
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const localhost = host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '::1';
+  if (url.protocol === 'http:' && !localhost) {
+    throw badRequest(
+      'This page was opened over HTTP, but sign-in cookies are only sent over HTTPS (COOKIE_SECURE=true), ' +
+        'so you would be signed out again at once. Open it over HTTPS, or set COOKIE_SECURE=false in the ' +
+        "server's .env and restart it.",
+      'COOKIE_NEEDS_HTTPS'
+    );
   }
 }
 
