@@ -75,7 +75,11 @@ export async function buildApp(): Promise<FastifyInstance> {
         connectSrc: ["'self'", 'ws:', 'wss:'],
         workerSrc: ["'self'", 'blob:'],
         frameAncestors: ["'none'"],
-        formAction: ["'self'"]
+        formAction: ["'self'"],
+        // Helmet adds this by default. It makes browsers fetch every script and stylesheet over https://,
+        // so the UI stays blank when served over plain HTTP on anything but localhost. All resources are
+        // same-origin, so behind an HTTPS proxy it adds nothing.
+        upgradeInsecureRequests: null
       }
     },
     crossOriginResourcePolicy: { policy: 'same-site' }

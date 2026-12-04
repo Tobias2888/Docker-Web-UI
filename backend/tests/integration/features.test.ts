@@ -132,6 +132,13 @@ describe('docker-web-ui integration', () => {
   });
 
   describe('setup & authentication', () => {
+    it('sends a CSP that works over plain HTTP', async () => {
+      const csp = (await fetch(`${server.url}/api/auth/setup-required`)).headers.get('content-security-policy') ?? '';
+      expect(csp).toContain("script-src 'self'");
+      // Would make browsers load the UI's assets over https:// when it is served over http:// on a LAN address.
+      expect(csp).not.toContain('upgrade-insecure-requests');
+    });
+
     it('reports setup required on a fresh database', async () => {
       await expectStatus(admin, 'GET', '/api/auth/setup-required', 200);
       const r = await admin.get('/api/auth/setup-required');
