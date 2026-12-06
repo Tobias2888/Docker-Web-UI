@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, Select, toast } from '../ui';
+import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
 import type { InboundHook, InboundKind, OutboundHook, OutboundTarget, StackSummary } from '../types';
 
 type Direction = 'inbound' | 'outbound';
@@ -29,7 +29,7 @@ const EMPTY_FORM: HookForm = {
   targetType: 'generic',
   url: '',
   signingSecret: '',
-  events: 'deploy.failed,scheduled.redeploy',
+  events: 'deploy.failed,container.unhealthy,container.crashed',
   headers: ''
 };
 
@@ -43,10 +43,29 @@ function parseJsonField(label: string, value: string): Record<string, unknown> |
   }
 }
 
-function inboundUrl(h: InboundHook): string {
+/** Events the server emits (keep in sync with EVENTS in backend notifications/dispatch.ts). */
+const EVENTS = [
+  'deploy.started',
+  'deploy.succeeded',
+  'deploy.failed',
+  'deploy.skipped',
+  'container.unhealthy',
+  'container.crashed',
+  'test'
+];
+
+function inboundUrl(h: Pick<InboundHook, 'kind' | 'stack_name'>): string {
   if (h.kind === 'github') return `${location.origin}/api/v1/webhooks/github`;
-  if (h.kind === 'dockerhub') return `${location.origin}/api/v1/webhooks/dockerhub`;
-  return `${location.origin}/api/v1/webhooks/deploy/${h.stack_name}?token=<secret>`;
+  if (h.kind === 'dockerhub') return `${location.origin}/api/v1/webhooks/dockerhub?token=<token>`;
+  return `${location.origin}/api/v1/webhooks/deploy/${h.stack_name}`;
+}
+
+/** Shown once after creating an inbound hook whose secret or token the server generated. */
+interface Created {
+  kind: InboundKind;
+  stackName: string;
+  secret?: string;
+  token?: string;
 }
 
 export default function Webhooks() {
@@ -58,6 +77,7 @@ export default function Webhooks() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<HookForm>(EMPTY_FORM);
   const [busy, setBusy] = useState('');
+  const [created, setCreated] = useState<Created | null>(null);
 
   const set = <K extends keyof HookForm>(key: K, value: HookForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -85,13 +105,14 @@ export default function Webhooks() {
     setBusy('create');
     try {
       if (tab === 'inbound') {
-        await api.post('/api/webhooks/inbound', {
+        const r = await api.post<{ secret?: string; token?: string }>('/api/webhooks/inbound', {
           kind: form.kind,
           name: form.name,
           stackName: form.stackName,
           secret: form.secret || undefined,
           config: parseJsonField('Config', form.config)
         });
+        if (r.secret || r.token) setCreated({ kind: form.kind, stackName: form.stackName, ...r });
       } else {
         await api.post('/api/webhooks/outbound', {
           name: form.name,
@@ -340,14 +361,27 @@ export default function Webhooks() {
                   ))}
                 </Select>
               </Field>
-              <Field label="Webhook secret (GitHub: HMAC, generic: URL token)">
-                <Input value={form.secret} onChange={(e) => set('secret', e.target.value)} className="w-full" />
-              </Field>
+              {form.kind !== 'dockerhub' && (
+                <Field label="Secret (min 16; leave empty to generate one)">
+                  <PasswordInput
+                    value={form.secret}
+                    onChange={(e) => set('secret', e.target.value)}
+                    className="w-full"
+                    autoComplete="off"
+                  />
+                </Field>
+              )}
               <Field label="Config (JSON)">
                 <Input
                   value={form.config}
                   onChange={(e) => set('config', e.target.value)}
-                  placeholder={form.kind === 'dockerhub' ? '{"repo":"org/image","token":"…"}' : '{"branch":"main"}'}
+                  placeholder={
+                    form.kind === 'dockerhub'
+                      ? '{"repo":"org/image"}  (token is generated if not set)'
+                      : form.kind === 'github'
+                        ? '{"branch":"main"}'
+                        : '{"env":{"KEY":"value"}}'
+                  }
                   className="w-full font-mono"
                 />
               </Field>
@@ -373,16 +407,20 @@ export default function Webhooks() {
               <Field label="URL">
                 <Input value={form.url} onChange={(e) => set('url', e.target.value)} className="w-full" />
               </Field>
-              <Field label="Signing secret">
-                <Input
-                  value={form.signingSecret}
-                  onChange={(e) => set('signingSecret', e.target.value)}
-                  className="w-full"
-                />
-              </Field>
-              <Field label="Events (comma separated)">
+              {form.targetType === 'generic' && (
+                <Field label="Signing secret (optional, min 16)">
+                  <PasswordInput
+                    value={form.signingSecret}
+                    onChange={(e) => set('signingSecret', e.target.value)}
+                    className="w-full"
+                    autoComplete="off"
+                  />
+                </Field>
+              )}
+              <Field label="Events (comma separated, or *)">
                 <Input value={form.events} onChange={(e) => set('events', e.target.value)} className="w-full" />
               </Field>
+              <p className="-mt-2 text-xs text-slate-500">Available: {EVENTS.join(', ')}</p>
               <Field label="Headers (JSON)">
                 <Input
                   value={form.headers}
@@ -393,6 +431,31 @@ export default function Webhooks() {
             </>
           )}
         </form>
+      </Modal>
+
+      <Modal open={!!created} title="Webhook created" onClose={() => setCreated(null)}>
+        {created && (
+          <div className="space-y-3 text-sm">
+            <p className="text-slate-300">Copy this {created.token ? 'token' : 'secret'} now: it is shown only once.</p>
+            <div className="break-all rounded bg-slate-950 px-3 py-2 font-mono text-xs text-cyan-300">
+              {created.token ?? created.secret}
+            </div>
+            <p className="text-slate-400">
+              {created.kind === 'github' &&
+                'In the GitHub repository: Settings → Webhooks → Add webhook, content type application/json, with this secret and the URL:'}
+              {created.kind === 'dockerhub' && 'In Docker Hub: repository → Webhooks, with this URL (token included):'}
+              {created.kind === 'generic' && 'Call this URL with POST and the header X-Stack-Token: <secret>:'}
+            </p>
+            <div className="break-all rounded bg-slate-950 px-3 py-2 font-mono text-xs text-cyan-300">
+              {created.kind === 'dockerhub'
+                ? inboundUrl({ kind: 'dockerhub', stack_name: created.stackName }).replace(
+                    '<token>',
+                    created.token ?? ''
+                  )
+                : inboundUrl({ kind: created.kind, stack_name: created.stackName })}
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

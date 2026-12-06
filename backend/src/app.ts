@@ -10,6 +10,7 @@ import websocket from '@fastify/websocket';
 import { AppError, describeIssues, tooMany } from './lib/errors';
 import { pingDb } from './db/pool';
 import { config } from './config';
+import { redactUrl } from './lib/redact';
 import contextPlugin from './plugins/context';
 import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
@@ -58,6 +59,16 @@ export async function buildApp(): Promise<FastifyInstance> {
       redact: {
         paths: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-stack-token"]'],
         censor: '[REDACTED]'
+      },
+      serializers: {
+        // Like Fastify's default, but webhook tokens passed as ?token= must not end up in the logs.
+        req: (req) => ({
+          method: req.method,
+          url: redactUrl(req.url),
+          host: req.host,
+          remoteAddress: req.ip,
+          remotePort: req.socket?.remotePort
+        })
       }
     },
     trustProxy: config.trustProxy > 0 ? String(config.trustProxy) : false,

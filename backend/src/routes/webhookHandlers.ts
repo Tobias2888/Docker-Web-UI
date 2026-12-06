@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { decryptSecret, hmacVerify, timingSafeEqual } from '../lib/crypto';
 import { config } from '../config';
-import { unauthorized } from '../lib/errors';
+import { badRequest, errorMessage, unauthorized } from '../lib/errors';
 import * as inboundRepo from '../db/repos/webhooks';
 import type { InboundWebhook } from '../db/repos/webhooks';
 import { getStackByName } from '../db/repos/stacks';
@@ -26,6 +26,14 @@ export interface DockerHubPayload {
 }
 
 const tokenQuery = z.object({ token: z.string().optional() });
+
+/** A Docker image tag: what may be injected as IMAGE_TAG (it ends up in the stack's .env). */
+const IMAGE_TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+export const isValidImageTag = (tag: string) => IMAGE_TAG_RE.test(tag);
+
+/** Outcome of one hook's deploy: started, or why not (already deploying, invalid compose file, …). */
+export type DeployResult =
+  { stack: string; started: true; jobId: number } | { stack: string; started: false; error: string };
 const nameParam = z.object({ name: z.string().min(1) });
 
 function rawBody(body: unknown): Buffer {
@@ -64,10 +72,9 @@ export default async function webhookHandlers(app: FastifyInstance): Promise<voi
         if (hookMatches(hook, event, raw)) matched.push(hook);
       }
       if (hooks.length > 0 && !verified) throw unauthorized('Invalid webhook signature');
-      for (const hook of matched) {
-        await triggerGithub(hook, event, raw, req.ip);
-      }
-      return { verified, handled: matched.length, event };
+      const results: DeployResult[] = [];
+      for (const hook of matched) results.push(await triggerGithub(hook, event, raw, req.ip));
+      return { verified, handled: matched.length, deployed: results.filter((r) => r.started).length, results, event };
     });
 
     instance.post('/api/v1/webhooks/dockerhub', async (req) => {
@@ -76,27 +83,31 @@ export default async function webhookHandlers(app: FastifyInstance): Promise<voi
       const queryToken = tokenQuery.parse(req.query).token ?? '';
       const bodyToken = String(payload.push_data?.token ?? payload.token ?? '');
       const matched = hooks.filter((hook) => hookMatchesDockerHub(hook, payload, queryToken || bodyToken));
+      if (hooks.length > 0 && matched.length === 0 && !(queryToken || bodyToken)) throw unauthorized('Missing token');
+      const results: DeployResult[] = [];
       for (const hook of matched) {
-        await triggerDeploy(hook.stack_name ?? String(hook.stack_id), dockerOverrides(hook, payload), req.ip);
+        await inboundRepo.markInboundTriggered(hook.id);
+        results.push(
+          await triggerDeploy(hook.stack_name ?? String(hook.stack_id), dockerOverrides(hook, payload), req.ip)
+        );
       }
-      return { handled: matched.length };
+      return { handled: matched.length, deployed: results.filter((r) => r.started).length, results };
     });
 
     // Generic per-stack deploy webhook
     instance.post('/api/v1/webhooks/deploy/:name', async (req, reply) => {
       const { name } = nameParam.parse(req.params);
-      const hook = (await inboundRepo.listInbound()).find(
-        (h) => h.kind === 'generic' && h.stack_name === name && h.enabled
-      );
-      if (!hook || !hook.secret_hash) {
-        return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'hook not found' } });
-      }
       const provided = String(req.headers['x-stack-token'] ?? tokenQuery.parse(req.query).token ?? '');
-      const expected = decryptSecretSafe(hook.secret_hash);
-      if (!expected || !provided || !timingSafeEqual(provided, expected)) {
-        return reply.code(401).send({ error: { code: 'UNAUTHORIZED', message: 'invalid token' } });
-      }
-      await triggerDeploy(name, hook.config?.env ?? {}, req.ip);
+      // The token is checked against every enabled generic hook of the stack before anything else, so an
+      // unknown stack and a wrong token look the same and do not reveal which stacks have a hook.
+      const hook = provided
+        ? (await inboundRepo.listInbound()).find((h) => {
+            if (h.kind !== 'generic' || h.stack_name !== name || !h.enabled || !h.secret_hash) return false;
+            const expected = decryptSecretSafe(h.secret_hash);
+            return !!expected && timingSafeEqual(provided, expected);
+          })
+        : undefined;
+      if (!hook) return reply.code(401).send({ error: { code: 'UNAUTHORIZED', message: 'invalid token' } });
       await inboundRepo.markInboundTriggered(hook.id);
       await audit({
         actorType: 'system',
@@ -106,12 +117,19 @@ export default async function webhookHandlers(app: FastifyInstance): Promise<voi
         resourceId: name,
         ip: req.ip
       });
-      return { ok: true };
+      const result = await triggerDeploy(name, hook.config?.env ?? {}, req.ip);
+      if (!result.started)
+        return reply.code(409).send({ error: { code: 'DEPLOY_NOT_STARTED', message: result.error } });
+      return { ok: true, jobId: result.jobId };
     });
   });
 }
 
-async function triggerDeploy(stackName: string, envOverride: Record<string, string>, ip: string): Promise<void> {
+async function triggerDeploy(
+  stackName: string,
+  envOverride: Record<string, string>,
+  ip: string
+): Promise<DeployResult> {
   await getStackByName(stackName); // 404s for unknown stacks before anything is audited
   await audit({
     actorType: 'system',
@@ -123,18 +141,27 @@ async function triggerDeploy(stackName: string, envOverride: Record<string, stri
     detail: { envKeys: Object.keys(envOverride) }
   });
   try {
-    await startJob(stackName, 'up', { type: 'system', id: null, label: 'webhook', ip }, { env: envOverride });
-  } catch {
-    // concurrent deploy or validation failure - surfaced in deploy_jobs history
+    const job = await startJob(
+      stackName,
+      'up',
+      { type: 'system', id: null, label: 'webhook', ip },
+      { env: envOverride }
+    );
+    return { stack: stackName, started: true, jobId: job.id };
+  } catch (err) {
+    // Already deploying, invalid compose file, …: startJob audited it; the caller gets the reason.
+    return { stack: stackName, started: false, error: errorMessage(err) };
   }
 }
 
-async function triggerGithub(hook: InboundWebhook, event: string, raw: Buffer, ip: string): Promise<void> {
+async function triggerGithub(hook: InboundWebhook, event: string, raw: Buffer, ip: string): Promise<DeployResult> {
   const payload = parsePayload<GithubPayload>(raw);
   const cfg = hook.config ?? {};
   const envOverride: Record<string, string> = {};
   if (event === 'release' && cfg.injectTagFromRelease !== false && payload.release?.tag_name) {
-    envOverride.IMAGE_TAG = String(payload.release.tag_name);
+    const tag = String(payload.release.tag_name);
+    if (!isValidImageTag(tag)) throw badRequest(`Release tag '${tag.slice(0, 140)}' is not a valid image tag`);
+    envOverride.IMAGE_TAG = tag;
   }
   Object.assign(envOverride, cfg.env ?? {});
   const stackName = hook.stack_name ?? String(hook.stack_id);
@@ -147,7 +174,7 @@ async function triggerGithub(hook: InboundWebhook, event: string, raw: Buffer, i
     resourceId: stackName,
     ip
   });
-  await triggerDeploy(stackName, envOverride, ip);
+  return triggerDeploy(stackName, envOverride, ip);
 }
 
 export function hookMatches(hook: HookConfigOnly, event: string, raw: Buffer): boolean {
@@ -164,11 +191,10 @@ export function hookMatches(hook: HookConfigOnly, event: string, raw: Buffer): b
 
 export function hookMatchesDockerHub(hook: HookConfigOnly, payload: DockerHubPayload, providedToken: string): boolean {
   const cfg = hook.config ?? {};
-  if (cfg.token) {
-    if (!providedToken) return false;
-    const expected = decryptSecretSafe(String(cfg.token));
-    if (expected && !timingSafeEqual(providedToken, expected)) return false;
-  }
+  // Fail closed: a hook without a token, or whose token cannot be decrypted, never matches.
+  if (!cfg.token || !providedToken) return false;
+  const expected = decryptSecretSafe(String(cfg.token));
+  if (!expected || !timingSafeEqual(providedToken, expected)) return false;
   if (cfg.repo) {
     const repoName = String(payload.repository?.repo_name ?? '');
     if (!repoName) return false;
@@ -184,7 +210,10 @@ export function dockerOverrides(hook: HookConfigOnly, payload: DockerHubPayload)
   const cfg = hook.config ?? {};
   const env: Record<string, string> = { ...cfg.env };
   const tag = payload.push_data?.tag;
-  if (tag && cfg.injectImageTag !== false) env.IMAGE_TAG = String(tag);
+  if (tag && cfg.injectImageTag !== false) {
+    if (!isValidImageTag(String(tag))) throw badRequest(`'${String(tag).slice(0, 140)}' is not a valid image tag`);
+    env.IMAGE_TAG = String(tag);
+  }
   return env;
 }
 

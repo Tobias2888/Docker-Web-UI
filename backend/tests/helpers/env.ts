@@ -141,6 +141,8 @@ export interface ServerHandle {
   wsUrl: string;
   pid: number;
   dataDir: string;
+  /** Everything the server wrote to stdout / stderr so far. */
+  logs: () => string;
 }
 
 export async function bootServer(opts: {
@@ -173,7 +175,8 @@ export async function bootServer(opts: {
     url: `http://127.0.0.1:${opts.port}`,
     wsUrl: `ws://127.0.0.1:${opts.port}`,
     pid: child.pid!,
-    dataDir
+    dataDir,
+    logs: () => logs
   };
   const up = await waitFor(90, 1000, async () => {
     try {

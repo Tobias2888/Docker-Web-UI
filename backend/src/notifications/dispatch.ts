@@ -17,12 +17,12 @@ const DEFAULTS: Record<string, string> = {
   'deploy.failed': 'Deploy FAILED for {{stack}}\n{{error}}',
   'container.unhealthy': 'Container {{container}} in stack {{stack}} is unhealthy',
   'container.crashed': 'Container {{container}} in stack {{stack}} crashed/restarted',
-  'container.stopped': 'Container {{container}} in stack {{stack}} stopped unexpectedly',
-  'image.updated': 'New image detected for {{stack}}/{{container}}: {{image}}',
-  'registry.verified': 'Registry {{registry}} verified successfully',
-  'audit.security': 'Security-relevant event: {{action}}',
+  'deploy.skipped': 'Scheduled deploy of {{stack}} skipped: {{reason}}',
   test: 'Test message from Docker Web UI'
 };
+
+/** Events Docker Web UI emits; outbound webhooks subscribe to some of them or to `*`. */
+export const EVENTS = Object.keys(DEFAULTS);
 
 export type EventData = Record<string, unknown>;
 
@@ -52,10 +52,8 @@ function dispatchAsync(hook: OutboundWebhook, event: string, data: EventData): v
 }
 
 export async function dispatch(hook: OutboundWebhook, event: string, data: EventData): Promise<DispatchResult> {
-  const url = safeUrl(hook.url, config.nodeEnv === 'production');
-  if (!url) throw new Error('webhook target URL rejected by SSRF guard');
-
-  const text = renderTemplate(hook.template?.message ?? DEFAULTS[event] ?? `${event}: ${JSON.stringify(data)}`, data);
+  const template = hook.template?.message ?? DEFAULTS[event] ?? `${event}: ${JSON.stringify(data)}`;
+  const text = renderTemplate(template, data, hook.target_type === 'slack' ? escapeSlack : String);
   const snapshot = {
     method: 'POST',
     url: redactHeaders({ url: hook.url }),
@@ -63,22 +61,40 @@ export async function dispatch(hook: OutboundWebhook, event: string, data: Event
     event
   };
   const deliver = await createDelivery({ webhookId: hook.id, event, requestSnapshot: snapshot });
+  if (!safeUrl(hook.url, config.webhookBlockPrivate)) {
+    const reason = config.webhookBlockPrivate
+      ? 'Target URL rejected: only public http(s) URLs without credentials are allowed (WEBHOOK_BLOCK_PRIVATE=true)'
+      : 'Target URL rejected: only http(s) URLs without credentials are allowed, and not link-local addresses';
+    await finalizeDelivery(deliver.id, 'failed', null, reason, 0);
+    return { status: 'failed', responseStatus: null };
+  }
 
   let lastErr = '';
-  const maxAttempts = Math.max(1, hook.retry_count || 1);
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  let lastStatus: number | null = null;
+  // retry_count is the number of retries after the first attempt.
+  const maxAttempts = 1 + Math.max(0, hook.retry_count ?? 0);
+  let attempt = 0;
+  while (++attempt <= maxAttempts) {
+    let wait = 1000 * Math.pow(2, attempt - 1);
     try {
       const res = await sendOnce(hook, event, text, data);
-      if (res >= 400) throw new Error(`HTTP ${res}`);
-      await finalizeDelivery(deliver.id, 'success', res, null, attempt);
-      return { status: 'success', responseStatus: res };
+      lastStatus = res.status;
+      if (res.status < 300) {
+        await finalizeDelivery(deliver.id, 'success', res.status, null, attempt);
+        return { status: 'success', responseStatus: res.status };
+      }
+      lastErr = res.status < 400 ? `HTTP ${res.status} (redirects are not followed)` : `HTTP ${res.status}`;
+      // A client error will not change on retry, except "too many requests" and timeouts.
+      if (res.status < 500 && res.status !== 408 && res.status !== 429) break;
+      if (res.retryAfterMs !== null) wait = res.retryAfterMs;
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
-      if (attempt < maxAttempts) await sleep(1000 * Math.pow(2, attempt - 1));
+      lastStatus = null;
     }
+    if (attempt < maxAttempts) await sleep(Math.min(wait, 60_000));
   }
-  await finalizeDelivery(deliver.id, 'failed', null, lastErr.slice(0, 2000), maxAttempts);
-  return { status: 'failed', responseStatus: null };
+  await finalizeDelivery(deliver.id, 'failed', lastStatus, lastErr.slice(0, 2000), Math.min(attempt, maxAttempts));
+  return { status: 'failed', responseStatus: lastStatus };
 }
 
 export async function testWebhook(id: number): Promise<DispatchResult> {
@@ -86,42 +102,76 @@ export async function testWebhook(id: number): Promise<DispatchResult> {
   return dispatch(hook, 'test', {});
 }
 
-function sendOnce(hook: OutboundWebhook, event: string, text: string, data: EventData): Promise<number> {
-  const t = hook.timeout_ms || 10000;
-  const timeout = AbortSignal.timeout ? AbortSignal.timeout(t) : undefined;
-  const headers: Record<string, string> = {};
-  if (hook.target_type === 'generic') {
-    if (hook.signing_secret_hash) {
-      const secret = decryptSecretSafe(hook.signing_secret_hash);
-      headers['X-Webhook-Signature'] = secret
-        ? hmacSign(secret, JSON.stringify({ event, text, data: redactWebhookData(data) }))
-        : '';
-    }
-  }
-  const extra = hook.headers ?? {};
-  for (const [k, v] of Object.entries(extra)) headers[k] = String(v);
+interface SendResult {
+  status: number;
+  /** From a Retry-After header in seconds, capped later; null if absent. */
+  retryAfterMs: number | null;
+}
 
-  if (hook.target_type === 'discord') {
-    return postJson(hook.url, { content: text }, headers, timeout);
+/** The request body for the hook's target type. */
+function bodyFor(hook: OutboundWebhook, event: string, text: string, data: EventData): { body: string; type: string } {
+  const extra = hook.headers ?? {};
+  switch (hook.target_type) {
+    case 'discord':
+      // No pings: container or stack names must not be able to trigger @everyone or role mentions.
+      return { body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }), type: 'application/json' };
+    case 'slack':
+      return { body: JSON.stringify({ text }), type: 'application/json' };
+    case 'telegram': {
+      const chat = extra['x-telegram-chat-id'] || data.chatId;
+      return {
+        body: JSON.stringify({ text, ...(chat ? { chat_id: String(chat) } : {}) }),
+        type: 'application/json'
+      };
+    }
+    case 'ntfy':
+      return { body: text, type: 'text/plain' };
+    default:
+      return {
+        body: JSON.stringify({
+          event,
+          timestamp: new Date().toISOString(),
+          data: redactWebhookData(data),
+          message: text
+        }),
+        type: 'application/json'
+      };
   }
-  if (hook.target_type === 'slack') {
-    return postJson(hook.url, { text }, headers, timeout);
+}
+
+/**
+ * Signature of a generic webhook: HMAC-SHA256 over `<timestamp>.<body>`, exactly the bytes sent, so the
+ * receiver can verify it and reject old (replayed) deliveries by the timestamp.
+ */
+export function signBody(secret: string, timestamp: string, body: string): string {
+  return `sha256=${hmacSign(secret, `${timestamp}.${body}`)}`;
+}
+
+async function sendOnce(hook: OutboundWebhook, event: string, text: string, data: EventData): Promise<SendResult> {
+  const { body, type } = bodyFor(hook, event, text, data);
+  const headers: Record<string, string> = { 'Content-Type': type };
+  for (const [k, v] of Object.entries(hook.headers ?? {})) {
+    if (k.toLowerCase() !== 'x-telegram-chat-id') headers[k] = String(v);
   }
-  if (hook.target_type === 'telegram') {
-    const body: Record<string, string> = { text };
-    const chat = extra?.['x-telegram-chat-id'] || data.chatId;
-    if (chat) body.chat_id = String(chat);
-    return postJson(hook.url, body, headers, timeout);
+  if (hook.target_type === 'generic' && hook.signing_secret_hash) {
+    const secret = decryptSecretSafe(hook.signing_secret_hash);
+    if (!secret) throw new Error('Signing secret cannot be decrypted (was APP_SECRET changed?)');
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    headers['X-Webhook-Timestamp'] = timestamp;
+    headers['X-Webhook-Signature'] = signBody(secret, timestamp, body);
   }
-  if (hook.target_type === 'ntfy') {
-    return postRaw(hook.url, text, { ...headers, 'Content-Type': 'text/plain' }, timeout);
-  }
-  return postJson(
-    hook.url,
-    { event, timestamp: new Date().toISOString(), data: redactWebhookData(data), message: text },
+  const res = await fetch(hook.url, {
+    method: 'POST',
     headers,
-    timeout
-  );
+    body,
+    // Following redirects would let a target bounce the request somewhere else.
+    redirect: 'manual',
+    signal: AbortSignal.timeout(hook.timeout_ms || 10000)
+  });
+  // Free the connection: the response body is never needed.
+  await res.body?.cancel().catch(() => {});
+  const retryAfter = Number(res.headers.get('retry-after'));
+  return { status: res.status, retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null };
 }
 
 function redactWebhookData(data: EventData): EventData {
@@ -138,37 +188,15 @@ function decryptSecretSafe(enc: string): string | null {
   }
 }
 
-async function postJson(
-  url: string,
-  body: unknown,
-  headers: Record<string, string>,
-  timeout?: AbortSignal
-): Promise<number> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-    signal: timeout
-  });
-  return res.status;
-}
+/** Slack treats <, > and & as markup (<!everyone>, links), so values inserted into a message are escaped. */
+const escapeSlack = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-async function postRaw(
-  url: string,
-  body: string,
-  headers: Record<string, string>,
-  timeout?: AbortSignal
-): Promise<number> {
-  const res = await fetch(url, { method: 'POST', headers, body, signal: timeout });
-  return res.status;
-}
-
-function renderTemplate(template: string, data: EventData): string {
+function renderTemplate(template: string, data: EventData, escape: (v: unknown) => string = String): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_m, key: string) => {
     const parts = key.split('.');
     let v: unknown = data;
     for (const p of parts) v = typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[p] : undefined;
-    return v === undefined || v === null ? '' : String(v);
+    return v === undefined || v === null ? '' : escape(v);
   });
 }
 
@@ -176,7 +204,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export function safeUrl(raw: string, isProduction = config.nodeEnv === 'production'): string {
+export function safeUrl(raw: string, blockPrivate = config.webhookBlockPrivate): string {
   let u: URL;
   try {
     u = new URL(raw);
@@ -185,10 +213,15 @@ export function safeUrl(raw: string, isProduction = config.nodeEnv === 'producti
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
   if (u.username || u.password) return '';
-  if (isProduction) {
-    if (isPrivateHost(u.hostname)) return '';
-  }
+  // Link-local covers cloud metadata endpoints (169.254.169.254); nothing legitimate is served there.
+  if (isLinkLocal(u.hostname)) return '';
+  if (blockPrivate && isPrivateHost(u.hostname)) return '';
   return u.toString();
+}
+
+function isLinkLocal(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return /^169\.254\./.test(h) || h.startsWith('fe80:');
 }
 
 export function isPrivateHost(hostname: string): boolean {

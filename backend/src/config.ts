@@ -21,6 +21,8 @@ export type Config = {
   sessionCookieName: string;
   allowedPortRange: [number, number];
   publicRegistries: string[];
+  /** Refuse outgoing webhooks to private / LAN addresses (off by default: ntfy or Gotify often run on the LAN). */
+  webhookBlockPrivate: boolean;
   isProd: boolean;
 };
 
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       'registry.gitlab.com',
       'public.ecr.aws'
     ],
+    webhookBlockPrivate: env.WEBHOOK_BLOCK_PRIVATE === 'true',
     isProd: env.NODE_ENV === 'production'
   };
 }

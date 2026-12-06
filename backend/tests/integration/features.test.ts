@@ -771,10 +771,34 @@ describe('docker-web-ui integration', () => {
         name: 'dh-alpha',
         stackName: 'alpha',
         secret: 'dh-secret-0123456789',
-        config: { repo: 'acme/app', token: 'dh-token-123' }
+        config: { repo: 'acme/app', token: 'dh-token-0123456789' }
       });
       expect(dh.status).toBe(200);
+      expect(dh.json.token).toBeUndefined(); // given, so not generated
       dockerHubHookId = dh.json.id;
+
+      // Without a secret / token one is generated and returned once.
+      const genAuto = await expectStatus(admin, 'POST', '/api/webhooks/inbound', 200, {
+        kind: 'generic',
+        name: 'gen-auto',
+        stackName: 'alpha'
+      });
+      expect(genAuto.json.secret).toMatch(/^[0-9a-f]{48}$/);
+      const dhAuto = await expectStatus(admin, 'POST', '/api/webhooks/inbound', 200, {
+        kind: 'dockerhub',
+        name: 'dh-auto',
+        stackName: 'alpha',
+        config: { repo: 'other/thing' }
+      });
+      expect(dhAuto.json.token).toMatch(/^[0-9a-f]{48}$/);
+      await expectStatus(admin, 'POST', '/api/webhooks/inbound', 422, {
+        kind: 'dockerhub',
+        name: 'dh-short',
+        stackName: 'alpha',
+        config: { token: 'short' }
+      });
+      await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${genAuto.json.id}`, 200);
+      await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${dhAuto.json.id}`, 200);
 
       const list = await admin.get('/api/webhooks/inbound');
       const ghFromList = list.json.hooks.find((h: any) => h.id === githubHookId);
@@ -807,31 +831,65 @@ describe('docker-web-ui integration', () => {
     it('dockerhub hooks match token & repo', async () => {
       let res = await admin.post('/api/v1/webhooks/dockerhub', {
         repository: { repo_name: 'acme/app' },
-        push_data: { tag: '1.2.0', token: 'dh-token-123' }
+        push_data: { tag: '1.2.0', token: 'dh-token-0123456789' }
       });
       expect(res.status).toBe(200);
       expect(res.json.handled).toBe(1);
       res = await admin.post('/api/v1/webhooks/dockerhub', {
         repository: { repo_name: 'other/app' },
-        push_data: { tag: 'x', token: 'dh-token-123' }
+        push_data: { tag: 'x', token: 'dh-token-0123456789' }
       });
       expect(res.status).toBe(200);
       expect(res.json.handled).toBe(0);
-      res = await admin.post('/api/v1/webhooks/dockerhub?token=dh-token-123', {
+      res = await admin.post('/api/v1/webhooks/dockerhub?token=dh-token-0123456789', {
         repository: { repo_name: 'acme/app' },
         push_data: { tag: '1.2.1' }
       });
       expect(res.json.handled).toBe(1);
+      // No token, a wrong one, or a tag that is not a valid image tag: nothing is deployed.
+      res = await admin.post('/api/v1/webhooks/dockerhub', { repository: { repo_name: 'acme/app' }, push_data: {} });
+      expect(res.status).toBe(401);
+      res = await admin.post('/api/v1/webhooks/dockerhub?token=wrong-token-0123456', {
+        repository: { repo_name: 'acme/app' },
+        push_data: { tag: '1' }
+      });
+      expect(res.json.handled).toBe(0);
+      res = await admin.post('/api/v1/webhooks/dockerhub?token=dh-token-0123456789', {
+        repository: { repo_name: 'acme/app' },
+        push_data: { tag: '1.0\nEVIL=1' }
+      });
+      expect(res.status).toBe(400);
+      // The token in the URL does not end up in the server log.
+      expect(server.logs()).not.toContain('dh-token-0123456789');
     });
 
-    it('generic hooks deploy with a per-hook token', async () => {
+    it('generic hooks deploy with a per-hook token', { timeout: 120000 }, async () => {
       const bad = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, { 'x-stack-token': 'wrong' });
       expect(bad.status).toBe(401);
+      // An unknown stack looks the same as a wrong token.
+      const unknown = await admin.post('/api/v1/webhooks/deploy/nope', undefined, {
+        'x-stack-token': 'gen-secret-0123456789'
+      });
+      expect(unknown.status).toBe(401);
+      // While a deploy is running (started by the hooks above) the caller is told nothing was started.
+      if ((await admin.get('/api/stacks/alpha/status')).json.deploying) {
+        const busy = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, {
+          'x-stack-token': 'gen-secret-0123456789'
+        });
+        expect(busy.status).toBe(409);
+        expect(busy.json.error.code).toBe('DEPLOY_NOT_STARTED');
+      }
+      await waitForCondition(
+        async () => (await admin.get('/api/stacks/alpha/status')).json.deploying === false,
+        90000,
+        500
+      );
       const good = await admin.post('/api/v1/webhooks/deploy/alpha', undefined, {
         'x-stack-token': 'gen-secret-0123456789'
       });
       expect(good.status).toBe(200);
       expect(good.json.ok).toBe(true);
+      expect(good.json.jobId).toBeGreaterThan(0);
       const list = await admin.get('/api/webhooks/inbound');
       expect(list.json.hooks.find((h: any) => h.id === genericHookId).last_triggered_at).toBeTruthy();
     });
@@ -847,7 +905,7 @@ describe('docker-web-ui integration', () => {
 
     let outWebhookId: number;
     let listener: http.Server;
-    const received: Array<{ body: any; headers: http.IncomingHttpHeaders }> = [];
+    const received: Array<{ raw: string; body: any; headers: http.IncomingHttpHeaders }> = [];
 
     it('delivers outbound notifications with an HMAC-signed generic channel', { timeout: 60000 }, async () => {
       const port = await freePort();
@@ -855,7 +913,8 @@ describe('docker-web-ui integration', () => {
         const chunks: Buffer[] = [];
         req.on('data', (c) => chunks.push(c));
         req.on('end', () => {
-          received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), headers: req.headers });
+          const raw = Buffer.concat(chunks).toString();
+          received.push({ raw, body: JSON.parse(raw), headers: req.headers });
           res.writeHead(200);
           res.end('ok');
         });
@@ -879,11 +938,11 @@ describe('docker-web-ui integration', () => {
       const sent = received[0];
       expect(sent.headers['x-webhook-signature']).toBeTruthy();
       expect(sent.body.event).toBe('test');
-      const expected = crypto
-        .createHmac('sha256', 'out-secret-0123456789')
-        .update(JSON.stringify({ event: 'test', text: 'Test message from Docker Web UI', data: {} }))
-        .digest('hex');
-      expect(sent.headers['x-webhook-signature']).toBe(expected);
+      // The signature covers exactly the bytes received, prefixed with the timestamp header.
+      const ts = String(sent.headers['x-webhook-timestamp']);
+      expect(Math.abs(Date.now() / 1000 - Number(ts))).toBeLessThan(60);
+      const expected = crypto.createHmac('sha256', 'out-secret-0123456789').update(`${ts}.${sent.raw}`).digest('hex');
+      expect(sent.headers['x-webhook-signature']).toBe(`sha256=${expected}`);
 
       const test = await admin.post(`/api/webhooks/outbound/${outWebhookId}/test`);
       expect(test.status).toBe(200);

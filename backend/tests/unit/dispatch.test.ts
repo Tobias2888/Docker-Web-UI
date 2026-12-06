@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { safeUrl, isPrivateHost } from '../../src/notifications/dispatch';
+import crypto from 'node:crypto';
+import { safeUrl, isPrivateHost, signBody } from '../../src/notifications/dispatch';
+import { redactUrl } from '../../src/lib/redact';
 
 describe('webhook dispatch SSRF guard', () => {
   it('isPrivateHost flags private and link-local targets', () => {
@@ -26,7 +28,7 @@ describe('webhook dispatch SSRF guard', () => {
     }
   });
 
-  it('safeUrl rejects private/IP-literal targets in production', () => {
+  it('safeUrl rejects private targets when blocking them', () => {
     expect(safeUrl('http://localhost:5000/x', true)).toBe('');
     expect(safeUrl('http://169.254.169.254/latest/meta-data', true)).toBe('');
     expect(safeUrl('http://10.0.0.1/', true)).toBe('');
@@ -36,9 +38,29 @@ describe('webhook dispatch SSRF guard', () => {
     expect(safeUrl('not a url', true)).toBe('');
   });
 
-  it('safeUrl allows local targets outside production and public targets always', () => {
+  it('safeUrl allows LAN targets by default, but never link-local (cloud metadata)', () => {
     expect(safeUrl('http://127.0.0.1:9100/hook', false)).toBe('http://127.0.0.1:9100/hook');
+    expect(safeUrl('http://192.168.1.20:8080/topic', false)).toBe('http://192.168.1.20:8080/topic');
+    expect(safeUrl('http://169.254.169.254/latest/meta-data', false)).toBe('');
+    expect(safeUrl('http://[fe80::1]/', false)).toBe('');
+    expect(safeUrl('http://user:pass@192.168.1.2/', false)).toBe('');
     expect(safeUrl('https://hooks.example.com/abc', true)).toBe('https://hooks.example.com/abc');
     expect(safeUrl('http://8.8.8.8/cb', true)).toBe('http://8.8.8.8/cb');
+  });
+});
+
+describe('webhook signing and log redaction', () => {
+  it('signs the exact body with the timestamp', () => {
+    const body = '{"event":"test"}';
+    const want = crypto.createHmac('sha256', 's3cret').update(`1700000000.${body}`).digest('hex');
+    expect(signBody('s3cret', '1700000000', body)).toBe(`sha256=${want}`);
+    expect(signBody('s3cret', '1700000001', body)).not.toBe(`sha256=${want}`);
+  });
+
+  it('masks credential query parameters in logged URLs', () => {
+    expect(redactUrl('/api/v1/webhooks/deploy/x?token=abc123')).toBe('/api/v1/webhooks/deploy/x?token=[REDACTED]');
+    expect(redactUrl('/h?a=1&token=abc&b=2')).toBe('/h?a=1&token=[REDACTED]&b=2');
+    expect(redactUrl('/h?Secret=x#frag')).toBe('/h?Secret=[REDACTED]#frag');
+    expect(redactUrl('/api/stacks?tokenish=1')).toBe('/api/stacks?tokenish=1');
   });
 });

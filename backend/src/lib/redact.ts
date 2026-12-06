@@ -57,3 +57,11 @@ export function redactDbUrl(url: string): string {
     return url;
   }
 }
+
+/** Query parameters that carry credentials (?token= for webhooks, …), masked wherever URLs are logged. */
+const SECRET_QUERY_RE = /([?&](?:token|secret|key|password|signature|access_token)=)[^&#]*/gi;
+
+/** A request URL with credential query parameters masked, e.g. `/hook?token=[REDACTED]`. */
+export function redactUrl(url: string): string {
+  return url.replace(SECRET_QUERY_RE, '$1[REDACTED]');
+}

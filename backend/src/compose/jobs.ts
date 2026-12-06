@@ -143,6 +143,12 @@ export async function startJob(
   const stack = await findStackByName(stackName);
   if (!stack) throw badRequest('Stack not found');
   try {
+    // Overrides are written into the stack's .env: a line break or bad name would smuggle in other variables.
+    for (const [k, v] of Object.entries(opts.env ?? {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+        throw badRequest(`Invalid environment variable name '${k.slice(0, 64)}'`);
+      if (/[\r\n\0]/.test(String(v))) throw badRequest(`Value of ${k} contains a line break`);
+    }
     if (activeJobs.has(stackName)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
       if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');

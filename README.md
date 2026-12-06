@@ -68,6 +68,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       PUBLIC_HOST: ${PUBLIC_HOST:-}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
+      WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
@@ -144,6 +145,9 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 
 # Activity log entries older than this are deleted (0 = keep forever).
 # AUDIT_RETENTION_DAYS=365
+
+# Only send outgoing webhooks to public addresses (by default LAN targets like ntfy are allowed).
+# WEBHOOK_BLOCK_PRIVATE=false
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300

@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAdmin } from '../auth/guard';
-import { invalidInput, notFound } from '../lib/errors';
-import { encryptSecret } from '../lib/crypto';
+import { invalidInput, notFound, unprocessable } from '../lib/errors';
+import { encryptSecret, randomToken } from '../lib/crypto';
 import { config } from '../config';
 import * as inboundRepo from '../db/repos/webhooks';
 import type { InboundConfig, InboundKind } from '../db/repos/webhooks';
@@ -86,9 +86,22 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
     if (!parsed.success) throw invalidInput('Invalid inbound webhook', parsed.error);
     const stack = await findStackByName(parsed.data.stackName);
     if (!stack) throw notFound('Stack not found');
-    let secretHash: string | null = null;
-    if (parsed.data.secret) secretHash = encryptSecret(parsed.data.secret, config.appSecret);
-    const cfg = sanitizeInboundConfig(parsed.data.kind, parsed.data.config ?? {});
+    // Every hook needs something to authenticate requests with: GitHub and generic hooks a secret, Docker Hub
+    // hooks a token (sent as ?token=). If none is given one is generated and returned once, below.
+    const kind = parsed.data.kind;
+    const generated: { secret?: string; token?: string } = {};
+    let secret = parsed.data.secret;
+    const rawConfig: InboundConfig = { ...(parsed.data.config ?? {}) };
+    if (kind === 'dockerhub') {
+      if (typeof rawConfig.token !== 'string' || rawConfig.token.length < 16) {
+        if (rawConfig.token) throw unprocessable('The Docker Hub token must be at least 16 characters');
+        rawConfig.token = generated.token = randomToken(24);
+      }
+    } else if (!secret) {
+      secret = generated.secret = randomToken(24);
+    }
+    const secretHash = secret ? encryptSecret(secret, config.appSecret) : null;
+    const cfg = sanitizeInboundConfig(kind, rawConfig);
     const hook = await inboundRepo.createInbound({
       kind: parsed.data.kind,
       name: parsed.data.name,
@@ -102,7 +115,8 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
       resource: parsed.data.kind,
       resourceId: String(hook.id)
     });
-    return { ok: true, id: hook.id };
+    // Generated secrets are shown once; afterwards only that one exists is visible.
+    return { ok: true, id: hook.id, ...generated };
   });
 
   app.put('/api/webhooks/inbound/:id', async (req) => {

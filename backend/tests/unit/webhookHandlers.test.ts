@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { hookMatches, hookMatchesDockerHub, dockerOverrides, parseRepo } from '../../src/routes/webhookHandlers';
+import {
+  hookMatches,
+  hookMatchesDockerHub,
+  dockerOverrides,
+  parseRepo,
+  isValidImageTag
+} from '../../src/routes/webhookHandlers';
 import { hmacSign, encryptSecret } from '../../src/lib/crypto';
 import { config } from '../../src/config';
 
@@ -39,7 +45,18 @@ describe('inbound webhook matchers', () => {
     expect(hookMatchesDockerHub(hook, { ...ok, repository: { repo_name: 'other/myapp' } }, 'tok123')).toBe(false);
     expect(hookMatchesDockerHub(hook, ok, 'wrong')).toBe(false);
     expect(hookMatchesDockerHub(hook, ok, '')).toBe(false);
-    expect(hookMatchesDockerHub({ config: {} }, ok, '')).toBe(true);
+    // Fail closed: no token configured, or one that cannot be decrypted, never matches.
+    expect(hookMatchesDockerHub({ config: {} }, ok, '')).toBe(false);
+    expect(hookMatchesDockerHub({ config: {} }, ok, 'anything')).toBe(false);
+    expect(hookMatchesDockerHub({ config: { token: 'not-encrypted' } }, ok, 'anything')).toBe(false);
+  });
+
+  it('accepts only valid image tags', () => {
+    for (const t of ['latest', 'v1.4.0', '1.2', 'sha-abc_def', 'a'.repeat(128)])
+      expect(isValidImageTag(t), t).toBe(true);
+    for (const t of ['', '.hidden', '-x', 'a/b', 'v1\nEVIL=1', 'x y', 'a'.repeat(129), 'tag$(id)'])
+      expect(isValidImageTag(t), JSON.stringify(t)).toBe(false);
+    expect(() => dockerOverrides({ config: {} }, { push_data: { tag: '1\nEVIL=1' } })).toThrow();
   });
 
   it('dockerOverrides injects push tags and env overrides', () => {

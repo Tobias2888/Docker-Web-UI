@@ -47,7 +47,8 @@ jobs:
 ## GitHub webhook (push → redeploy)
 
 1. **Settings → Webhooks → Create webhook → GitHub**, select the stack.
-2. Set `config` to `{"repo": "yourorg/yourrepo"}` and a strong `secret`.
+2. Optionally set `config` to `{"branch": "main"}`. Leave the secret empty to have one generated, and copy it:
+   it is shown once.
 3. In the GitHub repository settings, add the webhook:
 
    ```
