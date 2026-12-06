@@ -46,6 +46,9 @@ export interface ContainerSummary {
   Health?: { Status: string };
   /** The container Docker Web UI itself runs in. */
   Self?: boolean;
+  /** Id of the image the container runs (sha256:…). */
+  ImageID?: string;
+  Mounts?: Array<{ Type: string; Name?: string; Source?: string; Destination?: string }>;
 }
 
 export interface ContainerStats {

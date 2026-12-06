@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
+  MouseEvent as ReactMouseEvent,
   ReactNode,
   SelectHTMLAttributes,
   TextareaHTMLAttributes
@@ -321,6 +323,93 @@ export function InUseBadge({ count }: { count: number }) {
       </span>
       {count} container{count !== 1 ? 's' : ''}
     </Badge>
+  );
+}
+
+/** A container that uses an image or volume, for UsedByBadge. */
+export interface UsingContainer {
+  id: string;
+  name: string;
+  state: string;
+}
+
+/** The containers using something, by name and id, from a container list. */
+export function usingContainers<T extends { Id: string; Names: string[]; State: string }>(
+  containers: T[],
+  uses: (c: T) => boolean
+): UsingContainer[] {
+  return containers
+    .filter(uses)
+    .map((c) => ({ id: c.Id, name: c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12), state: c.State }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** "N containers": click to see which ones, each linking to the container. */
+export function UsedByBadge({ count, containers }: { count: number; containers: UsingContainer[] | null }) {
+  // Where the list opens, relative to the window: tables scroll horizontally and would clip it otherwise.
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  const open = pos !== null;
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setPos(null);
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setPos(null);
+    const dismiss = () => setPos(null);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [open]);
+  const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (open) return setPos(null);
+    const r = e.currentTarget.getBoundingClientRect();
+    setPos({ top: r.bottom + 4, left: Math.min(r.left, window.innerWidth - 280) });
+  };
+  if (!containers) return <InUseBadge count={count} />;
+  return (
+    <span ref={ref} className="inline-block">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        title="Show which containers"
+        className="rounded-full focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+      >
+        <InUseBadge count={count} />
+      </button>
+      {open && (
+        <div
+          style={{ top: pos.top, left: pos.left }}
+          className="fixed z-30 max-h-72 min-w-[16rem] overflow-y-auto rounded-md border border-slate-700 bg-slate-900 p-1 shadow-xl"
+        >
+          {containers.length === 0 ? (
+            <p className="px-2 py-1 text-xs text-slate-500">None of them is visible to you.</p>
+          ) : (
+            containers.map((c) => (
+              <Link
+                key={c.id}
+                to={`/containers/${c.id}`}
+                className="flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-slate-800"
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${c.state === 'running' ? 'bg-emerald-400' : 'bg-slate-500'}`}
+                />
+                <span className="truncate text-slate-200">{c.name}</span>
+                <span className="ml-auto pl-3 text-slate-500">{c.state}</span>
+              </Link>
+            ))
+          )}
+        </div>
+      )}
+    </span>
   );
 }
 

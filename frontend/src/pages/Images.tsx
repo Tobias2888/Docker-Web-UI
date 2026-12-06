@@ -7,7 +7,8 @@ import {
   Button,
   Card,
   Input,
-  InUseBadge,
+  UsedByBadge,
+  usingContainers,
   Modal,
   PageHeader,
   SortableTh,
@@ -26,7 +27,7 @@ import {
   selectedRowClass,
   useSelection
 } from '../selection';
-import type { ImageSummary } from '../types';
+import type { ContainerSummary, ImageSummary } from '../types';
 
 interface Row {
   id: string;
@@ -53,6 +54,8 @@ function toRow(im: ImageSummary): Row {
 export default function Images() {
   const { canManage } = usePermissions();
   const [images, setImages] = useState<ImageSummary[]>([]);
+  /** For "which containers use this image"; null if they could not be loaded. */
+  const [containers, setContainers] = useState<ContainerSummary[] | null>(null);
   // Until the first answer, an empty list means "loading", not "none".
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -74,7 +77,12 @@ export default function Images() {
 
   async function load() {
     try {
-      setImages(await api.get<ImageSummary[]>('/api/images'));
+      const [imgs, cs] = await Promise.all([
+        api.get<ImageSummary[]>('/api/images'),
+        api.get<ContainerSummary[]>('/api/containers').catch(() => null)
+      ]);
+      setImages(imgs);
+      setContainers(cs);
       setLoadError('');
     } catch (e) {
       setLoadError(errorMessage(e));
@@ -219,7 +227,7 @@ export default function Images() {
                   {th('ID', 'id')}
                   {th('Size', 'size')}
                   {th('Created', 'created')}
-                  {canManage && th('In use', 'containers')}
+                  {th('In use', 'containers')}
                   {canManage && <th className="pb-2 text-right">Actions</th>}
                 </tr>
               </thead>
@@ -244,7 +252,14 @@ export default function Images() {
                       <td className="py-2 text-slate-500">{short(im.id.replace('sha256:', ''), 12)}</td>
                       <td className="py-2 text-slate-400">{fmtSize(im.size)}</td>
                       <td className="py-2 text-slate-500">{new Date(im.created * 1000).toLocaleDateString()}</td>
-                      {canManage && <td className="py-2">{inUse && <InUseBadge count={im.containers} />}</td>}
+                      <td className="py-2">
+                        {inUse && (
+                          <UsedByBadge
+                            count={im.containers}
+                            containers={containers && usingContainers(containers, (c) => c.ImageID === im.id)}
+                          />
+                        )}
+                      </td>
                       {canManage && (
                         <td className="py-2 text-right">
                           <Button

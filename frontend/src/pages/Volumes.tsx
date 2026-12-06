@@ -2,7 +2,18 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage, fmtSize } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast, Spinner } from '../ui';
+import {
+  Button,
+  Card,
+  Input,
+  Modal,
+  PageHeader,
+  SortableTh,
+  toast,
+  Spinner,
+  UsedByBadge,
+  usingContainers
+} from '../ui';
 import { useSort } from '../hooks/useSort';
 import {
   BulkList,
@@ -14,11 +25,13 @@ import {
   selectedRowClass,
   useSelection
 } from '../selection';
-import type { VolumeSummary } from '../types';
+import type { ContainerSummary, VolumeSummary } from '../types';
 
 export default function Volumes() {
   const { canManage } = usePermissions();
   const [volumes, setVolumes] = useState<VolumeSummary[]>([]);
+  /** For "which containers use this volume"; null if they could not be loaded. */
+  const [containers, setContainers] = useState<ContainerSummary[] | null>(null);
   // Until the first answer, an empty list means "loading", not "none".
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -36,7 +49,12 @@ export default function Volumes() {
 
   async function load() {
     try {
-      setVolumes(await api.get<VolumeSummary[]>('/api/volumes'));
+      const [vols, cs] = await Promise.all([
+        api.get<VolumeSummary[]>('/api/volumes'),
+        api.get<ContainerSummary[]>('/api/containers').catch(() => null)
+      ]);
+      setVolumes(vols);
+      setContainers(cs);
       setLoadError('');
     } catch (e) {
       setLoadError(errorMessage(e));
@@ -147,7 +165,7 @@ export default function Volumes() {
                   {th('Name', 'Name')}
                   {th('Driver', 'Driver')}
                   {th('Size', 'size')}
-                  {canManage && th('In use', 'refCount')}
+                  {th('In use', 'refCount')}
                   {canManage && <th className="pb-2 text-right">Actions</th>}
                 </tr>
               </thead>
@@ -171,7 +189,19 @@ export default function Volumes() {
                       <td className="py-2 font-medium text-slate-200">{v.Name}</td>
                       <td className="py-2 text-slate-400">{v.Driver}</td>
                       <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
-                      {canManage && <td className="py-2">{inUse && <InUseBadge count={v.refCount} />}</td>}
+                      <td className="py-2">
+                        {inUse && (
+                          <UsedByBadge
+                            count={v.refCount}
+                            containers={
+                              containers &&
+                              usingContainers(containers, (c) =>
+                                (c.Mounts ?? []).some((m) => m.Type === 'volume' && m.Name === v.Name)
+                              )
+                            }
+                          />
+                        )}
+                      </td>
                       {canManage && (
                         <td className="py-2 text-right">
                           <Button
