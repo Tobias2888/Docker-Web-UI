@@ -1059,6 +1059,38 @@ describe('docker-web-ui integration', () => {
       expect(r.content[0].text).toContain('read-only');
     });
 
+    it('edits compose files with an operate token, within the safe-compose policy', async () => {
+      const read = (await rpc(readToken, 'tools/list')).json.result.tools.map((t: any) => t.name);
+      expect(read).toContain('preview_import');
+      expect(read).not.toContain('update_compose');
+      expect(read).not.toContain('import_stack');
+      const ops = (await rpc(operateToken, 'tools/list')).json.result.tools.map((t: any) => t.name);
+      expect(ops).toEqual(expect.arrayContaining(['update_compose', 'import_stack', 'preview_import']));
+
+      const original = (await admin.get('/api/stacks/alpha')).json.manifest as string;
+      try {
+        const edited = `# edited by an agent\n${original}`;
+        const r = await call(operateToken, 'update_compose', { stack: 'alpha', compose_yaml: edited });
+        expect(r.isError).toBeFalsy();
+        expect((await admin.get('/api/stacks/alpha')).json.manifest).toBe(edited);
+        const log = await admin.get('/api/admin/audit?actor=claude-ops&action=stack.manifest.update&limit=10');
+        expect(log.json.entries.length).toBeGreaterThanOrEqual(1);
+
+        const unsafe = `services:\n  x:\n    image: ${ALPINE}\n    privileged: true\n`;
+        const bad = await call(operateToken, 'update_compose', { stack: 'alpha', compose_yaml: unsafe });
+        expect(bad.isError).toBe(true);
+        expect((await admin.get('/api/stacks/alpha')).json.manifest).toBe(edited);
+
+        const ro = await call(readToken, 'update_compose', { stack: 'alpha', compose_yaml: original });
+        expect(ro.isError).toBe(true);
+        expect(ro.content[0].text).toContain('read-only');
+        const missing = await call(operateToken, 'update_compose', { stack: 'no-such-stack', compose_yaml: original });
+        expect(missing.isError).toBe(true);
+      } finally {
+        await expectStatus(admin, 'PUT', '/api/stacks/alpha/manifest', 200, { yaml: original });
+      }
+    });
+
     it(
       'deploys with an operate token, waits for the result, and records it under the token',
       { timeout: 120000 },
@@ -1112,6 +1144,9 @@ describe('docker-web-ui integration', () => {
         const tools = (await rpc(memberOps, 'tools/list')).json.result.tools.map((t: any) => t.name);
         expect(tools).toContain('stack_action');
         expect(tools).not.toContain('container_action');
+        expect(tools).toContain('update_compose');
+        expect(tools).not.toContain('import_stack');
+        expect(tools).not.toContain('preview_import');
 
         const stacks = (await call(memberOps, 'list_stacks')).structuredContent;
         const granted = (await member.get('/api/stacks')).json.stacks.map((s: any) => s.name);
@@ -1142,6 +1177,9 @@ describe('docker-web-ui integration', () => {
         const deploy = await call(member2Ops, 'stack_action', { stack: 'alpha', action: 'deploy' });
         expect(deploy.isError).toBe(true);
         expect(deploy.content[0].text).toContain("No stack 'alpha'");
+        const edit = await call(member2Ops, 'update_compose', { stack: 'alpha', compose_yaml: 'services: {}' });
+        expect(edit.isError).toBe(true);
+        expect(edit.content[0].text).toContain("No stack 'alpha'");
       });
 
       it("gives an auditor's agent read access only", async () => {
@@ -1323,6 +1361,24 @@ describe('docker-web-ui integration', () => {
       const p1 = (await expectStatus(admin, 'GET', '/api/external-stacks/ext-file/import', 200)).json;
       expect(p1).toMatchObject({ source: 'file', composeYaml: yaml, env: "GREETING='hello world'\n", blockers: [] });
       const before = containerId('ext-file');
+      // A stack folder the app cannot write to: a clear error, and nothing is half-imported.
+      if (process.getuid?.() !== 0) {
+        const stacksDir = path.join(server.dataDir, 'stacks');
+        fs.mkdirSync(stacksDir, { recursive: true });
+        fs.chmodSync(stacksDir, 0o500);
+        try {
+          const failed = await expectStatus(admin, 'POST', '/api/external-stacks/ext-file/import', 500, {
+            composeYaml: p1.composeYaml,
+            env: p1.env
+          });
+          expect(failed.json.error.code).toBe('STACKS_DIR_NOT_WRITABLE');
+          expect(failed.json.error.message).toContain(stacksDir);
+        } finally {
+          fs.chmodSync(stacksDir, 0o700);
+        }
+        await expectStatus(admin, 'GET', '/api/stacks/ext-file', 404);
+        expect((await admin.get('/api/external-stacks')).json.stacks.map((s: any) => s.name)).toContain('ext-file');
+      }
       await expectStatus(admin, 'POST', '/api/external-stacks/ext-file/import', 200, {
         composeYaml: p1.composeYaml,
         env: p1.env
@@ -1332,6 +1388,35 @@ describe('docker-web-ui integration', () => {
       expect(containerId('ext-file')).toBe(before); // imported without a deploy: the container is untouched
       await expectStatus(admin, 'GET', '/api/external-stacks/ext-file/import', 404);
       await expectStatus(admin, 'DELETE', '/api/stacks/ext-file?data=true', 200);
+
+      // 1b. The same through MCP: preview without .env values, then import with an admin's operate token.
+      compose('ext-mcp', 'up', '-d');
+      const mcpToken = (await admin.post('/api/mcp-tokens', { name: 'import-agent', access: 'operate' })).json.token;
+      const mcp = new ApiClient(server.url);
+      const mcpCall = async (name: string, args: unknown) =>
+        (
+          await mcp.post(
+            '/mcp',
+            { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+            { authorization: `Bearer ${mcpToken}` }
+          )
+        ).json.result;
+      const pm = await mcpCall('preview_import', { name: 'ext-mcp' });
+      expect(pm.structuredContent).toMatchObject({
+        source: 'file',
+        importable: true,
+        env_variable_names: ['GREETING']
+      });
+      expect(JSON.stringify(pm)).not.toContain('hello world');
+      const beforeMcp = containerId('ext-mcp');
+      const im = await mcpCall('import_stack', { name: 'ext-mcp' });
+      expect(im.isError).toBeFalsy();
+      const imported = (await admin.get('/api/stacks/ext-mcp')).json;
+      expect(imported.manifest).toBe(yaml);
+      expect(imported.env).toBe("GREETING='hello world'\n");
+      expect(containerId('ext-mcp')).toBe(beforeMcp);
+      expect((await mcpCall('import_stack', { name: 'ext-mcp' })).isError).toBe(true);
+      await expectStatus(admin, 'DELETE', '/api/stacks/ext-mcp?data=true', 200);
 
       // 2. The compose file is gone: one is generated from the containers, values go into .env.
       compose('ext-gen', 'up', '-d');
@@ -1367,7 +1452,7 @@ describe('docker-web-ui integration', () => {
       expect(envOf('ext-gen')).toBe(envBefore);
       await expectStatus(admin, 'DELETE', '/api/stacks/ext-gen?data=true', 200);
     } finally {
-      for (const name of ['ext-file', 'ext-gen']) {
+      for (const name of ['ext-file', 'ext-mcp', 'ext-gen']) {
         await admin.del(`/api/stacks/${name}?data=true`).catch(() => {});
         try {
           fs.writeFileSync(path.join(dir, 'compose.yml'), yaml);

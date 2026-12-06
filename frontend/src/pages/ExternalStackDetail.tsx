@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import ImportStackModal from './ImportStack';
-import { api, containerDisplayStatus, containerStatusTone, errorMessage, isRunningStatus } from '../api';
+import { api, ApiError, containerDisplayStatus, containerStatusTone, errorMessage, isRunningStatus } from '../api';
 import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
-import { Badge, Button, Card, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
+import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
 import type { ExternalStack, StackContainer } from '../types';
 import {
   containerKey,
@@ -33,6 +33,10 @@ export default function ExternalStackDetail() {
   const [logLines, setLogLines] = useState<string[]>([]);
   const [following, setFollowing] = useState(false);
   const logStream = useRef<EventSource | null>(null);
+  const [missing, setMissing] = useState(false);
+  const navigate = useNavigate();
+  /** Last error shown, so a failing poll does not repeat the same toast every 10 seconds. */
+  const lastError = useRef('');
   const base = `/api/external-stacks/${encodeURIComponent(name)}`;
 
   async function load() {
@@ -40,13 +44,29 @@ export default function ExternalStackDetail() {
       const r = await api.get<{ stack: ExternalStack; containers: StackContainer[] }>(base);
       setStack(r.stack);
       setContainers(r.containers);
+      setMissing(false);
+      lastError.current = '';
     } catch (e) {
-      toast(errorMessage(e), 'error');
+      if (e instanceof ApiError && e.status === 404) {
+        // Imported meanwhile (here or elsewhere): it is a managed stack now, so show that page instead.
+        const managed = await api.get(`/api/stacks/${encodeURIComponent(name)}`).then(
+          () => true,
+          () => false
+        );
+        if (managed) navigate(`/stacks/${encodeURIComponent(name)}`, { replace: true });
+        else setMissing(true);
+        return;
+      }
+      const msg = errorMessage(e);
+      if (msg !== lastError.current) toast(msg, 'error');
+      lastError.current = msg;
     }
   }
 
   useEffect(() => {
     if (!canViewHost) return;
+    setStack(null);
+    setMissing(false);
     void load();
     const t = setInterval(() => void load(), 10000);
     return () => {
@@ -93,6 +113,18 @@ export default function ExternalStackDetail() {
   }
 
   if (!canViewHost) return <NotAdmin />;
+  if (missing)
+    return (
+      <EmptyState
+        title={`No stack named ${name}`}
+        hint="Its containers are gone, or it was removed."
+        action={
+          <Link to="/stacks">
+            <Button variant="secondary">Back to stacks</Button>
+          </Link>
+        }
+      />
+    );
   if (!stack) return <Spinner label="Loading stack…" />;
 
   const canStop = canManage && !stack.self;

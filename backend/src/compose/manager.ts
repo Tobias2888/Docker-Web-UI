@@ -8,7 +8,7 @@ import type { Stack } from '../db/repos/stacks';
 import * as registriesRepo from '../db/repos/registries';
 import * as stacksRepo from '../db/repos/stacks';
 import { decryptSecret } from '../lib/crypto';
-import { badRequest } from '../lib/errors';
+import { AppError, badRequest } from '../lib/errors';
 import { validateManifest, manifestIssuesToMessage, type PolicyContext } from '../safecompose/policy';
 
 export interface ProjectFile {
@@ -28,13 +28,36 @@ export async function ensureStackFiles(
   const safeDir = path.resolve(config.stacksDir);
   const resolved = path.resolve(stackDir);
   if (!resolved.startsWith(safeDir + path.sep)) throw badRequest('stack path outside directory');
-  await fs.mkdir(resolved, { recursive: true, mode: 0o700 });
   const composeFile = path.join(resolved, 'docker-compose.yml');
   const envFile = path.join(resolved, '.env');
-  await fs.writeFile(composeFile, composeYaml, { mode: 0o600 });
-  if (envContent !== null) await fs.writeFile(envFile, envContent, { mode: 0o600 });
-  else await fs.rm(envFile, { force: true });
+  try {
+    await fs.mkdir(resolved, { recursive: true, mode: 0o700 });
+    await fs.writeFile(composeFile, composeYaml, { mode: 0o600 });
+    if (envContent !== null) await fs.writeFile(envFile, envContent, { mode: 0o600 });
+    else await fs.rm(envFile, { force: true });
+  } catch (err) {
+    throw stackDirError(err);
+  }
   return { stackDir: resolved, composeFile, envFile };
+}
+
+/** A file-system error in STACKS_DIR as a message an admin can act on, instead of a bare 500. */
+function stackDirError(err: unknown): unknown {
+  const e = err as NodeJS.ErrnoException;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (e?.code === 'EACCES' || e?.code === 'EPERM')
+    return new AppError(
+      500,
+      'STACKS_DIR_NOT_WRITABLE',
+      `Docker Web UI cannot write to its stack folder ${config.stacksDir}: permission denied (${e.path ?? ''}). ` +
+        `Make the folder writable for the app's user${uid !== null ? ` (uid ${uid})` : ''}, e.g. on the host: ` +
+        `sudo chown ${uid ?? '<uid>'} ${config.stacksDir}, or restart the app so its entrypoint can fix it.`
+    );
+  if (e?.code === 'EROFS')
+    return new AppError(500, 'STACKS_DIR_NOT_WRITABLE', `The stack folder ${config.stacksDir} is mounted read-only.`);
+  if (e?.code === 'ENOSPC')
+    return new AppError(500, 'STACKS_DIR_FULL', `No space left on the device holding ${config.stacksDir}.`);
+  return err;
 }
 
 export async function writeAllStackFiles(): Promise<void> {

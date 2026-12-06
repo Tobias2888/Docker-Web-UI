@@ -4,6 +4,16 @@ import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
 import { Button, Card, Input, InUseBadge, Modal, PageHeader, SortableTh, toast, Spinner } from '../ui';
 import { useSort } from '../hooks/useSort';
+import {
+  BulkList,
+  plural,
+  runBulk,
+  SelectAllTh,
+  SelectionBar,
+  SelectTd,
+  selectedRowClass,
+  useSelection
+} from '../selection';
 import type { VolumeSummary } from '../types';
 
 export default function Volumes() {
@@ -15,8 +25,14 @@ export default function Volumes() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const { sortedItems, sort, handleSort } = useSort<VolumeSummary>(volumes, { key: 'CreatedAt', direction: 'desc' });
+  const sel = useSelection(
+    volumes,
+    (v) => v.Name,
+    (v) => v.refCount === 0
+  );
 
   async function load() {
     try {
@@ -68,6 +84,28 @@ export default function Volumes() {
     }
   }
 
+  async function removeSelected() {
+    const targets = sel.selectedItems;
+    if (targets.length === 0) return;
+    const ok = await confirmDialog({
+      title: `Delete ${plural(targets.length, 'volume')}?`,
+      message: (
+        <BulkList intro="All data stored in these volumes is permanently lost." names={targets.map((v) => v.Name)} />
+      ),
+      confirmLabel: `Delete ${plural(targets.length, 'volume')}`
+    });
+    if (!ok) return;
+    setBulkBusy(true);
+    await runBulk(targets, (v) => api.del(`/api/volumes/${encodeURIComponent(v.Name)}`), {
+      label: (v) => v.Name,
+      done: (n) => `${plural(n, 'volume')} deleted`,
+      failed: (n) => `Could not delete ${plural(n, 'volume')}`
+    });
+    setBulkBusy(false);
+    sel.clear();
+    await load();
+  }
+
   const th = (label: string, key: keyof VolumeSummary) => (
     <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
   );
@@ -86,44 +124,74 @@ export default function Volumes() {
         ) : volumes.length === 0 ? (
           <p className="text-sm text-slate-500">No volumes.</p>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                {th('Name', 'Name')}
-                {th('Driver', 'Driver')}
-                {th('Size', 'size')}
-                {canManage && th('In use', 'refCount')}
-                {canManage && <th className="pb-2 text-right">Actions</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {sortedItems.map((v) => {
-                const inUse = v.refCount > 0;
-                return (
-                  <tr key={v.Name} className="border-t border-slate-800">
-                    <td className="py-2 font-medium text-slate-200">{v.Name}</td>
-                    <td className="py-2 text-slate-400">{v.Driver}</td>
-                    <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
-                    {canManage && <td className="py-2">{inUse && <InUseBadge count={v.refCount} />}</td>}
-                    {canManage && (
-                      <td className="py-2 text-right">
-                        <Button
-                          variant="ghost"
-                          className="text-xs text-rose-400"
-                          loading={busy === v.Name}
-                          onClick={() => void remove(v.Name)}
-                          disabled={inUse}
-                          title={inUse ? 'Volume is in use by containers' : undefined}
-                        >
-                          Delete
-                        </Button>
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <>
+            {canManage && (
+              <SelectionBar
+                sel={sel}
+                busy={bulkBusy}
+                summary={
+                  sel.selectedItems.some((v) => v.size > 0)
+                    ? fmtSize(sel.selectedItems.reduce((n, v) => n + Math.max(v.size, 0), 0))
+                    : undefined
+                }
+              >
+                <Button variant="danger" className="text-xs" loading={bulkBusy} onClick={() => void removeSelected()}>
+                  Delete selected
+                </Button>
+              </SelectionBar>
+            )}
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                  {canManage && <SelectAllTh sel={sel} noun="volumes not in use" disabled={bulkBusy} />}
+                  {th('Name', 'Name')}
+                  {th('Driver', 'Driver')}
+                  {th('Size', 'size')}
+                  {canManage && th('In use', 'refCount')}
+                  {canManage && <th className="pb-2 text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {sortedItems.map((v) => {
+                  const inUse = v.refCount > 0;
+                  return (
+                    <tr
+                      key={v.Name}
+                      className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(v.Name))}`}
+                    >
+                      {canManage && (
+                        <SelectTd
+                          sel={sel}
+                          id={v.Name}
+                          label={v.Name}
+                          reason={inUse ? 'Volume is in use by containers' : undefined}
+                          disabled={bulkBusy}
+                        />
+                      )}
+                      <td className="py-2 font-medium text-slate-200">{v.Name}</td>
+                      <td className="py-2 text-slate-400">{v.Driver}</td>
+                      <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
+                      {canManage && <td className="py-2">{inUse && <InUseBadge count={v.refCount} />}</td>}
+                      {canManage && (
+                        <td className="py-2 text-right">
+                          <Button
+                            variant="ghost"
+                            className="text-xs text-rose-400"
+                            loading={busy === v.Name}
+                            onClick={() => void remove(v.Name)}
+                            disabled={inUse}
+                            title={inUse ? 'Volume is in use by containers' : undefined}
+                          >
+                            Delete
+                          </Button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </>
         )}
       </Card>
 

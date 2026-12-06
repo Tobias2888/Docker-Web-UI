@@ -8,6 +8,9 @@ resolve to `$STACKS_DIR/<stack>/n8n` on the host, where the Docker engine looks 
 
 - Put files a stack needs (configs, seed data, workflow exports) into its folder; the stack page shows the exact path.
 - With Docker Desktop the folder must be in a shared location (your home folder is shared by default).
+- The app runs as an unprivileged user. On start it makes the folder writable for that user: it joins the
+  folder's group and adds group write, or, for a root-owned folder, takes ownership of the folder itself
+  (never of its contents). If that is not possible, creating or importing a stack fails with an error naming the folder.
 - Bind mounts still require the stack to be marked *trusted* (see [safe-compose](security.md#safe-compose-policy)).
 
 ## Deploying

@@ -33,6 +33,8 @@ export interface ContainerSummary {
   Ports: ContainerPort[];
   Labels: Record<string, string>;
   Health?: { Status: string };
+  /** The container Docker Web UI itself runs in. */
+  Self?: boolean;
 }
 
 export interface ContainerStats {

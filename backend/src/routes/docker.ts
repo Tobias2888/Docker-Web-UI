@@ -5,7 +5,8 @@ import { containerNameFor, docker, registryAuthFor } from '../dockerclient/clien
 import { normalizeOneShotStats, type NormalizedStats, type RawStats } from '../dockerclient/stream';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
-import { badRequest, invalidInput, notFound, unprocessable } from '../lib/errors';
+import { badRequest, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
+import { isOwnContainer } from './externalStacks';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
 
@@ -216,7 +217,10 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   });
 
   // ---- containers ----
-  app.get('/api/containers', async (req) => visibleContainers(await hostScope(req)));
+  // `Self` marks the container Docker Web UI runs in, so the UI can keep it out of bulk actions.
+  app.get('/api/containers', async (req) =>
+    (await visibleContainers(await hostScope(req))).map((c) => (isOwnContainer(c) ? { ...c, Self: true } : c))
+  );
 
   app.get('/api/containers/stats', async (req) => {
     const refs = await visibleRefs(await hostScope(req));
@@ -302,6 +306,13 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const u = requireGlobalManage(req);
     const { id } = idParam.parse(req.params);
     const name = await containerNameFor(id);
+    let fullId: string;
+    try {
+      fullId = (await docker.getContainer(id).inspect()).Id;
+    } catch {
+      throw notFound('Container not found');
+    }
+    if (isOwnContainer({ Id: fullId })) throw forbidden('This container runs Docker Web UI itself');
     try {
       await docker.getContainer(id).remove({ force: true });
     } catch {

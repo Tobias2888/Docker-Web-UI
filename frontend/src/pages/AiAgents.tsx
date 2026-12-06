@@ -145,8 +145,9 @@ export default function AiAgents() {
         <p className="mb-4 text-sm text-slate-400">
           Let AI agents such as Claude Code or Claude Desktop inspect and operate Docker through the{' '}
           <span className="text-slate-300">Model Context Protocol</span> at{' '}
-          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-xs text-slate-300">{url}</code>. Agents can never
-          delete anything, open a shell or edit compose files. Every call appears in{' '}
+          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-xs text-slate-300">{url}</code>. Agents can edit
+          compose files within the safe-compose policy, but never delete anything, open a shell or read .env values.
+          Every call appears in{' '}
           <Link to="/activity" className="text-cyan-400 hover:underline">
             Activity
           </Link>{' '}

@@ -2,13 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAdmin } from '../auth/guard';
 import { invalidInput } from '../lib/errors';
-import { encryptSecret } from '../lib/crypto';
-import { config } from '../config';
 import { auditUser } from '../audit';
-import { createStack } from '../db/repos/stacks';
-import * as manager from '../compose/manager';
 import { startJob } from '../compose/jobs';
-import { assertImportable, previewImport } from '../compose/importer';
+import { importExternalStack, previewImport } from '../compose/importer';
 
 const nameParam = z.object({ name: z.string().min(1).max(200) });
 const importSchema = z.object({
@@ -41,19 +37,7 @@ export default async function stackImportRoutes(app: FastifyInstance): Promise<v
     if (!parsed.success) throw invalidInput('Invalid import', parsed.error);
     const { composeYaml, env, trusted, allowBuild, deploy } = parsed.data;
 
-    // Re-checked here, not trusted from the preview: the stack may have changed or been imported meanwhile.
-    assertImportable(await previewImport(name));
-    await manager.validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml);
-
-    const stack = await createStack({
-      name,
-      ownerId: admin.id,
-      composeYaml,
-      envEncrypted: env.trim() ? encryptSecret(env, config.appSecret) : null,
-      trusted,
-      allowBuild
-    });
-    await manager.ensureStackFiles(stack, composeYaml, env.trim() ? env : null);
+    await importExternalStack({ name, composeYaml, env, trusted, allowBuild, ownerId: admin.id });
     await auditUser(req, admin, {
       action: 'stack.import',
       resource: 'stack',

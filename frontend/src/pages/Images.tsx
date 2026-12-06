@@ -16,6 +16,16 @@ import {
   Spinner
 } from '../ui';
 import { useSort } from '../hooks/useSort';
+import {
+  BulkList,
+  plural,
+  runBulk,
+  SelectAllTh,
+  SelectionBar,
+  SelectTd,
+  selectedRowClass,
+  useSelection
+} from '../selection';
 import type { ImageSummary } from '../types';
 
 interface Row {
@@ -51,10 +61,16 @@ export default function Images() {
   /** Latest status line per image reference being pulled. */
   const [progress, setProgress] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const sources = useRef(new Set<EventSource>());
 
   const rows = useMemo(() => images.map(toRow), [images]);
   const { sortedItems, sort, handleSort } = useSort<Row>(rows, { key: 'created', direction: 'desc' });
+  const sel = useSelection(
+    rows,
+    (r) => r.id,
+    (r) => r.containers === 0
+  );
 
   async function load() {
     try {
@@ -129,6 +145,32 @@ export default function Images() {
     }
   }
 
+  async function removeSelected() {
+    const targets = sel.selectedItems;
+    if (targets.length === 0) return;
+    const label = (r: Row) => (r.repo === '<none>' ? short(r.id.replace('sha256:', ''), 12) : `${r.repo}:${r.tag}`);
+    const ok = await confirmDialog({
+      title: `Delete ${plural(targets.length, 'image')}?`,
+      message: (
+        <BulkList
+          intro={`Frees about ${fmtSize(targets.reduce((n, r) => n + r.size, 0))}. You will have to pull or build them again to use them.`}
+          names={targets.map(label)}
+        />
+      ),
+      confirmLabel: `Delete ${plural(targets.length, 'image')}`
+    });
+    if (!ok) return;
+    setBulkBusy(true);
+    await runBulk(targets, (r) => api.del(`/api/images/${r.id}`), {
+      label,
+      done: (n) => `${plural(n, 'image')} deleted`,
+      failed: (n) => `Could not delete ${plural(n, 'image')}`
+    });
+    setBulkBusy(false);
+    sel.clear();
+    await load();
+  }
+
   const th = (label: string, key: keyof Row) => (
     <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
   );
@@ -157,9 +199,21 @@ export default function Images() {
           <EmptyState title="No images" hint="Pull an image from a registry to get started." />
         ) : (
           <div className="overflow-x-auto">
+            {canManage && (
+              <SelectionBar
+                sel={sel}
+                busy={bulkBusy}
+                summary={fmtSize(sel.selectedItems.reduce((n, r) => n + r.size, 0))}
+              >
+                <Button variant="danger" className="text-xs" loading={bulkBusy} onClick={() => void removeSelected()}>
+                  Delete selected
+                </Button>
+              </SelectionBar>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                  {canManage && <SelectAllTh sel={sel} noun="images not in use" disabled={bulkBusy} />}
                   {th('Repository', 'repo')}
                   {th('Tag', 'tag')}
                   {th('ID', 'id')}
@@ -173,7 +227,16 @@ export default function Images() {
                 {sortedItems.map((im) => {
                   const inUse = im.containers > 0;
                   return (
-                    <tr key={im.id} className="border-t border-slate-800">
+                    <tr key={im.id} className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(im.id))}`}>
+                      {canManage && (
+                        <SelectTd
+                          sel={sel}
+                          id={im.id}
+                          label={`${im.repo}:${im.tag}`}
+                          reason={inUse ? 'Image is in use by containers' : undefined}
+                          disabled={bulkBusy}
+                        />
+                      )}
                       <td className="py-2 font-medium text-slate-200">{im.repo}</td>
                       <td className="py-2">
                         <Badge tone="cyan">{im.tag}</Badge>

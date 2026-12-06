@@ -10,8 +10,8 @@ claude mcp add --transport http docker-web-ui http://<host>:3000/mcp --header "A
 
 | Access | Tools |
 |---|---|
-| Read-only | `list_stacks`, `get_stack`, `get_deploy_output`, `list_containers`, `get_container`, `container_logs`, `list_images`, `list_volumes`, `list_networks`, `system_info` |
-| Read & operate | additionally `container_action` (start/stop/restart) and `stack_action` (deploy, pull & deploy, down; start/stop/restart for external stacks) |
+| Read-only | `list_stacks`, `get_stack`, `get_deploy_output`, `list_containers`, `get_container`, `container_logs`, `list_images`, `list_volumes`, `list_networks`, `system_info`; admins also `preview_import` |
+| Read & operate | additionally `container_action` (start/stop/restart), `stack_action` (deploy, pull & deploy, down; start/stop/restart for external stacks), `update_compose` (replace a managed stack's compose file); admins also `import_stack` (turn an external stack, e.g. from Portainer, into a managed one, optionally deploying it) |
 
 ## What an agent can reach
 
@@ -22,14 +22,16 @@ reaches more than its creator can in the web UI:
 |---|---|
 | admin, global_operator | see the whole host; with an operate token, act on every stack and container |
 | global_auditor | see the whole host; read-only tokens only |
-| stack_member | see only granted stacks and their containers, images, volumes and networks; with an operate token, deploy or take down stacks where they have `deploy` or `manage`. No single-container actions, no external stacks |
+| stack_member | see only granted stacks and their containers, images, volumes and networks; with an operate token, deploy or take down stacks where they have `deploy` or `manage`, and edit compose files where they have `manage`. No single-container actions, no external stacks, no imports |
 
 If the creator is disabled or deleted, their tokens stop working. Users see and revoke their own tokens;
 admins see and can revoke everyone's.
 
 ## Limits
 
-- There are no tools to delete anything, open a shell or edit compose files.
+- There are no tools to delete anything, open a shell, change `.env` files or set a stack's *trusted* / *allow build* flags.
+- Compose files written by `update_compose` and `import_stack` must pass the stack's [safe-compose policy](security.md#safe-compose-policy), exactly as in the web UI. An import that needs *trusted* or *allow build* has to be done in the web UI.
+- `import_stack` keeps the `.env` the preview found; agents only ever see its variable names.
 - Environment variable *values* are never returned (only their names), and log output is passed through secret masking.
 - No token can stop Docker Web UI's own container.
 - Every call is recorded in the [activity log](security.md#activity-log) under the token's name.

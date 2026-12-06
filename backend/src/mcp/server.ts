@@ -23,8 +23,10 @@ const SERVER_INFO = { name: 'docker-web-ui', version: '1.0.0' };
 const INSTRUCTIONS =
   'Docker Web UI manages Docker on one host. Use list_stacks / list_containers to orient yourself, ' +
   'get_container / container_logs / get_deploy_output to investigate, and (if this token may operate) ' +
-  'container_action / stack_action to start, stop, restart or deploy. Deleting things, shells and editing ' +
-  'compose files are not available. Every call is recorded in the Docker Web UI activity log.';
+  'container_action / stack_action to start, stop, restart or deploy, update_compose to change a managed ' +
+  "stack's compose file (then deploy), and preview_import / import_stack (admins) to turn an external stack " +
+  'into a managed one. Deleting things, shells and .env values are not available. Every call is recorded in ' +
+  'the Docker Web UI activity log.';
 
 interface RpcRequest {
   jsonrpc: '2.0';
@@ -81,7 +83,10 @@ async function authenticate(req: FastifyRequest, reply: FastifyReply): Promise<C
 function visibleTools(caller: Caller): AnyTool[] {
   const isGlobal = caller.user.role !== 'stack_member';
   return TOOLS.filter(
-    (t) => (caller.access === 'operate' || t.access === 'read') && (isGlobal || !('globalOnly' in t && t.globalOnly))
+    (t) =>
+      (caller.access === 'operate' || t.access === 'read') &&
+      (isGlobal || !('globalOnly' in t && t.globalOnly)) &&
+      (caller.user.role === 'admin' || !('adminOnly' in t && t.adminOnly))
   );
 }
 

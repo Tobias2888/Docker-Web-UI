@@ -16,8 +16,10 @@ import { stringify as toYaml } from 'yaml';
 import { docker } from '../dockerclient/client';
 import { badRequest } from '../lib/errors';
 import { getExternal } from '../routes/externalStacks';
-import { findStackByName, STACK_NAME_RE } from '../db/repos/stacks';
-import { parseManifestSafe } from './manager';
+import { createStack, deleteStack, findStackByName, STACK_NAME_RE, type Stack } from '../db/repos/stacks';
+import { encryptSecret } from '../lib/crypto';
+import { config } from '../config';
+import { ensureStackFiles, parseManifestSafe, validateStackYaml } from './manager';
 
 const L = {
   project: 'com.docker.compose.project',
@@ -466,4 +468,39 @@ export function quoteEnv(value: string): string {
 
 export function assertImportable(preview: ImportPreview): void {
   if (preview.blockers.length) throw badRequest(preview.blockers.join(' '));
+}
+
+/**
+ * Turns the external project `name` into a managed stack with the given (reviewed) compose file and .env.
+ * Importability is re-checked here rather than trusted from an earlier preview: the stack may have changed or
+ * been imported meanwhile. Does not deploy.
+ */
+export async function importExternalStack(input: {
+  name: string;
+  composeYaml: string;
+  env: string;
+  trusted: boolean;
+  allowBuild: boolean;
+  ownerId: number;
+}): Promise<Stack> {
+  const { name, composeYaml, env, trusted, allowBuild, ownerId } = input;
+  assertImportable(await previewImport(name));
+  await validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml);
+  const stack = await createStack({
+    name,
+    ownerId,
+    composeYaml,
+    envEncrypted: env.trim() ? encryptSecret(env, config.appSecret) : null,
+    trusted,
+    allowBuild
+  });
+  try {
+    await ensureStackFiles(stack, composeYaml, env.trim() ? env : null);
+  } catch (err) {
+    // Without its files the stack cannot be deployed, and the external stack would vanish from the list:
+    // undo, so it stays external and the import can be retried once the problem is fixed.
+    await deleteStack(stack.id).catch(() => {});
+    throw err;
+  }
+  return stack;
 }

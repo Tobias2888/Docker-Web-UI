@@ -13,7 +13,18 @@ import {
 import { usePermissions } from '../auth';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import { useEvents } from '../ws';
-import { Badge, Card, Input, MiniBtn, PageHeader, SortableTh, Spinner } from '../ui';
+import { Badge, Button, Card, Input, MiniBtn, PageHeader, SortableTh, Spinner } from '../ui';
+import { confirmDialog } from '../confirm';
+import {
+  BulkList,
+  plural,
+  runBulk,
+  SelectAllTh,
+  SelectionBar,
+  SelectTd,
+  selectedRowClass,
+  useSelection
+} from '../selection';
 import { useSort } from '../hooks/useSort';
 import { PortLinks, portsText, toPortMappings } from '../ports';
 import type { ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
@@ -31,7 +42,10 @@ interface Row {
   ports: string;
   portList: PortMapping[];
   created: number;
+  self: boolean;
 }
+
+type BulkAction = 'start' | 'stop' | 'restart' | 'delete';
 
 export default function Containers() {
   const { canManage } = usePermissions();
@@ -42,6 +56,7 @@ export default function Containers() {
   const [stats, setStats] = useState<StatsMap>({});
   const [live, setLive] = useState<Record<string, LiveContainer>>({});
   const [q, setQ] = useState('');
+  const [bulkBusy, setBulkBusy] = useState<BulkAction | null>(null);
 
   async function load() {
     try {
@@ -105,7 +120,8 @@ export default function Containers() {
           memUsage: st?.memUsage ?? null,
           ports: portsText(toPortMappings(c.Ports)),
           portList: toPortMappings(c.Ports),
-          created: c.Created
+          created: c.Created,
+          self: !!c.Self
         };
       });
   }, [containers, live, stats, q]);
@@ -119,6 +135,57 @@ export default function Containers() {
   function act(id: string, name: string, action: 'start' | 'stop' | 'restart' | 'kill') {
     void ops.run(containerOp(id, name, action, () => void load()));
   }
+  // Filtered-out rows drop out of the selection, so a bulk action only reaches what is on screen.
+  const sel = useSelection(
+    rows,
+    (r) => r.id,
+    (r) => !r.self
+  );
+  const selRunning = sel.selectedItems.filter((c) => isRunningStatus(c.displayStatus));
+  const selStopped = sel.selectedItems.filter((c) => !isRunningStatus(c.displayStatus));
+
+  /** " (2)" when an action applies to only some of the selected containers. */
+  const partCount = (n: number) => (n > 0 && n < sel.selectedItems.length ? ` (${n})` : '');
+
+  async function bulk(action: Exclude<BulkAction, 'delete'>) {
+    const targets = action === 'start' ? selStopped : selRunning;
+    if (targets.length === 0) return;
+    setBulkBusy(action);
+    // In parallel, each with its own progress in the status column and the operations tray.
+    await Promise.all(targets.map((c) => ops.run(containerOp(c.id, c.name, action))));
+    setBulkBusy(null);
+    void load();
+  }
+
+  async function bulkDelete() {
+    const targets = sel.selectedItems;
+    if (targets.length === 0) return;
+    const ok = await confirmDialog({
+      title: `Delete ${plural(targets.length, 'container')}?`,
+      message: (
+        <BulkList
+          intro={
+            selRunning.length
+              ? `${plural(selRunning.length, 'running container is', 'running containers are')} stopped first. Data in anonymous volumes and in the containers' own filesystem is lost; named volumes are kept. Containers of a stack come back with its next deploy.`
+              : "Data in the containers' own filesystem is lost; named volumes are kept. Containers of a stack come back with its next deploy."
+          }
+          names={targets.map((c) => c.name)}
+        />
+      ),
+      confirmLabel: `Delete ${plural(targets.length, 'container')}`
+    });
+    if (!ok) return;
+    setBulkBusy('delete');
+    await runBulk(targets, (c) => api.del(`/api/containers/${c.id}`), {
+      label: (c) => c.name,
+      done: (n) => `${plural(n, 'container')} deleted`,
+      failed: (n) => `Could not delete ${plural(n, 'container')}`
+    });
+    setBulkBusy(null);
+    sel.clear();
+    await load();
+  }
+
   const th = (label: string, key: keyof Row) => (
     <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
   );
@@ -138,9 +205,56 @@ export default function Containers() {
           <p className="text-sm text-slate-500">No containers.</p>
         ) : (
           <div className="overflow-x-auto">
+            {canManage && (
+              <SelectionBar sel={sel} busy={!!bulkBusy}>
+                <Button
+                  variant="secondary"
+                  className="text-xs"
+                  loading={bulkBusy === 'start'}
+                  disabled={!!bulkBusy || selStopped.length === 0}
+                  title={selStopped.length ? undefined : 'None of the selected containers is stopped'}
+                  onClick={() => void bulk('start')}
+                >
+                  Start
+                  {partCount(selStopped.length)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="text-xs"
+                  loading={bulkBusy === 'stop'}
+                  disabled={!!bulkBusy || selRunning.length === 0}
+                  title={selRunning.length ? undefined : 'None of the selected containers is running'}
+                  onClick={() => void bulk('stop')}
+                >
+                  Stop
+                  {partCount(selRunning.length)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="text-xs"
+                  loading={bulkBusy === 'restart'}
+                  disabled={!!bulkBusy || selRunning.length === 0}
+                  title={selRunning.length ? undefined : 'None of the selected containers is running'}
+                  onClick={() => void bulk('restart')}
+                >
+                  Restart
+                  {partCount(selRunning.length)}
+                </Button>
+                <Button
+                  variant="danger"
+                  className="text-xs"
+                  loading={bulkBusy === 'delete'}
+                  disabled={!!bulkBusy}
+                  onClick={() => void bulkDelete()}
+                >
+                  Delete selected
+                </Button>
+              </SelectionBar>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
+                  {canManage && <SelectAllTh sel={sel} noun="containers" disabled={!!bulkBusy} />}
                   {th('Name', 'name')}
                   {th('Status', 'displayStatus')}
                   {th('CPU %', 'cpuPct')}
@@ -156,7 +270,16 @@ export default function Containers() {
                   const op = ops.get(containerKey(c.id));
                   const busy = isActive(op);
                   return (
-                    <tr key={c.id} className="border-t border-slate-800">
+                    <tr key={c.id} className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(c.id))}`}>
+                      {canManage && (
+                        <SelectTd
+                          sel={sel}
+                          id={c.id}
+                          label={c.name}
+                          reason={c.self ? 'Docker Web UI runs in this container' : undefined}
+                          disabled={!!bulkBusy}
+                        />
+                      )}
                       <td className="py-2">
                         <Link to={`/containers/${c.id}`} className="font-medium text-cyan-300 hover:underline">
                           {c.name}

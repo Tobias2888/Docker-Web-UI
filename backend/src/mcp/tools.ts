@@ -1,14 +1,15 @@
 /**
  * Tools offered to AI agents over MCP. Every call acts with the current rights of the user who created
  * the token: a stack member's agent sees only their granted stacks (and what belongs to them), exactly as
- * in the web UI. Deliberately limited even for admins: with an "operate" token agents can start/stop/restart
- * and deploy, but there are no tools to delete anything, open a shell, or change compose files: with those
- * an agent would effectively be root.
+ * in the web UI. With an "operate" token agents can start/stop/restart, deploy, edit compose files (under the
+ * stack's safe-compose policy, like in the web UI) and import external stacks (admins only). Still out of
+ * reach even for admins: deleting anything, shells, .env values, and the trusted / allow-build flags that
+ * lift the safe-compose policy: with those an agent would effectively be root.
  */
 import { z } from 'zod';
 import { docker, containerNameFor, portMappings } from '../dockerclient/client';
 import { demux } from '../dockerclient/stream';
-import { listStacksForUser, findStackByName, type GrantLevel, type Stack } from '../db/repos/stacks';
+import { listStacksForUser, findStackByName, updateStack, type GrantLevel, type Stack } from '../db/repos/stacks';
 import type { PublicUser } from '../db/repos/users';
 import { requireStackLevel, stackLevelForUser } from '../auth/guard';
 import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
@@ -16,7 +17,8 @@ import { getJob, latestJobs } from '../db/repos/jobs';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { externalStackAction, getExternal, isOwnContainer, listExternalStacks } from '../routes/externalStacks';
 import { scrubSecretsInText } from '../lib/redact';
-import { envContentFor } from '../compose/manager';
+import { ensureStackFiles, envContentFor, validateStackYaml } from '../compose/manager';
+import { importExternalStack, previewImport } from '../compose/importer';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 
 export type Access = 'read' | 'operate';
@@ -43,6 +45,8 @@ interface Tool<S extends z.ZodTypeAny = z.ZodTypeAny> {
   access: Access;
   /** Only for global roles: stack members cannot do this in the web UI either. */
   globalOnly?: boolean;
+  /** Only for admins: like the matching web UI action. */
+  adminOnly?: boolean;
   input: S;
   /** JSON Schema of `input`, as MCP clients expect. */
   inputSchema: Record<string, unknown>;
@@ -59,6 +63,17 @@ const obj = (properties: Record<string, unknown> = {}, required: string[] = []) 
 const str = (description: string, extra: Record<string, unknown> = {}) => ({ type: 'string', description, ...extra });
 
 const MAX_LOG_LINES = 500;
+const MAX_COMPOSE_BYTES = 512 * 1024;
+
+const envNames = (env: string) =>
+  env
+    .split('\n')
+    .map((l) => l.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1])
+    .filter((k): k is string => !!k);
+
+function requireAdmin(ctx: ToolContext): void {
+  if (ctx.user.role !== 'admin') throw forbidden('Only admins can do this');
+}
 const DEPLOY_WAIT_MS = 180_000;
 
 async function inspectContainer(ref: string) {
@@ -188,10 +203,7 @@ export const TOOLS = [
         const { stack: ext } = await getExternal(name);
         return { data: { type: 'external', ...ext, containers } };
       }
-      const envKeys = (envContentFor(stack) ?? '')
-        .split('\n')
-        .map((l) => l.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1])
-        .filter(Boolean);
+      const envKeys = envNames(envContentFor(stack) ?? '');
       const jobs = (await latestJobs(stack.id, 5)).map((j) => ({
         id: j.id,
         action: j.action,
@@ -406,6 +418,100 @@ export const TOOLS = [
           containers: { total: mine.length, running, stopped: mine.length - running },
           images: refs?.images.size ?? 0
         }
+      };
+    }
+  }),
+  tool({
+    name: 'preview_import',
+    description:
+      'Preview importing an external stack (started in a terminal, Portainer, …) as a managed stack: the compose file it would get (the original file if readable, else generated from the containers), the names of its .env variables, warnings and anything blocking the import. Admins only.',
+    access: 'read',
+    adminOnly: true,
+    input: z.object({ name: z.string().min(1).max(200) }),
+    inputSchema: obj({ name: str('External stack name') }, ['name']),
+    run: async ({ name }, ctx) => {
+      requireAdmin(ctx);
+      const p = await previewImport(name);
+      return {
+        data: {
+          name: p.name,
+          source: p.source,
+          source_path: p.sourcePath,
+          compose_yaml: p.composeYaml,
+          // Values can hold secrets; agents get the variable names only.
+          env_variable_names: envNames(p.env),
+          warnings: p.warnings,
+          blockers: p.blockers,
+          importable: p.blockers.length === 0
+        }
+      };
+    }
+  }),
+  tool({
+    name: 'import_stack',
+    description:
+      'Import an external stack as a managed stack, keeping its name so compose adopts its containers, volumes and networks. Uses the compose file from preview_import unless compose_yaml is given, and the .env found there. The compose file must pass the safe-compose policy (no trusted / build flags; an admin can set those in the web UI). With deploy=true it runs the deploy right away and returns its output; otherwise the containers keep running untouched until the next deploy. Admins only.',
+    access: 'operate',
+    adminOnly: true,
+    input: z.object({
+      name: z.string().min(1).max(200),
+      compose_yaml: z.string().min(1).max(MAX_COMPOSE_BYTES).optional(),
+      deploy: z.boolean().default(false)
+    }),
+    inputSchema: obj(
+      {
+        name: str('External stack name'),
+        compose_yaml: str('Compose file to use instead of the previewed one'),
+        deploy: { type: 'boolean', default: false, description: 'Deploy right after the import' }
+      },
+      ['name']
+    ),
+    run: async ({ name, compose_yaml, deploy }, ctx) => {
+      requireAdmin(ctx);
+      requireExternalAccess(name, ctx);
+      const preview = await previewImport(name);
+      await importExternalStack({
+        name,
+        composeYaml: compose_yaml ?? preview.composeYaml,
+        env: preview.env,
+        trusted: false,
+        allowBuild: false,
+        ownerId: ctx.user.id
+      });
+      const audit = {
+        action: 'stack.import',
+        resource: 'stack',
+        resourceId: name,
+        detail: { trusted: false, allowBuild: false, deploy, customCompose: !!compose_yaml }
+      };
+      if (!deploy) return { data: { stack: name, imported: true, warnings: preview.warnings }, audit };
+      const actor = { type: 'token' as const, id: ctx.actor.id, label: ctx.actor.label, ip: ctx.actor.ip };
+      const job = await startJob(name, 'up', actor, { pull: 'missing' });
+      return {
+        data: { stack: name, imported: true, warnings: preview.warnings, deploy: await awaitJob(name, job.id) },
+        audit
+      };
+    }
+  }),
+  tool({
+    name: 'update_compose',
+    description:
+      "Replace a managed stack's compose file (get the current one with get_stack). It is checked against the stack's safe-compose policy and saved; it takes effect with the next deploy (stack_action). Needs manage access to the stack.",
+    access: 'operate',
+    input: z.object({ stack: z.string().min(1), compose_yaml: z.string().min(1).max(MAX_COMPOSE_BYTES) }),
+    inputSchema: obj({ stack: str('Managed stack name'), compose_yaml: str('The complete new compose file') }, [
+      'stack',
+      'compose_yaml'
+    ]),
+    run: async ({ stack: name, compose_yaml }, ctx) => {
+      const stack = await managedStack(name, ctx, 'manage');
+      if (!stack) throw notFound(`No managed stack '${name}' (import an external stack first with import_stack)`);
+      await validateStackYaml(stack, compose_yaml);
+      const updated = await updateStack(stack.id, { compose_yaml });
+      await ensureStackFiles(updated, compose_yaml, envContentFor(updated));
+      return {
+        data: { stack: name, saved: true, next: 'Deploy with stack_action to apply the change' },
+        audit: { action: 'stack.manifest.update', resource: 'stack', resourceId: name }
       };
     }
   }),
