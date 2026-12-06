@@ -8,7 +8,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, errorMessage, envUrl } from './api';
+import { api, errorMessage, getCurrentEnv } from './api';
 import type { ContainerInspect, JobEvent, StackContainer } from './types';
 
 /** `pull` is a deploy (compose up) that re-pulls every image first. */
@@ -26,6 +26,8 @@ export interface Op {
   /** 0..1 */
   progress: number;
   startedAt: number;
+  /** How to pick the op up again after a page reload (kept in sessionStorage while it runs). */
+  resume?: ResumeInfo;
   error?: string;
 }
 
@@ -42,6 +44,12 @@ export interface OpCheck {
   note?: string;
 }
 
+/** What an op does, in a form that survives a page reload. `env` is the server it runs on. */
+export type ResumeInfo =
+  | { kind: 'container'; env: string; id: string; name: string; action: ContainerAction }
+  | { kind: 'xstack'; env: string; name: string; action: 'start' | 'stop' | 'restart' }
+  | { kind: 'stack'; env: string; name: string; action: 'up' | 'down'; pullAll?: boolean };
+
 export interface OpSpec {
   key: string;
   label: string;
@@ -56,6 +64,8 @@ export interface OpSpec {
   expectedMs?: number;
   /** Called once the operation is finished, successfully or not. */
   onSettled?: () => void;
+  /** Enough to rebuild the spec after a reload; the action is not sent again then, only watched. */
+  resume?: ResumeInfo;
 }
 
 const POLL_MS = 700;
@@ -84,12 +94,45 @@ const PAST: Record<OpAction, string> = {
 
 interface OpsContextValue {
   ops: Op[];
-  run: (spec: OpSpec) => Promise<boolean>;
+  run: (spec: OpSpec, resumedAt?: number) => Promise<boolean>;
   get: (key: string) => Op | undefined;
   dismiss: (key: string) => void;
 }
 
 const OpsContext = createContext<OpsContextValue | null>(null);
+
+const OPS_KEY = 'dwui.ops';
+/** Older saved ops are not resumed: whatever they did is long over. */
+const RESUME_MAX_AGE_MS = 15 * 60_000;
+
+interface SavedOp {
+  resume: ResumeInfo;
+  startedAt: number;
+}
+
+function loadSavedOps(): SavedOp[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(OPS_KEY) ?? '[]') as SavedOp[];
+    return Array.isArray(saved) ? saved.filter((o) => o?.resume && Date.now() - o.startedAt < RESUME_MAX_AGE_MS) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Rebuilds an op after a reload: it only watches, the action itself was already sent. */
+function specFromResume(r: ResumeInfo): OpSpec {
+  switch (r.kind) {
+    case 'container':
+      return containerOp(r.id, r.name, r.action, undefined, { env: r.env, resumed: true });
+    case 'xstack':
+      return externalStackOp(r.name, r.action, undefined, { env: r.env, resumed: true });
+    case 'stack':
+      return stackDeployOp(r.name, r.action, { pullAll: r.pullAll, env: r.env, resumed: true });
+  }
+}
+
+/** An API path on a given server (ops keep the server they started on, whatever is selected later). */
+const onEnv = (env: string, path: string) => `/api/envs/${env}${path.slice(4)}`;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -109,10 +152,10 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback((key: string) => setOps((prev) => prev.filter((o) => o.key !== key)), []);
 
   const run = useCallback(
-    async (spec: OpSpec): Promise<boolean> => {
+    async (spec: OpSpec, resumedAt?: number): Promise<boolean> => {
       if (active.current.has(spec.key)) return false;
       active.current.add(spec.key);
-      const startedAt = Date.now();
+      const startedAt = resumedAt ?? Date.now();
       const expected = spec.expectedMs ?? (spec.action === 'stop' || spec.action === 'restart' ? 6000 : 3000);
       setOps((prev) => [
         ...prev.filter((o) => o.key !== spec.key),
@@ -123,7 +166,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
           status: 'running',
           phase: `${PRESENT[spec.action]}…`,
           progress: 0.03,
-          startedAt
+          startedAt,
+          resume: spec.resume
         }
       ]);
 
@@ -208,6 +252,22 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [patch]
   );
 
+  // Running ops survive a reload (F5) of this tab: saved here, picked up again below.
+  useEffect(() => {
+    const saved: SavedOp[] = ops
+      .filter((o) => o.status === 'running' && o.resume)
+      .map((o) => ({ resume: o.resume!, startedAt: o.startedAt }));
+    if (saved.length) sessionStorage.setItem(OPS_KEY, JSON.stringify(saved));
+    else sessionStorage.removeItem(OPS_KEY);
+  }, [ops]);
+
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current) return;
+    resumed.current = true;
+    for (const { resume, startedAt } of loadSavedOps()) void run(specFromResume(resume), startedAt);
+  }, [run]);
+
   const value = useMemo<OpsContextValue>(
     () => ({ ops, run, dismiss, get: (key) => ops.find((o) => o.key === key) }),
     [ops, run, dismiss]
@@ -232,7 +292,7 @@ export const isActive = (op: Op | undefined) => op?.status === 'running';
 
 // ---------- op specs ----------
 
-export const containerKey = (id: string) => `container:${id.slice(0, 12)}`;
+export const containerKey = (id: string, env = getCurrentEnv()) => `container:${env}:${id.slice(0, 12)}`;
 
 type ContainerAction = 'start' | 'stop' | 'restart' | 'kill';
 
@@ -242,19 +302,33 @@ function reached(action: OpAction, state: string, health: string | null | undefi
 }
 
 /** A single container action, finished once the container is stopped, or running and healthy. */
-export function containerOp(id: string, name: string, action: ContainerAction, onSettled?: () => void): OpSpec {
+interface ResumeOpts {
+  /** Server the op runs on; the selected one by default. */
+  env?: string;
+  /** Rebuilt after a reload: do not send the action again, only watch. */
+  resumed?: boolean;
+}
+
+export function containerOp(
+  id: string,
+  name: string,
+  action: ContainerAction,
+  onSettled?: () => void,
+  { env = getCurrentEnv(), resumed = false }: ResumeOpts = {}
+): OpSpec {
   return {
-    key: containerKey(id),
+    key: containerKey(id, env),
     label: name,
     action,
+    resume: { kind: 'container', env, id, name, action },
     perform: async () => {
-      await api.post(`/api/containers/${id}/${action}`);
+      if (!resumed) await api.post(onEnv(env, `/api/containers/${id}/${action}`));
     },
     checkDuringPerform: false,
     check: async () => {
       // A kill is immediate; with a restart policy Docker may bring the container right back, which is expected.
       if (action === 'kill') return { done: 1, total: 1 };
-      const insp = await api.get<ContainerInspect>(`/api/containers/${id}`);
+      const insp = await api.get<ContainerInspect>(onEnv(env, `/api/containers/${id}`));
       const state = insp.State?.Status ?? 'unknown';
       const health = insp.State?.Health?.Status ?? null;
       const wantsRunning = action === 'start' || action === 'restart';
@@ -303,17 +377,23 @@ function stackCheck(action: OpAction, all: StackContainer[], settling: boolean):
   return { done, total, note, waiting: `${done} of ${total} containers ready` };
 }
 
-export const externalStackKey = (name: string) => `xstack:${name}`;
+export const externalStackKey = (name: string, env = getCurrentEnv()) => `xstack:${env}:${name}`;
 
 /** start/stop/restart of all containers of a compose project created outside this app. */
-export function externalStackOp(name: string, action: 'start' | 'stop' | 'restart', onSettled?: () => void): OpSpec {
-  const base = `/api/external-stacks/${encodeURIComponent(name)}`;
+export function externalStackOp(
+  name: string,
+  action: 'start' | 'stop' | 'restart',
+  onSettled?: () => void,
+  { env = getCurrentEnv(), resumed = false }: ResumeOpts = {}
+): OpSpec {
+  const base = onEnv(env, `/api/external-stacks/${encodeURIComponent(name)}`);
   return {
-    key: externalStackKey(name),
+    key: externalStackKey(name, env),
     label: name,
     action,
+    resume: { kind: 'xstack', env, name, action },
     perform: async () => {
-      await api.post(`${base}/${action}`);
+      if (!resumed) await api.post(`${base}/${action}`);
     },
     checkDuringPerform: action !== 'restart',
     expectedMs: action === 'start' ? 4000 : 8000,
@@ -323,24 +403,29 @@ export function externalStackOp(name: string, action: 'start' | 'stop' | 'restar
   };
 }
 
-export const stackKey = (name: string) => `stack:${name}`;
+export const stackKey = (name: string, env = getCurrentEnv()) => `stack:${env}:${name}`;
 
 /** compose up/down of a managed stack: waits for the deploy job, then for the containers. */
 export function stackDeployOp(
   name: string,
   action: 'up' | 'down',
-  opts: { onSettled?: () => void; onJobStarted?: () => void; pullAll?: boolean } = {}
+  opts: { onSettled?: () => void; onJobStarted?: () => void; pullAll?: boolean } & ResumeOpts = {}
 ): OpSpec {
+  const env = opts.env ?? getCurrentEnv();
   const pull = action === 'up' ? (opts.pullAll ? 'always' : 'missing') : undefined;
   return {
-    key: stackKey(name),
+    key: stackKey(name, env),
     label: name,
     action: opts.pullAll ? 'pull' : action,
+    resume: { kind: 'stack', env, name, action, pullAll: opts.pullAll },
     perform: async () => {
-      await api.post(`/api/stacks/${name}/deploy`, { action, pull });
-      opts.onJobStarted?.();
+      // After a reload the deploy is already running on the server: just follow it to the end.
+      if (!opts.resumed) {
+        await api.post(onEnv(env, `/api/stacks/${name}/deploy`), { action, pull });
+        opts.onJobStarted?.();
+      }
       await new Promise<void>((resolve, reject) => {
-        const es = new EventSource(envUrl(`/api/stacks/${name}/stream`));
+        const es = new EventSource(onEnv(env, `/api/stacks/${name}/stream`));
         es.onmessage = (ev) => {
           const msg = JSON.parse(ev.data as string) as JobEvent;
           if (msg.type !== 'done') return;
@@ -361,7 +446,9 @@ export function stackDeployOp(
     checkDuringPerform: action === 'down',
     expectedMs: opts.pullAll ? 45_000 : action === 'up' ? 15_000 : 8000,
     check: async (settling) => {
-      const r = await api.get<{ containers: StackContainer[]; deploying: boolean }>(`/api/stacks/${name}/status`);
+      const r = await api.get<{ containers: StackContainer[]; deploying: boolean }>(
+        onEnv(env, `/api/stacks/${name}/status`)
+      );
       if (r.deploying) return { done: 0, total: 1, waiting: 'Waiting for compose…' };
       // After "down" the containers are removed, so an empty list means done.
       return stackCheck(action, r.containers, settling);
