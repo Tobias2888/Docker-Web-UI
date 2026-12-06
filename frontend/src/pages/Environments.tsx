@@ -6,7 +6,20 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, Spinner, Textarea, toast } from '../ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Input,
+  Modal,
+  NotAdmin,
+  PageHeader,
+  PasswordInput,
+  Spinner,
+  Textarea,
+  toast
+} from '../ui';
 
 interface AdminEnvironment {
   id: number;
@@ -85,6 +98,8 @@ export default function Environments() {
   const [slugTouched, setSlugTouched] = useState(false);
   const [busy, setBusy] = useState('');
   const [probes, setProbes] = useState<Record<number, ProbeResult>>({});
+  /** SSH passwords typed for "Install key": kept only until the request is sent. */
+  const [passwords, setPasswords] = useState<Record<number, string>>({});
 
   const set = <K extends keyof typeof EMPTY>(k: K, v: (typeof EMPTY)[K]) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -121,7 +136,7 @@ export default function Environments() {
       setForm(EMPTY);
       setSlugTouched(false);
       await load();
-      toast('Server added: allow its key on the server, then test the connection', 'success');
+      toast('Server added: test the connection, trust the host key, then install the key', 'success');
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
@@ -175,6 +190,21 @@ export default function Environments() {
     if (!ok) return;
     await update(env, { hostKey: fingerprint }, `Trusted ${env.name}; connecting`);
     setProbes((p) => ({ ...p, [env.id]: { ...p[env.id], trusted: true } }));
+  }
+
+  async function installKey(env: AdminEnvironment) {
+    const password = passwords[env.id] ?? '';
+    setPasswords((p) => ({ ...p, [env.id]: '' }));
+    setBusy(`key${env.id}`);
+    try {
+      await api.post(`/api/admin/environments/${env.id}/install-key`, { password });
+      toast(`Key installed on ${env.config.host}; connecting`, 'success');
+      await load();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setBusy('');
+    }
   }
 
   async function remove(env: AdminEnvironment) {
@@ -285,16 +315,45 @@ export default function Environments() {
                       <p className="text-xs text-rose-400">{env.status.error}</p>
                     )}
 
-                    {!c.hostKey && c.publicKey && (
-                      <div className="space-y-1">
-                        <p className="text-xs text-slate-400">
-                          1. Allow this key on the server, for user <span className="font-mono">{c.username}</span> (who
-                          also needs access to Docker, e.g. the docker group):
+                    {c.publicKey && env.enabled && env.status.state !== 'connected' && (
+                      <div className="space-y-2 rounded-md border border-slate-800 px-3 py-2">
+                        <p className="text-xs font-medium text-slate-300">Set up</p>
+                        <p className={`text-xs ${c.hostKey ? 'text-slate-500 line-through' : 'text-slate-400'}`}>
+                          1. Test the connection and trust the host key.
                         </p>
+                        <p className="text-xs text-slate-400">
+                          2. Let Docker Web UI log in as <span className="font-mono">{c.username}</span> (who also needs
+                          access to Docker, e.g. the docker group), either with the user's password, once:
+                        </p>
+                        <form
+                          className="flex flex-wrap items-center gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void installKey(env);
+                          }}
+                        >
+                          <PasswordInput
+                            value={passwords[env.id] ?? ''}
+                            onChange={(e) => setPasswords((p) => ({ ...p, [env.id]: e.target.value }))}
+                            placeholder={c.hostKey ? `Password of ${c.username}` : 'Trust the host key first'}
+                            disabled={!c.hostKey}
+                            autoComplete="off"
+                            className="w-64"
+                          />
+                          <Button
+                            type="submit"
+                            className="text-xs"
+                            disabled={!c.hostKey || !passwords[env.id]}
+                            loading={busy === `key${env.id}`}
+                          >
+                            Install key
+                          </Button>
+                          <span className="text-xs text-slate-500">used for this one login, never stored</span>
+                        </form>
+                        <p className="text-xs text-slate-400">or by running this on the server yourself:</p>
                         <Copyable
                           text={`mkdir -p ~/.ssh && echo '${c.publicKey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`}
                         />
-                        <p className="text-xs text-slate-400">2. Test the connection and confirm the host key.</p>
                       </div>
                     )}
 

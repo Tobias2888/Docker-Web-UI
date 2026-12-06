@@ -1071,7 +1071,8 @@ describe('docker-web-ui integration', () => {
   });
 
   describe('SSH environments', () => {
-    const SSHD_IMAGE = 'dwui-test-sshd:2';
+    const SSHD_IMAGE = 'dwui-test-sshd:3';
+    const ROOT_PASSWORD = 'test-root-password-1';
     let sshd = '';
     let envId = 0;
     let stacksDir = '';
@@ -1079,10 +1080,10 @@ describe('docker-web-ui integration', () => {
     const sshdDockerfile = [
       `FROM ${ALPINE}`,
       'RUN apk add --no-cache openssh openssh-sftp-server && ssh-keygen -A && mkdir -p /root/.ssh /srv/stacks \\',
-      "  && chmod 700 /root/.ssh && sed -i 's/^root:[^:]*:/root:*:/' /etc/shadow \\",
-      "  && sed -i -e '/^#\\?\\(PermitRootLogin\\|AllowTcpForwarding\\|AllowStreamLocalForwarding\\)/d' /etc/ssh/sshd_config \\",
-      "  && printf 'PermitRootLogin prohibit-password\\nAllowStreamLocalForwarding yes\\n' >> /etc/ssh/sshd_config",
-      `CMD ["sh", "-c", "echo \\"$AUTHORIZED_KEY\\" > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e"]`
+      `  && chmod 700 /root/.ssh && echo 'root:${ROOT_PASSWORD}' | chpasswd \\`,
+      "  && sed -i -e '/^#\\?\\(PermitRootLogin\\|PasswordAuthentication\\|AllowTcpForwarding\\|AllowStreamLocalForwarding\\)/d' /etc/ssh/sshd_config \\",
+      "  && printf 'PermitRootLogin yes\\nPasswordAuthentication yes\\nAllowStreamLocalForwarding yes\\n' >> /etc/ssh/sshd_config",
+      'CMD ["/usr/sbin/sshd", "-D", "-e"]'
     ].join('\n');
     const status = async () =>
       (await admin.get('/api/admin/environments')).json.environments.find((e: any) => e.id === envId)?.status;
@@ -1122,8 +1123,6 @@ describe('docker-web-ui integration', () => {
           '-d',
           '-p',
           `127.0.0.1:${port}:22`,
-          '-e',
-          `AUTHORIZED_KEY=${publicKey}`,
           '-v',
           '/var/run/docker.sock:/var/run/docker.sock',
           '-v',
@@ -1135,11 +1134,16 @@ describe('docker-web-ui integration', () => {
 
         // Not trusted yet: the driver refuses to connect until the host key is confirmed.
         expect((await status()).state).toBe('error');
+        // Installing the key with a password needs a trusted host key first (the password must not go to an impostor).
+        await expectStatus(admin, 'POST', `/api/admin/environments/${envId}/install-key`, 400, {
+          password: ROOT_PASSWORD
+        });
+        // The key is not on the server yet: the test still shows the host key, but cannot log in.
         let probe: any = null;
         await waitForCondition(
           async () => {
             probe = (await admin.post(`/api/admin/environments/${envId}/test`)).json;
-            return !!probe.dockerVersion;
+            return !!probe.fingerprint;
           },
           30000,
           1000
@@ -1149,12 +1153,34 @@ describe('docker-web-ui integration', () => {
         });
         expect(probe.trusted).toBe(false);
         expect(probe.fingerprint).toMatch(/^[A-Za-z0-9+/]{43}$/);
+        expect(probe.dockerVersion).toBeUndefined();
+        expect(probe.error).toContain('authorized_keys');
         // A wrong fingerprint never connects; the confirmed one does.
         await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { hostKey: 'A'.repeat(43) });
         await new Promise((r) => setTimeout(r, 2000));
         expect((await status()).state).not.toBe('connected');
         await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { hostKey: probe.fingerprint });
+        // Trusted, but the key is still missing; the user's password installs it, once.
+        const wrong = await expectStatus(admin, 'POST', `/api/admin/environments/${envId}/install-key`, 400, {
+          password: 'not-the-password'
+        });
+        expect(wrong.json.error.message).toContain('refused the password');
+        await expectStatus(admin, 'POST', `/api/admin/environments/${envId}/install-key`, 200, {
+          password: ROOT_PASSWORD
+        });
+        // Installing twice does not add the key twice.
+        await expectStatus(admin, 'POST', `/api/admin/environments/${envId}/install-key`, 200, {
+          password: ROOT_PASSWORD
+        });
+        const authorized = execFileSync(dockerPath(), ['exec', sshd, 'cat', '/root/.ssh/authorized_keys']).toString();
+        expect(authorized.trim().split('\n')).toEqual([publicKey]);
         await waitForCondition(async () => (await status())?.state === 'connected', 30000, 500);
+        expect((await admin.post(`/api/admin/environments/${envId}/test`)).json).toMatchObject({ trusted: true });
+        // The password is in no log and no activity entry.
+        expect(server.logs()).not.toContain(ROOT_PASSWORD);
+        const audit = await admin.get('/api/admin/audit?action=environment.install_key&limit=10');
+        expect(JSON.stringify(audit.json)).not.toContain(ROOT_PASSWORD);
+        expect(audit.json.entries.length).toBeGreaterThanOrEqual(1);
         expect((await admin.get('/api/environments')).json.environments.map((e: any) => e.slug)).toContain('sshtest');
 
         // A stack on the remote host: its files go there, and ./data points at the remote stack folder.

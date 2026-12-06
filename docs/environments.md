@@ -8,17 +8,24 @@ server it runs on is always there (`local`). Others are added under **Servers** 
 
 1. **Servers → Add server**: name, short name (used in URLs, e.g. `home`), host, SSH port, user, the folder for
    stack files on that server (default `/home/<user>/docker-web-ui/stacks`) and its Docker socket.
-2. Docker Web UI generates an ed25519 key (or uses a private key you paste, without passphrase). Run the
-   command shown on the server to allow it:
+2. Docker Web UI generates an ed25519 key, or uses a private key you paste (without passphrase).
+3. **Test connection** shows the server's host key fingerprint. It works before the key is installed, because
+   the host key is checked before login. Compare it with the server's own
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and click **Trust this host key**. Docker Web UI never
+   connects to a host whose key does not match the trusted one. If a server is reinstalled, test again and trust
+   the new key.
+4. Allow Docker Web UI's key on the server, in one of two ways:
+   - **Install key**: enter the SSH user's password once. Docker Web UI logs in with it, only to the trusted
+     host, adds its public key to `~/.ssh/authorized_keys`, and forgets the password. The password is not stored
+     and never appears in logs or the activity log. The server must allow password login for this
+     (`PasswordAuthentication`).
+   - Or run the command shown yourself on the server:
 
-   ```bash
-   mkdir -p ~/.ssh && echo 'ssh-ed25519 AAAA… docker-web-ui' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
-   ```
+     ```bash
+     mkdir -p ~/.ssh && echo 'ssh-ed25519 AAAA… docker-web-ui' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+     ```
 
-3. **Test connection** shows the server's host key fingerprint and its Docker version. Compare the fingerprint
-   with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and click **Trust this host
-   key**. Docker Web UI never connects to a host whose key does not match the trusted one. If a server is
-   reinstalled, test again and trust the new key.
+   From then on Docker Web UI connects with its key.
 
 Requirements on the server:
 

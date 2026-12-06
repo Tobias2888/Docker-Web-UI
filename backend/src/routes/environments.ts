@@ -19,7 +19,7 @@ import {
   type Environment
 } from '../db/repos/environments';
 import { dropDriver, getDriver, readSecrets, refreshDriver } from '../environments/registry';
-import { probeSsh, type SshConfig } from '../environments/ssh';
+import { installKeyWithPassword, probeSsh, type SshConfig } from '../environments/ssh';
 import { LOCAL_ENV_ID, type DriverStatus } from '../environments/types';
 
 const absPath = z
@@ -168,6 +168,39 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
       detail: { ok: !result.error, trusted: result.trusted, ...(result.error ? { error: result.error } : {}) }
     });
     return result;
+  });
+
+  /**
+   * Installs the server's public key with the SSH user's password, once. The password is used for that login
+   * only: not stored, not logged, not audited.
+   */
+  app.post('/api/admin/environments/:id/install-key', async (req) => {
+    const admin = requireAdmin(req);
+    const { id } = idParam.parse(req.params);
+    const parsed = z.object({ password: z.string().min(1).max(1024) }).safeParse(req.body);
+    if (!parsed.success) throw badRequest('Enter the SSH password');
+    const env = await getSsh(id);
+    const cfg = env.config as unknown as SshConfig;
+    try {
+      await installKeyWithPassword(cfg, parsed.data.password);
+    } catch (err) {
+      await auditUser(req, admin, {
+        action: 'environment.install_key.failed',
+        resource: 'environment',
+        resourceId: env.slug,
+        detail: { error: err instanceof Error ? err.message : String(err) }
+      });
+      throw err;
+    }
+    // Connect right away with the key instead of waiting for the next retry.
+    await refreshDriver(env);
+    await auditUser(req, admin, {
+      action: 'environment.install_key',
+      resource: 'environment',
+      resourceId: env.slug,
+      detail: { user: cfg.username, host: cfg.host }
+    });
+    return { ok: true };
   });
 
   app.put('/api/admin/environments/:id', async (req) => {

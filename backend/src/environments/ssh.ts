@@ -337,3 +337,63 @@ export async function probeSsh(cfg: SshConfig, privateKey: string): Promise<Prob
     client.end();
   }
 }
+
+/** An authorized_keys line Docker Web UI wrote itself: nothing a shell could misread. */
+const PUBLIC_KEY_RE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+( [A-Za-z0-9._@-]+)?$/;
+
+/**
+ * Logs in once with the user's password and appends the environment's public key to ~/.ssh/authorized_keys
+ * (if it is not there yet). Only to a host whose key is already trusted, so the password cannot go to an
+ * impostor; the password is used for this one login and kept nowhere.
+ */
+export async function installKeyWithPassword(cfg: SshConfig, password: string): Promise<void> {
+  if (!cfg.hostKey) throw badRequest('Test the connection and trust the host key first');
+  const publicKey = cfg.publicKey ?? '';
+  if (!PUBLIC_KEY_RE.test(publicKey)) throw badRequest('This server has no usable public key');
+  const client = new Client();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      client
+        .on('ready', () => resolve())
+        .on('error', reject)
+        // Servers that only offer keyboard-interactive ("Password:" prompts) get the password there.
+        .on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) =>
+          finish(prompts.map(() => password))
+        )
+        .connect({
+          host: cfg.host,
+          port: cfg.port || 22,
+          username: cfg.username,
+          password,
+          tryKeyboard: true,
+          readyTimeout: 15_000,
+          hostVerifier: (key: Buffer) => fingerprintOf(key) === cfg.hostKey
+        });
+    });
+    const line = quote(publicKey);
+    const script =
+      `umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && ` +
+      `(grep -qxF ${line} ~/.ssh/authorized_keys || printf '%s\\n' ${line} >> ~/.ssh/authorized_keys) && ` +
+      `chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys`;
+    await new Promise<void>((resolve, reject) =>
+      client.exec(script, (err, stream) => {
+        if (err) return reject(err);
+        let errOut = '';
+        stream.on('data', () => {});
+        stream.stderr.on('data', (d: Buffer) => (errOut += d.toString()));
+        stream.on('close', (code: number | null) =>
+          code === 0 ? resolve() : reject(new Error(errOut.trim() || `exit code ${code}`))
+        );
+      })
+    );
+  } catch (err) {
+    const e = err as Error & { level?: string };
+    if (e.level === 'client-authentication')
+      throw badRequest(
+        'The server refused the password (wrong password, or password login is disabled: PasswordAuthentication in sshd_config).'
+      );
+    throw badRequest(`Could not install the key: ${describeSshError(e)}`);
+  } finally {
+    client.end();
+  }
+}
