@@ -34,6 +34,24 @@ export async function finishJob(id: number, status: 'success' | 'failed'): Promi
   await query(`UPDATE deploy_jobs SET status = $2, finished_at = now() WHERE id = $1`, [id, status]);
 }
 
+/**
+ * Deploys still marked running when the app starts were cut off by a restart (e.g. Docker Web UI was
+ * replaced mid-deploy): mark them and their stacks failed instead of "running" forever.
+ */
+export async function failInterruptedJobs(): Promise<number> {
+  const note = 'interrupted: Docker Web UI restarted during this deploy';
+  const jobs = await query<{ id: number }>(
+    `UPDATE deploy_jobs SET status = 'failed', finished_at = now(), output = coalesce(output, '') || $1
+     WHERE status = 'running' RETURNING id`,
+    [`\n[${note}]\n`]
+  );
+  await query(
+    `UPDATE stacks SET last_deploy_status = 'failed', last_deploy_error = $1 WHERE last_deploy_status = 'running'`,
+    [note]
+  );
+  return jobs.length;
+}
+
 export async function getJob(id: number): Promise<DeployJob> {
   const r = await queryOne<DeployJob>('SELECT * FROM deploy_jobs WHERE id = $1', [id]);
   if (!r) throw notFound('Job not found');

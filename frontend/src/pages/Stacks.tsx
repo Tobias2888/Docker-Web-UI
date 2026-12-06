@@ -6,6 +6,18 @@ import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
 import type { ExternalStack, StackSummary } from '../types';
 import { Badge, Button, Card, JobStatusPill, Modal, PageHeader, Input, EmptyState, Spinner, toast } from '../ui';
 
+/** "2/3 running", like external stacks; while something is still deploying the live status page tells more. */
+function RunningBadge({ running, total }: { running?: number | null; total?: number | null }) {
+  if (total === null || total === undefined || running === null || running === undefined)
+    return <Badge title="The server is not reachable right now">unknown</Badge>;
+  if (total === 0) return <Badge title="No containers: not deployed, or taken down">not running</Badge>;
+  return (
+    <Badge tone={running === 0 ? 'rose' : running === total ? 'green' : 'amber'}>
+      {running}/{total} running
+    </Badge>
+  );
+}
+
 export default function Stacks() {
   const { isAdmin, canViewHost } = usePermissions();
   const [stacks, setStacks] = useState<StackSummary[]>([]);
@@ -85,14 +97,18 @@ export default function Stacks() {
                 <Link to={`/stacks/${s.name}`} className="text-base font-semibold text-cyan-300 hover:underline">
                   {s.name}
                 </Link>
-                <JobStatusPill status={s.last_deploy_status} />
+                <RunningBadge running={s.running} total={s.containers} />
               </div>
               <div className="mb-3 flex flex-wrap gap-1.5 text-xs text-slate-500">
                 {s.trusted && <Badge tone="violet">trusted</Badge>}
                 {s.allow_build && <Badge tone="amber">allow_build</Badge>}
                 {s.auto_redeploy_cron ? <Badge tone="cyan">cron {s.auto_redeploy_cron}</Badge> : null}
                 {!s.has_manifest && <Badge tone="rose">no manifest</Badge>}
-                <span className="text-slate-600">last deploy {timeAgo(s.last_deployed_at)}</span>
+                <span className="flex items-center gap-1 text-slate-600" title={s.last_deploy_error ?? undefined}>
+                  last deploy
+                  {s.last_deploy_status ? <JobStatusPill status={s.last_deploy_status} /> : null}
+                  {timeAgo(s.last_deployed_at)}
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <Link to={`/stacks/${s.name}`}>

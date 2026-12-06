@@ -284,11 +284,14 @@ export type Tone = 'slate' | 'green' | 'cyan' | 'amber' | 'rose' | 'violet';
 export function Badge({
   tone = 'slate',
   children,
-  className = ''
+  className = '',
+  title
 }: {
   tone?: Tone;
   children: ReactNode;
   className?: string;
+  /** Hover text. */
+  title?: string;
 }) {
   const tones: Record<Tone, string> = {
     slate: 'bg-slate-800 text-slate-300',
@@ -300,6 +303,7 @@ export function Badge({
   };
   return (
     <span
+      title={title}
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}
     >
       {children}

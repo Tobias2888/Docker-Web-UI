@@ -157,6 +157,17 @@ export async function startJob(
     const driver = driverForStack(stack); // throws for a disabled or unknown server
     if (action === 'up' && stack.allow_build && driver.kind !== 'local')
       throw badRequest('Building images is only supported on the local server so far');
+    // Deploying the stack Docker Web UI runs in replaces the container running the deploy halfway through.
+    const own = await driver
+      .docker()
+      .listContainers({ all: true, filters: JSON.stringify({ label: [`com.docker.compose.project=${stack.name}`] }) })
+      .then((cs) => cs.some((c) => driver.isOwnContainer(c.Id)))
+      .catch(() => false);
+    if (own)
+      throw badRequest(
+        'This stack runs Docker Web UI itself: deploying it from here would stop Docker Web UI in the middle of ' +
+          'the deploy. Update it on the host instead: docker compose pull && docker compose up -d'
+      );
     if (activeJobs.has(stack.id)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
       if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');

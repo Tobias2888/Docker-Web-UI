@@ -21,7 +21,8 @@ import { encryptSecret, decryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import { auditUser } from '../audit';
 import * as manager from '../compose/manager';
-import { driverForStack } from '../environments/registry';
+import { dockerFor, driverForStack } from '../environments/registry';
+import type Docker from 'dockerode';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { removeStackResources } from '../compose/remove';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
@@ -57,6 +58,28 @@ const flagsSchema = z.object({
   allowBuild: z.boolean().optional(),
   autoRedeployCron: z.string().max(200).nullable().optional()
 });
+
+/** Running / total containers per compose project on a host; null if the host cannot be asked right now. */
+async function projectCounts(getDocker: () => Docker): Promise<Map<string, { running: number; total: number }> | null> {
+  try {
+    const docker = getDocker(); // throws for a disabled or unknown server
+    const counts = new Map<string, { running: number; total: number }>();
+    const containers = await docker.listContainers({
+      all: true,
+      filters: JSON.stringify({ label: ['com.docker.compose.project'] })
+    });
+    for (const c of containers) {
+      const project = c.Labels['com.docker.compose.project'];
+      const n = counts.get(project) ?? { running: 0, total: 0 };
+      n.total++;
+      if (c.State === 'running') n.running++;
+      counts.set(project, n);
+    }
+    return counts;
+  } catch {
+    return null;
+  }
+}
 
 function publicStack(s: Stack, level: GrantLevel | null) {
   return {
@@ -97,7 +120,15 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const u = requireUser(req);
     const isGlobal = u.role !== 'stack_member';
     const stacks = await listStacksForUser(u.id, isGlobal, req.envId);
-    const out = await Promise.all(stacks.map(async (s) => publicStack(s, await stackLevelForUser(u, s))));
+    const counts = await projectCounts(() => dockerFor(req));
+    const out = await Promise.all(
+      stacks.map(async (s) => ({
+        ...publicStack(s, await stackLevelForUser(u, s)),
+        // null: the server is not reachable right now, so the counts are unknown.
+        containers: counts ? (counts.get(s.name)?.total ?? 0) : null,
+        running: counts ? (counts.get(s.name)?.running ?? 0) : null
+      }))
+    );
     return { stacks: out };
   });
 

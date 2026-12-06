@@ -131,6 +131,9 @@ export interface StackSummary {
   updated_at: string;
   has_manifest: boolean;
   level: GrantLevel | null;
+  /** Containers of the stack on its server and how many run (only in the stack list; null: server unreachable). */
+  containers?: number | null;
+  running?: number | null;
 }
 
 export interface StackDetail extends StackSummary {

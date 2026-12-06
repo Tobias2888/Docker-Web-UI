@@ -2,6 +2,7 @@ import { config } from './config';
 import { runMigrations } from './db/migrate';
 import { buildApp } from './app';
 import { initScheduler } from './scheduler';
+import { failInterruptedJobs } from './db/repos/jobs';
 import { startMonitor } from './streaming/monitor';
 import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
@@ -36,6 +37,8 @@ async function main(): Promise<void> {
   await manager
     .writeAllStackFiles()
     .catch((err: unknown) => console.error('[server] writing stack files failed:', err));
+  const interrupted = await failInterruptedJobs().catch(() => 0);
+  if (interrupted) console.warn(`[server] marked ${interrupted} interrupted deploy(s) as failed`);
   await initScheduler();
   startMonitor();
   setInterval(

@@ -471,6 +471,10 @@ describe('docker-web-ui integration', () => {
       const status = await admin.get('/api/stacks/alpha/status');
       expect(status.json.containers.length).toBeGreaterThanOrEqual(1);
       expect(status.json.deploying).toBe(false);
+      // The stack list says how many of the stack's containers run, like for external stacks.
+      const listed = (await admin.get('/api/stacks')).json.stacks.find((x: any) => x.name === 'alpha');
+      expect(listed.containers).toBe(status.json.containers.length);
+      expect(listed.running).toBe(status.json.containers.filter((c: any) => c.state === 'running').length);
 
       const jobs = await admin.get('/api/stacks/alpha/jobs');
       const upJob = jobs.json.jobs.find((j: any) => j.action === 'up' && j.status === 'success');
