@@ -165,6 +165,7 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 | | |
 |---|---|
 | [Stacks](docs/stacks.md) | Stack folder, deploying, importing, deleting |
+| [Servers](docs/environments.md) | Managing other Docker hosts over SSH |
 | [Security & roles](docs/security.md) | Permission matrix, safe-compose policy, secrets, activity log |
 | [AI agents (MCP)](docs/mcp.md) | Connecting Claude Code and other MCP clients |
 | [External API & webhooks](docs/API.md) | v1 API, webhook payloads, notifications |

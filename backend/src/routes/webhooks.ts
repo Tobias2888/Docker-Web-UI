@@ -74,6 +74,7 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
         kind: h.kind,
         name: h.name,
         stack_name: h.stack_name ?? '',
+        environment: h.environment ?? 'local',
         enabled: h.enabled,
         config: h.config,
         has_secret: !!h.secret_hash,

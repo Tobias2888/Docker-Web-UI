@@ -1027,6 +1027,43 @@ describe('docker-web-ui integration', () => {
       await expectStatus(member, 'GET', '/api/envs/remote/stacks/alpha/status', 403);
     });
 
+    it('lets MCP agents pick the server, and asks when a stack name is ambiguous', async () => {
+      const token = (await admin.post('/api/mcp-tokens', { name: 'env-agent', access: 'read' })).json.token;
+      const mcp = new ApiClient(server.url);
+      const rpc = async (method: string, params?: unknown) =>
+        (await mcp.post('/mcp', { jsonrpc: '2.0', id: 1, method, params }, { authorization: `Bearer ${token}` })).json
+          .result;
+      const call = (name: string, args: unknown = {}) => rpc('tools/call', { name, arguments: args });
+
+      const tools = (await rpc('tools/list')).tools;
+      expect(tools.find((t: any) => t.name === 'get_stack').inputSchema.properties.environment).toBeDefined();
+      expect(tools.find((t: any) => t.name === 'list_environments').inputSchema.properties.environment).toBeUndefined();
+
+      const envs = (await call('list_environments')).structuredContent.result.map((e: any) => e.environment);
+      expect(envs).toEqual(expect.arrayContaining(['local', 'remote']));
+
+      const listed = (await call('list_stacks')).structuredContent.managed.filter((s: any) => s.name === 'alpha');
+      expect(listed.map((s: any) => s.environment).sort()).toEqual(['local', 'remote']);
+      const onlyLocal = (await call('list_stacks', { environment: 'local' })).structuredContent.managed;
+      expect(onlyLocal.every((s: any) => s.environment === 'local')).toBe(true);
+
+      // alpha exists on two servers: the agent has to say which.
+      const ambiguous = await call('get_stack', { name: 'alpha' });
+      expect(ambiguous.isError).toBe(true);
+      expect(ambiguous.content[0].text).toContain('environment');
+      const local = await call('get_stack', { name: 'alpha', environment: 'local' });
+      expect(local.isError).toBeFalsy();
+      expect(local.structuredContent.environment).toBe('local');
+      // A name that exists once is found without naming the server.
+      const unique = (await call('list_stacks', { environment: 'local' })).structuredContent.managed.find(
+        (s: any) => s.name !== 'alpha'
+      );
+      if (unique) expect((await call('get_stack', { name: unique.name })).isError).toBeFalsy();
+      const unknown = await call('list_containers', { environment: 'nope' });
+      expect(unknown.isError).toBe(true);
+      expect(unknown.content[0].text).toContain('list_environments');
+    });
+
     it('cleans up the test environment', async () => {
       await sql('DELETE FROM stacks WHERE environment_id = $1', [remoteId]);
       await sql('DELETE FROM environments WHERE id = $1', [remoteId]);
@@ -1499,7 +1536,8 @@ describe('docker-web-ui integration', () => {
         expect(deploy.content[0].text).toContain("No stack 'alpha'");
         const edit = await call(member2Ops, 'update_compose', { stack: 'alpha', compose_yaml: 'services: {}' });
         expect(edit.isError).toBe(true);
-        expect(edit.content[0].text).toContain("No stack 'alpha'");
+        // Reported like a stack that does not exist: nothing reveals that alpha is there.
+        expect(edit.content[0].text).toMatch(/No (managed )?stack 'alpha'/);
       });
 
       it("gives an auditor's agent read access only", async () => {

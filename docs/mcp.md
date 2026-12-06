@@ -10,8 +10,17 @@ claude mcp add --transport http docker-web-ui http://<host>:3000/mcp --header "A
 
 | Access | Tools |
 |---|---|
-| Read-only | `list_stacks`, `get_stack`, `get_deploy_output`, `list_containers`, `get_container`, `container_logs`, `list_images`, `list_volumes`, `list_networks`, `system_info`; admins also `preview_import` |
+| Read-only | `list_environments`, `list_stacks`, `get_stack`, `get_deploy_output`, `list_containers`, `get_container`, `container_logs`, `list_images`, `list_volumes`, `list_networks`, `system_info`; admins also `preview_import` |
 | Read & operate | additionally `container_action` (start/stop/restart), `stack_action` (deploy, pull & deploy, down; start/stop/restart for external stacks), `update_compose` (replace a managed stack's compose file); admins also `import_stack` (turn an external stack, e.g. from Portainer, into a managed one, optionally deploying it) |
+
+## Several servers
+
+If Docker Web UI manages [several servers](environments.md), every tool takes an optional `environment`, the
+server's slug from `list_environments`, and acts on the local server without it.
+
+- `list_stacks` lists managed stacks of every server, each with its `environment`.
+- Stack tools find a stack by name on any server if exactly one stack of that name is visible. When several
+  servers have one, the tool asks for `environment`.
 
 ## What an agent can reach
 

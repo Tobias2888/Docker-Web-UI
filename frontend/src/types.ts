@@ -258,6 +258,8 @@ export interface InboundHook {
   kind: InboundKind;
   name: string;
   stack_name: string;
+  /** Slug of the server the stack runs on. */
+  environment: string;
   enabled: boolean;
   config: { repo?: string; branch?: string; events?: string[] } | null;
   has_secret: boolean;

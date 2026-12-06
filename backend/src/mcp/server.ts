@@ -15,6 +15,7 @@ import * as tokensRepo from '../db/repos/tokens';
 import * as usersRepo from '../db/repos/users';
 import { scopeForUser } from '../auth/scope';
 import { getDriver } from '../environments/registry';
+import { findEnvironmentBySlug } from '../db/repos/environments';
 import { LOCAL_ENV_ID } from '../environments/types';
 import { TOOLS, type Access, type AnyTool, type ToolContext, type ToolResult } from './tools';
 
@@ -24,7 +25,9 @@ const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
 const SERVER_INFO = { name: 'docker-web-ui', version: '1.0.0' };
 const INSTRUCTIONS =
-  'Docker Web UI manages Docker on one host. Use list_stacks / list_containers to orient yourself, ' +
+  'Docker Web UI manages Docker on one or more servers (list_environments). Every tool takes an optional ' +
+  '"environment" (server slug, default "local"); stack tools find a stack by name on any server if the name ' +
+  'is unique. Use list_stacks / list_containers to orient yourself, ' +
   'get_container / container_logs / get_deploy_output to investigate, and (if this token may operate) ' +
   'container_action / stack_action to start, stop, restart or deploy, update_compose to change a managed ' +
   "stack's compose file (then deploy), and preview_import / import_stack (admins) to turn an external stack " +
@@ -97,14 +100,11 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
   const name = String(params?.name ?? '');
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new RpcFault(-32602, `Unknown tool: ${name}`);
-  const ctx: ToolContext = {
-    access: caller.access,
-    user: caller.user,
-    scope: await scopeForUser(caller.user, LOCAL_ENV_ID),
-    driver: getDriver(LOCAL_ENV_ID),
-    actor: { id: Number(caller.token.id), label: caller.token.name, ip: caller.ip }
-  };
-  const base = { actorType: 'token' as const, actorId: ctx.actor.id, actorLabel: ctx.actor.label, ip: caller.ip };
+  // `environment` (which Docker host) is handled here for every tool, then removed before the tool's own
+  // validation, so tools only see the context it resolves to.
+  const { environment, ...toolArgs } = (params?.arguments ?? {}) as Record<string, unknown>;
+  const actor = { id: Number(caller.token.id), label: caller.token.name, ip: caller.ip };
+  const base = { actorType: 'token' as const, actorId: actor.id, actorLabel: actor.label, ip: caller.ip };
   if (tool.access === 'operate' && caller.access !== 'operate') {
     await audit({
       ...base,
@@ -116,7 +116,17 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
     return toolError(`'${name}' needs a token with operate access; this token is read-only.`);
   }
   try {
-    const args = (tool.input as { parse: (v: unknown) => unknown }).parse(params?.arguments ?? {});
+    const env = await resolveEnvironment(environment);
+    const ctx: ToolContext = {
+      access: caller.access,
+      user: caller.user,
+      scope: await scopeForUser(caller.user, env.id),
+      driver: getDriver(env.id),
+      envSlug: env.slug,
+      envExplicit: environment !== undefined,
+      actor
+    };
+    const args = (tool.input as { parse: (v: unknown) => unknown }).parse(toolArgs);
     const run = tool.run as (a: unknown, c: ToolContext) => Promise<ToolResult>;
     const result = await run(args, ctx);
     await audit(
@@ -145,6 +155,31 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
     // Tool failures are results the agent can read and react to, not protocol errors.
     return toolError(message);
   }
+}
+
+/** The environment a tool call names (`environment`: slug), the local host if it names none. */
+async function resolveEnvironment(arg: unknown): Promise<{ id: number; slug: string }> {
+  if (arg === undefined || arg === null || arg === '') return { id: LOCAL_ENV_ID, slug: 'local' };
+  if (typeof arg !== 'string') throw new Error('environment must be a server name (slug), e.g. "local"');
+  const env = await findEnvironmentBySlug(arg);
+  if (!env || !env.enabled) throw new Error(`No server '${arg}' (list_environments shows the servers)`);
+  return { id: env.id, slug: env.slug };
+}
+
+/** Every tool but list_environments takes `environment`; added here so tools need not repeat it. */
+function withEnvironment(t: AnyTool): Record<string, unknown> {
+  if (t.name === 'list_environments') return t.inputSchema;
+  const schema = t.inputSchema as { properties?: Record<string, unknown> };
+  return {
+    ...schema,
+    properties: {
+      ...(schema.properties ?? {}),
+      environment: {
+        type: 'string',
+        description: 'Server (environment slug from list_environments) to act on; default "local".'
+      }
+    }
+  };
 }
 
 /** structuredContent must be an object. */
@@ -178,7 +213,7 @@ async function handle(caller: Caller, msg: RpcRequest): Promise<unknown> {
         tools: visibleTools(caller).map((t) => ({
           name: t.name,
           description: t.description,
-          inputSchema: t.inputSchema,
+          inputSchema: withEnvironment(t),
           annotations: {
             readOnlyHint: t.access === 'read',
             destructiveHint: false,

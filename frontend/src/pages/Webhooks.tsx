@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, errorMessage } from '../api';
+import { api, errorMessage, getCurrentEnv } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
@@ -54,10 +54,11 @@ const EVENTS = [
   'test'
 ];
 
-function inboundUrl(h: Pick<InboundHook, 'kind' | 'stack_name'>): string {
+function inboundUrl(h: Pick<InboundHook, 'kind' | 'stack_name' | 'environment'>): string {
   if (h.kind === 'github') return `${location.origin}/api/v1/webhooks/github`;
   if (h.kind === 'dockerhub') return `${location.origin}/api/v1/webhooks/dockerhub?token=<token>`;
-  return `${location.origin}/api/v1/webhooks/deploy/${h.stack_name}`;
+  const server = h.environment && h.environment !== 'local' ? `${h.environment}/` : '';
+  return `${location.origin}/api/v1/webhooks/deploy/${server}${h.stack_name}`;
 }
 
 /** Shown once after creating an inbound hook whose secret or token the server generated. */
@@ -109,6 +110,8 @@ export default function Webhooks() {
           kind: form.kind,
           name: form.name,
           stackName: form.stackName,
+          // The stack picker lists the stacks of the server selected in the sidebar.
+          environment: getCurrentEnv(),
           secret: form.secret || undefined,
           config: parseJsonField('Config', form.config)
         });
@@ -235,7 +238,10 @@ export default function Webhooks() {
                 <div className="flex items-center gap-2">
                   <Badge tone="violet">{h.kind}</Badge>
                   <span className="font-medium">{h.name}</span>
-                  <span className="text-xs text-slate-500">→ {h.stack_name}</span>
+                  <span className="text-xs text-slate-500">
+                    → {h.environment !== 'local' ? `${h.environment} / ` : ''}
+                    {h.stack_name}
+                  </span>
                   {enabledBadge(h.enabled)}
                 </div>
                 <div className="flex gap-1">
@@ -448,11 +454,12 @@ export default function Webhooks() {
             </p>
             <div className="break-all rounded bg-slate-950 px-3 py-2 font-mono text-xs text-cyan-300">
               {created.kind === 'dockerhub'
-                ? inboundUrl({ kind: 'dockerhub', stack_name: created.stackName }).replace(
-                    '<token>',
-                    created.token ?? ''
-                  )
-                : inboundUrl({ kind: created.kind, stack_name: created.stackName })}
+                ? inboundUrl({
+                    kind: 'dockerhub',
+                    stack_name: created.stackName,
+                    environment: getCurrentEnv()
+                  }).replace('<token>', created.token ?? '')
+                : inboundUrl({ kind: created.kind, stack_name: created.stackName, environment: getCurrentEnv() })}
             </div>
           </div>
         )}

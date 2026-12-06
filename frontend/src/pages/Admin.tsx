@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, errorMessage } from '../api';
+import { api, errorMessage, getCurrentEnv } from '../api';
 import { confirmDialog } from '../confirm';
 import { useAuth } from '../auth';
 import UserEditModal from '../UserEdit';
@@ -106,6 +106,7 @@ export default function Admin() {
       const r = await api.post<{ token: string }>('/api/admin/tokens', {
         name: tokenForm.name,
         stackName: tokenForm.stackName,
+        environment: getCurrentEnv(),
         scopes: tokenForm.scopes,
         expiresAt: tokenForm.expiresAt ? new Date(tokenForm.expiresAt).toISOString() : null
       });

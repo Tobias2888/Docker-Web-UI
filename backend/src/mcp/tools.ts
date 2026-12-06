@@ -9,10 +9,18 @@
 import { z } from 'zod';
 import type Docker from 'dockerode';
 import { containerNameFor, portMappings } from '../dockerclient/client';
-import { driverForStack } from '../environments/registry';
+import { driverForStack, getDriver } from '../environments/registry';
+import { listEnvironments } from '../db/repos/environments';
 import type { EnvironmentDriver } from '../environments/types';
 import { demux } from '../dockerclient/stream';
-import { listStacksForUser, findStack, updateStack, type GrantLevel, type Stack } from '../db/repos/stacks';
+import {
+  listStacksForUser,
+  findStack,
+  updateStack,
+  type GrantLevel,
+  type Stack,
+  findStacksNamed
+} from '../db/repos/stacks';
 import type { PublicUser } from '../db/repos/users';
 import { requireStackLevel, stackLevelForUser } from '../auth/guard';
 import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
@@ -33,6 +41,9 @@ export interface ToolContext {
   scope: HostScope;
   /** The Docker host the call addresses (managed stacks use their own environment). */
   driver: EnvironmentDriver;
+  /** Slug of that environment, and whether the call named it (else it is the local host by default). */
+  envSlug: string;
+  envExplicit: boolean;
   /** Token identity, for job attribution and the audit log. */
   actor: { id: number; label: string; ip: string | null };
 }
@@ -101,11 +112,31 @@ async function inspectVisible(ref: string, ctx: ToolContext) {
  * that name. A stack the caller has no grant on is reported as missing.
  */
 async function managedStack(name: string, ctx: ToolContext, need: GrantLevel): Promise<Stack | null> {
-  const stack = await findStack(ctx.driver.id, name);
+  const stack = ctx.envExplicit ? await findStack(ctx.driver.id, name) : await stackOnAnyServer(name, ctx);
   if (!stack) return null;
   if (!(await stackLevelForUser(ctx.user, stack))) throw notFound(`No stack '${name}'`);
   await requireStackLevel(ctx.user, stack, need);
   return stack;
+}
+
+/**
+ * Without an `environment`, a stack name is looked up on every server: used if exactly one stack of that
+ * name is visible to the caller, otherwise the agent is asked to say which server.
+ */
+async function stackOnAnyServer(name: string, ctx: ToolContext): Promise<Stack | null> {
+  const visible: Stack[] = [];
+  for (const s of await findStacksNamed(name)) if (await stackLevelForUser(ctx.user, s)) visible.push(s);
+  if (visible.length <= 1) return visible[0] ?? null;
+  const slugs = await envSlugs();
+  throw badRequest(
+    `There is a stack '${name}' on several servers (${visible.map((s) => slugs.get(s.environment_id)).join(', ')}): ` +
+      'pass "environment" to say which.'
+  );
+}
+
+/** Environment id → slug, for showing where a stack runs. */
+async function envSlugs(): Promise<Map<number, string>> {
+  return new Map((await listEnvironments()).map((e) => [e.id, e.slug]));
 }
 
 /** External (unmanaged) stacks belong to no grant, so only global roles see them. */
@@ -171,24 +202,48 @@ async function awaitJob(stackId: number, jobId: number) {
 
 export const TOOLS = [
   tool({
+    name: 'list_environments',
+    description:
+      'List the servers (Docker hosts) Docker Web UI manages, with their connection state. Pass a slug as "environment" to other tools.',
+    access: 'read',
+    input: z.object({}),
+    inputSchema: obj(),
+    run: async () => ({
+      data: (await listEnvironments())
+        .filter((e) => e.enabled)
+        .map((e) => {
+          let status: { state: string; error?: string };
+          try {
+            status = getDriver(e.id).status();
+          } catch (err) {
+            status = { state: 'error', error: (err as Error).message };
+          }
+          return { environment: e.slug, name: e.name, kind: e.kind, ...status };
+        })
+    })
+  }),
+  tool({
     name: 'list_stacks',
     description:
-      'List compose stacks: ones managed by Docker Web UI (deployable) and external ones started elsewhere (start/stop/restart only).',
+      'List compose stacks: ones managed by Docker Web UI (deployable; on every server unless "environment" is given) and external ones started elsewhere on the server (start/stop/restart only).',
     access: 'read',
     input: z.object({}),
     inputSchema: obj(),
     run: async (_args, ctx) => {
-      const managed = await listStacksForUser(ctx.user.id, ctx.scope.all);
+      const managed = await listStacksForUser(ctx.user.id, ctx.scope.all, ctx.envExplicit ? ctx.driver.id : undefined);
+      const slugs = await envSlugs();
       return {
         data: {
           managed: managed.map((s) => ({
             name: s.name,
+            environment: slugs.get(s.environment_id) ?? String(s.environment_id),
             last_deploy_status: s.last_deploy_status,
             last_deployed_at: s.last_deployed_at,
             last_deploy_error: s.last_deploy_error
           })),
           external: (ctx.scope.all ? await listExternalStacks(ctx.driver) : []).map((s) => ({
             name: s.name,
+            environment: ctx.envSlug,
             running: s.running,
             containers: s.containers,
             services: s.services,
@@ -211,7 +266,7 @@ export const TOOLS = [
       const containers = await containerStatusesForProject((stack ? driverForStack(stack) : ctx.driver).docker(), name);
       if (!stack) {
         const { stack: ext } = await getExternal(ctx.driver, name);
-        return { data: { type: 'external', ...ext, containers } };
+        return { data: { type: 'external', environment: ctx.envSlug, ...ext, containers } };
       }
       const envKeys = envNames(envContentFor(stack) ?? '');
       const jobs = (await latestJobs(stack.id, 5)).map((j) => ({
@@ -225,6 +280,7 @@ export const TOOLS = [
         data: {
           type: 'managed',
           name: stack.name,
+          environment: (await envSlugs()).get(stack.environment_id) ?? String(stack.environment_id),
           last_deploy_status: stack.last_deploy_status,
           last_deploy_error: stack.last_deploy_error,
           compose_yaml: stack.compose_yaml,
@@ -264,7 +320,10 @@ export const TOOLS = [
     input: z.object({ filter: z.string().optional() }),
     inputSchema: obj({ filter: str('Only containers whose name, image or stack contains this text') }),
     run: async ({ filter }, ctx) => {
-      const all = (await visibleContainers(ctx.driver.docker(), ctx.scope)).map(summarizeContainer);
+      const all = (await visibleContainers(ctx.driver.docker(), ctx.scope)).map((c) => ({
+        ...summarizeContainer(c),
+        environment: ctx.envSlug
+      }));
       const f = filter?.toLowerCase();
       return {
         data: f ? all.filter((c) => [c.name, c.image, c.stack ?? ''].some((v) => v.toLowerCase().includes(f))) : all

@@ -4,6 +4,9 @@ Tokens are created by an admin in **Admin → Tokens** and are **stack-scoped**,
 repeatable scopes: `manifest`, `deploy`, `down`, `status`, `logs` (`*` is not a valid
 scope — send the full list you need).
 
+When creating a token through `POST /api/admin/tokens` for a stack on [another server](environments.md), pass
+`"environment": "<slug>"`; v1 URLs then address that stack and stay the same.
+
 Authenticate with `Authorization: Bearer <token>`. Tokens are hashed at rest and can be
 revoked instantly.
 
@@ -40,7 +43,7 @@ empty, one is generated and shown **once**.
 |---|---|---|
 | GitHub | `POST /api/v1/webhooks/github` | `X-Hub-Signature-256: sha256=…`: HMAC-SHA256 of the raw body with the hook secret (content type `application/json`) |
 | Docker Hub | `POST /api/v1/webhooks/dockerhub?token=<token>` | the hook token (at least 16 characters) in the URL; a hook without a token never triggers |
-| Generic | `POST /api/v1/webhooks/deploy/{stack}` | header `X-Stack-Token: <secret>` (or `?token=<secret>`) |
+| Generic | `POST /api/v1/webhooks/deploy/{server}/{stack}` (or `/deploy/{stack}` for the local server) | header `X-Stack-Token: <secret>` (or `?token=<secret>`) |
 
 Tokens passed in the URL are masked in the server log.
 
