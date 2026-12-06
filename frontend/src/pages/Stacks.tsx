@@ -4,19 +4,19 @@ import { api, errorMessage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
 import type { ExternalStack, StackSummary } from '../types';
-import { Badge, Button, Card, JobStatusPill, Modal, PageHeader, Input, EmptyState, Spinner, toast } from '../ui';
-
-/** "2/3 running", like external stacks; while something is still deploying the live status page tells more. */
-function RunningBadge({ running, total }: { running?: number | null; total?: number | null }) {
-  if (total === null || total === undefined || running === null || running === undefined)
-    return <Badge title="The server is not reachable right now">unknown</Badge>;
-  if (total === 0) return <Badge title="No containers: not deployed, or taken down">not running</Badge>;
-  return (
-    <Badge tone={running === 0 ? 'rose' : running === total ? 'green' : 'amber'}>
-      {running}/{total} running
-    </Badge>
-  );
-}
+import {
+  Badge,
+  Button,
+  Card,
+  JobStatusPill,
+  Modal,
+  PageHeader,
+  Input,
+  EmptyState,
+  RunningBadge,
+  Spinner,
+  toast
+} from '../ui';
 
 export default function Stacks() {
   const { isAdmin, canViewHost } = usePermissions();
@@ -90,11 +90,14 @@ export default function Stacks() {
           }
         />
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {stacks.map((s) => (
             <Card key={s.name} className="flex flex-col">
-              <div className="mb-2 flex items-center justify-between">
-                <Link to={`/stacks/${s.name}`} className="text-base font-semibold text-cyan-300 hover:underline">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <Link
+                  to={`/stacks/${s.name}`}
+                  className="min-w-0 truncate text-base font-semibold text-cyan-300 hover:underline"
+                >
                   {s.name}
                 </Link>
                 <RunningBadge running={s.running} total={s.containers} />
@@ -104,13 +107,16 @@ export default function Stacks() {
                 {s.allow_build && <Badge tone="amber">allow_build</Badge>}
                 {s.auto_redeploy_cron ? <Badge tone="cyan">cron {s.auto_redeploy_cron}</Badge> : null}
                 {!s.has_manifest && <Badge tone="rose">no manifest</Badge>}
-                <span className="flex items-center gap-1 text-slate-600" title={s.last_deploy_error ?? undefined}>
+                <span
+                  className="flex flex-wrap items-center gap-1 text-slate-600"
+                  title={s.last_deploy_error ?? undefined}
+                >
                   last deploy
                   {s.last_deploy_status ? <JobStatusPill status={s.last_deploy_status} /> : null}
                   {timeAgo(s.last_deployed_at)}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Link to={`/stacks/${s.name}`}>
                   <Button variant="secondary" className="text-xs">
                     Open
@@ -135,23 +141,23 @@ export default function Stacks() {
 
       {!loading && external.length > 0 && (
         <section className="mt-6">
-          <div className="mb-2 flex items-baseline gap-2">
+          <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <h2 className="text-sm font-semibold text-slate-200">Created outside this app</h2>
             <span className="text-xs text-slate-500">
               Detected from running compose projects. Limited control: start, stop, restart and logs.
             </span>
           </div>
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {external.map((s) => (
               <Card key={s.name} className="flex flex-col">
-                <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <Link
                     to={`/stacks/external/${encodeURIComponent(s.name)}`}
-                    className="truncate text-base font-semibold text-cyan-300 hover:underline"
+                    className="min-w-0 truncate text-base font-semibold text-cyan-300 hover:underline"
                   >
                     {s.name}
                   </Link>
-                  <div className="flex shrink-0 gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {s.self && <Badge tone="violet">this app</Badge>}
                     <Badge tone="amber">limited</Badge>
                     <Badge tone={s.running === 0 ? 'rose' : s.running === s.containers ? 'green' : 'amber'}>
@@ -159,7 +165,7 @@ export default function Stacks() {
                     </Badge>
                   </div>
                 </div>
-                <div className="mb-1 text-xs text-slate-500">{s.services.join(', ') || 'no services'}</div>
+                <div className="mb-1 break-words text-xs text-slate-500">{s.services.join(', ') || 'no services'}</div>
                 {s.workingDir && <div className="truncate font-mono text-xs text-slate-600">{s.workingDir}</div>}
                 {isAdmin && !s.self && (
                   <div className="mt-3">

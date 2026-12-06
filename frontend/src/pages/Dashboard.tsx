@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { useEvents } from '../ws';
-import { Badge, Button, Card, JobStatusPill, PageHeader, Spinner, Progress } from '../ui';
+import { Badge, Button, Card, JobStatusPill, PageHeader, RunningBadge, Spinner, Progress } from '../ui';
 import type { ContainerSummary, LiveContainer, StackSummary, StatsMap, StatusResponse, SystemUsage } from '../types';
 
 export default function Dashboard() {
@@ -76,7 +76,7 @@ export default function Dashboard() {
       )}
 
       {status && (
-        <div className="mb-6 grid gap-3 lg:grid-cols-2">
+        <div className="mb-6 grid grid-cols-1 gap-3 lg:grid-cols-2">
           <Card title="CPU usage">
             <Progress value={usage.cpuHostPct} className="h-3" />
             <div className="mt-2 text-xs text-slate-500">
@@ -92,7 +92,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card title="Stacks">
           {stacks.length === 0 ? (
             <p className="text-sm text-slate-500">
@@ -107,13 +107,25 @@ export default function Dashboard() {
                 <tbody>
                   {stacks.map((s) => (
                     <tr key={s.name} className="border-b border-slate-800 last:border-0">
-                      <td className="py-2">
-                        <Link to={`/stacks/${s.name}`} className="mr-2 font-medium text-cyan-300 hover:underline">
+                      <td className="w-full max-w-0 py-2 pr-3">
+                        <Link
+                          to={`/stacks/${s.name}`}
+                          className="block truncate font-medium text-cyan-300 hover:underline"
+                        >
                           {s.name}
                         </Link>
-                        <JobStatusPill status={s.last_deploy_status} />
+                        <div
+                          className="flex flex-wrap items-center gap-1 text-xs text-slate-600"
+                          title={s.last_deploy_error ?? undefined}
+                        >
+                          last deploy
+                          {s.last_deploy_status ? <JobStatusPill status={s.last_deploy_status} /> : null}
+                          {timeAgo(s.last_deployed_at)}
+                        </div>
                       </td>
-                      <td className="py-2 text-right text-xs text-slate-500">{timeAgo(s.last_deployed_at)}</td>
+                      <td className="whitespace-nowrap py-2 text-right">
+                        <RunningBadge running={s.running} total={s.containers} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -137,13 +149,15 @@ export default function Dashboard() {
               <tbody>
                 {merged.slice(0, 8).map((c) => (
                   <tr key={c.Id} className="border-b border-slate-800 last:border-0">
-                    <td className="py-1.5">
-                      <Link to={`/containers/${c.Id}`} className="text-cyan-300 hover:underline">
+                    <td className="w-full max-w-0 py-1.5 pr-3">
+                      <Link to={`/containers/${c.Id}`} className="block truncate text-cyan-300 hover:underline">
                         {containerName(c)}
                       </Link>
                     </td>
-                    <td className="py-1.5 text-xs text-slate-500">{c.Image}</td>
-                    <td className="py-1.5 text-right">
+                    <td className="hidden max-w-[16rem] truncate py-1.5 text-xs text-slate-500 sm:table-cell">
+                      {c.Image}
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 text-right">
                       <Badge tone={c.State === 'running' ? 'green' : 'rose'}>{c.State}</Badge>
                     </td>
                   </tr>
@@ -159,10 +173,16 @@ export default function Dashboard() {
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
-      <div className="mt-1 text-2xl font-bold text-slate-50">{value}</div>
-      {sub && <div className="text-xs text-slate-500">{sub}</div>}
+    <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4">
+      <div className="truncate text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mt-1 truncate text-xl font-bold text-slate-50 sm:text-2xl" title={value}>
+        {value}
+      </div>
+      {sub && (
+        <div className="truncate text-xs text-slate-500" title={sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }

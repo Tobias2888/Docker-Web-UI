@@ -179,7 +179,7 @@ export function ActivityFeed({ filter, compact = false }: { filter: FeedFilter; 
                   onClick={() => hasDetail && setOpen(open === e.id ? null : e.id)}
                 >
                   <td
-                    className="w-28 whitespace-nowrap py-2 pr-3 align-top text-xs text-slate-500"
+                    className="w-16 whitespace-nowrap py-2 pr-3 sm:w-28 align-top text-xs text-slate-500"
                     title={new Date(e.created_at).toLocaleString()}
                   >
                     {timeAgo(e.created_at)}
@@ -211,11 +211,13 @@ export function ActivityFeed({ filter, compact = false }: { filter: FeedFilter; 
                     {hasDetail && <span className="ml-1.5 text-xs text-slate-600">{open === e.id ? '▾' : '▸'}</span>}
                   </td>
                   {!compact && (
-                    <td className="w-40 py-2 align-top">
+                    <td className="hidden w-40 py-2 align-top sm:table-cell">
                       <Badge tone={actionTone(e.action)}>{e.action}</Badge>
                     </td>
                   )}
-                  <td className="w-32 py-2 text-right align-top font-mono text-xs text-slate-600">{e.ip ?? ''}</td>
+                  <td className="hidden w-32 py-2 text-right md:table-cell align-top font-mono text-xs text-slate-600">
+                    {e.ip ?? ''}
+                  </td>
                 </tr>
                 {open === e.id && hasDetail && (
                   <tr>
@@ -277,7 +279,7 @@ export default function Activity() {
       <PageHeader title="Activity" desc="Who did what, and when: every change, sign-in, deploy and AI-agent call." />
       <Card>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-56" />
+          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full sm:w-56" />
           <Select value={actor} onChange={(e) => setActor(e.target.value)}>
             <option value="">Everyone</option>
             {actors.map((a) => (

@@ -56,19 +56,28 @@ export function Modal({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      onClick={onClose}
+    >
       <div
-        className={`max-h-[85vh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl`}
+        className={`max-h-[92dvh] w-full ${wide ? 'sm:max-w-3xl' : 'sm:max-w-lg'} overflow-y-auto rounded-t-2xl border border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[85vh] sm:rounded-xl sm:pb-0`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
-          <h3 className="text-sm font-semibold text-slate-100">{title}</h3>
-          <button onClick={onClose} className="text-slate-500 hover:text-slate-300">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3 sm:px-5">
+          <h3 className="min-w-0 text-sm font-semibold text-slate-100">{title}</h3>
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="-mr-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-slate-300"
+          >
             ✕
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">{footer}</div>}
+        <div className="px-4 py-4 sm:px-5">{children}</div>
+        {footer && (
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-800 px-4 py-3 sm:px-5">{footer}</div>
+        )}
       </div>
     </div>
   );
@@ -105,7 +114,7 @@ export function Button({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; loading?: boolean }) {
   const base =
-    'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950';
+    'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium sm:py-1.5 transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950';
   return (
     <button className={`${base} ${BUTTON_STYLES[variant]} ${className}`} {...rest} disabled={disabled || loading}>
       {loading ? (
@@ -146,7 +155,7 @@ export function MiniBtn({
     <button
       disabled={busy || disabled}
       onClick={onClick}
-      className={`rounded px-2 py-1 text-xs font-medium transition-all duration-150 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950 ${MINI_TONES[tone]}`}
+      className={`whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium sm:px-2 sm:py-1 transition-all duration-150 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-950 ${MINI_TONES[tone]}`}
     >
       {busy ? <SpinnerIcon className="h-3 w-3" /> : label}
     </button>
@@ -157,7 +166,7 @@ export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInpu
   return (
     <input
       {...props}
-      className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-600 focus:border-cyan-500 ${className}`}
+      className={`max-w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-base text-slate-100 placeholder-slate-600 sm:py-1.5 sm:text-sm focus:border-cyan-500 ${className}`}
     />
   );
 }
@@ -186,7 +195,7 @@ export function Textarea({ className = '', ...props }: TextareaHTMLAttributes<HT
   return (
     <textarea
       {...props}
-      className={`w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 ${className}`}
+      className={`w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-base text-slate-100 sm:text-xs focus:border-cyan-500 ${className}`}
     />
   );
 }
@@ -195,7 +204,7 @@ export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSe
   return (
     <select
       {...props}
-      className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 ${className}`}
+      className={`max-w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-base text-slate-100 sm:py-1.5 sm:text-sm ${className}`}
     />
   );
 }
@@ -257,23 +266,23 @@ export function Card({
   className?: string;
 }) {
   return (
-    <div className={`rounded-xl border border-slate-800 bg-slate-900/60 ${className}`}>
+    <div className={`min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 ${className}`}>
       {(title || action) && (
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2.5 sm:px-4">
           <h3 className="text-sm font-semibold text-slate-100">{title}</h3>
           {action}
         </div>
       )}
-      <div className="p-4">{children}</div>
+      <div className="card-body overflow-x-auto p-3 sm:p-4">{children}</div>
     </div>
   );
 }
 
 export function PageHeader({ title, desc, action }: { title: string; desc?: string; action?: ReactNode }) {
   return (
-    <div className="mb-4 flex items-start justify-between gap-4">
-      <div>
-        <h1 className="text-xl font-bold text-slate-50">{title}</h1>
+    <div className="page-header mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+      <div className="min-w-0">
+        <h1 className="break-words text-lg font-bold text-slate-50 sm:text-xl">{title}</h1>
         {desc && <p className="mt-0.5 text-sm text-slate-500">{desc}</p>}
       </div>
       {action}
@@ -306,7 +315,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}
+      className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}
     >
       {children}
     </span>
@@ -413,6 +422,18 @@ export function UsedByBadge({ count, containers }: { count: number; containers: 
   );
 }
 
+/** "2/3 running", like external stacks; while something is still deploying the live status page tells more. */
+export function RunningBadge({ running, total }: { running?: number | null; total?: number | null }) {
+  if (total === null || total === undefined || running === null || running === undefined)
+    return <Badge title="The server is not reachable right now">unknown</Badge>;
+  if (total === 0) return <Badge title="No containers: not deployed, or taken down">not running</Badge>;
+  return (
+    <Badge tone={running === 0 ? 'rose' : running === total ? 'green' : 'amber'}>
+      {running}/{total} running
+    </Badge>
+  );
+}
+
 export function stateTone(state: string | null | undefined): Tone {
   if (!state) return 'slate';
   if (state === 'running') return 'green';
@@ -436,7 +457,7 @@ export function toast(message: string, kind: 'error' | 'success' | 'info' = 'inf
     info: 'border-cyan-500 bg-cyan-950 text-cyan-200'
   };
   const el = document.createElement('div');
-  el.className = `fixed top-4 right-4 z-[100] max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-xl ${colors[kind]}`;
+  el.className = `fixed top-[max(1rem,env(safe-area-inset-top))] left-4 right-4 z-[100] sm:left-auto sm:max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-xl ${colors[kind]}`;
   el.textContent = message;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 4500);

@@ -194,7 +194,9 @@ export default function Containers() {
     <div>
       <PageHeader
         title="Containers"
-        action={<Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-56" />}
+        action={
+          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full sm:w-56" />
+        }
       />
       <Card>
         {!loaded ? (

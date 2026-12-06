@@ -165,13 +165,13 @@ export function PullProgress({ layers }: { layers: Layers }) {
             return (
               <div
                 key={l.id}
-                className="grid grid-cols-[7rem_5.5rem_1fr_9rem] items-center gap-2 font-mono text-[11px]"
+                className="grid grid-cols-[4.5rem_1fr_auto] items-center gap-x-2 gap-y-0.5 font-mono text-[11px] sm:grid-cols-[7rem_5.5rem_1fr_9rem]"
               >
-                <span className="text-slate-500">{l.id}</span>
+                <span className="truncate text-slate-500">{l.id}</span>
                 <span className={l.phase === 'done' ? 'text-emerald-400' : 'text-cyan-300'}>
                   {PHASE_LABEL[l.phase]}
                 </span>
-                <div className="h-1 overflow-hidden rounded-full bg-slate-800">
+                <div className="col-span-3 row-start-2 h-1 overflow-hidden rounded-full bg-slate-800 sm:col-span-1 sm:row-start-auto">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${l.phase === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'}`}
                     style={{ width: `${pct}%` }}

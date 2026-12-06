@@ -50,7 +50,7 @@ export default function ContainerDetail() {
         title={name}
         desc={`${short(id, 18)} · image ${insp.Config?.Image}`}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge tone={stateTone(state)}>{state ?? 'unknown'}</Badge>
             {canManage &&
               (state === 'running' ? (
@@ -87,7 +87,7 @@ export default function ContainerDetail() {
         </Card>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">
           <dl className="space-y-1.5 text-sm">
             <InfoRow label="Image" value={insp.Config?.Image} />
@@ -219,7 +219,7 @@ function TerminalMount({ containerId }: { containerId: string }) {
       <div className="mb-2 text-xs text-slate-500">
         {connected ? <Badge tone="green">connected</Badge> : <Badge>connecting…</Badge>} Interactive shell (admin only)
       </div>
-      <div ref={hostRef} className="h-72 rounded-lg bg-black p-1" />
+      <div ref={hostRef} className="h-80 rounded-lg bg-black p-1 sm:h-72" />
     </div>
   );
 }

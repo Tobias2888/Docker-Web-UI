@@ -220,7 +220,7 @@ export default function Webhooks() {
           </Button>
         }
       />
-      <div className="mb-4 flex gap-2">
+      <div className="mb-4 flex flex-wrap gap-2">
         {tabButton('inbound', `Inbound (${inbound.length})`)}
         {tabButton('outbound', `Outbound (${outbound.length})`)}
       </div>

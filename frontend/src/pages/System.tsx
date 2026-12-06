@@ -56,12 +56,12 @@ export default function System() {
         title="System"
         desc="Host resources and container utilization"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex w-full items-center gap-2 sm:w-auto">
             <Input
               placeholder="Filter containers…"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              className="w-56"
+              className="w-full sm:w-56"
             />
             <Button variant="secondary" onClick={() => void load()} className="whitespace-nowrap">
               Refresh
@@ -74,7 +74,7 @@ export default function System() {
         <div className="mb-4 text-right text-xs text-slate-500">Last updated: {timeAgo(lastUpdated.toISOString())}</div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card title="CPU">
           <div className="space-y-3">
             <Meter

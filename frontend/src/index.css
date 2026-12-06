@@ -50,3 +50,20 @@ textarea {
     transform: translateX(100%);
   }
 }
+
+/* Phones: table headers stay on one line; the card scrolls sideways instead. */
+.card-body th {
+  white-space: nowrap;
+}
+.card-body td {
+  @apply pr-3;
+}
+
+/* No grey flash on tap; no sideways bounce of the whole page. */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  overscroll-behavior-x: none;
+}

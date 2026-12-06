@@ -300,7 +300,7 @@ export default function Registries() {
         <form onSubmit={create} className="space-y-3">
           <div>
             <div className="mb-1.5 text-xs text-slate-400">Template</div>
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
               {[...TEMPLATES, CUSTOM].map((t) => {
                 const selected = template.id === t.id;
                 const added = !!t.server && existingServers.has(t.server);

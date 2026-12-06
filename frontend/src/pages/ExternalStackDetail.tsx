@@ -147,7 +147,7 @@ export default function ExternalStackDetail() {
         desc={`${stack.running}/${stack.containers} containers running · services: ${stack.services.join(', ') || '—'}`}
         action={
           canManage && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {isAdmin && !stack.self && (
                 <Button onClick={() => setImportOpen(true)} title="Turn it into a stack managed by Docker Web UI">
                   Import

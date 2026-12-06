@@ -335,7 +335,7 @@ export default function StackDetail() {
         desc={`Created ${timeAgo(stack.created_at)} · level ${stack.level}`}
         action={
           canDeploy && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <DeployButton
                 busy={acting}
                 deploying={acting && (deployOp?.action === 'up' || deployOp?.action === 'pull')}
@@ -373,7 +373,7 @@ export default function StackDetail() {
         </div>
       )}
 
-      <div role="tablist" className="flex gap-1 border-b border-slate-800">
+      <div role="tablist" className="-mx-3 flex gap-1 overflow-x-auto border-b border-slate-800 px-3 sm:mx-0 sm:px-0">
         {tabs
           .filter((t) => t.show)
           .map((t) => (
@@ -382,7 +382,7 @@ export default function StackDetail() {
               role="tab"
               aria-selected={activeTab === t.id}
               onClick={() => setTab(t.id)}
-              className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+              className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm sm:py-2 font-medium transition-colors ${
                 activeTab === t.id
                   ? 'border-cyan-400 text-cyan-300'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -507,7 +507,7 @@ export default function StackDetail() {
       {activeTab === 'config' && canManage && (
         <>
           {stack.files_dir && <FilesDir dir={stack.files_dir} />}
-          <div className="grid gap-4 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
             <Card title="Compose manifest" className="xl:col-span-2">
               <Textarea
                 rows={26}
@@ -551,7 +551,7 @@ export default function StackDetail() {
       )}
 
       {activeTab === 'settings' && isAdmin && (
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <Card title="Deploy flags">
             <div className="space-y-3 text-sm">
               <Toggle checked={flagTrusted} onChange={setFlagTrusted} label="Trusted (bypasses safe-compose policy)" />
@@ -687,7 +687,7 @@ function DeployButton({
         ▾
       </Button>
       {open && (
-        <div className="absolute right-0 top-full z-40 mt-1 w-72 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-2xl">
+        <div className="absolute left-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-1.5rem)] sm:left-auto sm:right-0 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-2xl">
           <button onClick={() => choose(false)} className="block w-full px-4 py-2.5 text-left hover:bg-slate-800">
             <div className="text-sm text-slate-100">Deploy</div>
             <div className="text-xs text-slate-500">Use local images, pull only missing ones</div>

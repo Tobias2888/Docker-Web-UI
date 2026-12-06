@@ -485,8 +485,8 @@ export default function Environments() {
               className="w-full font-mono"
             />
           </Field>
-          <div className="grid grid-cols-3 gap-2">
-            <div className="col-span-2">
+          <div className="grid gap-2 sm:grid-cols-3">
+            <div className="sm:col-span-2">
               <Field label="Host">
                 <Input
                   required

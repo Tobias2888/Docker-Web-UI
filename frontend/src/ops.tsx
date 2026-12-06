@@ -501,7 +501,7 @@ export function OpInline({ op, className = '' }: { op: Op | undefined; className
 function OpsTray({ ops, onDismiss }: { ops: Op[]; onDismiss: (key: string) => void }) {
   if (ops.length === 0) return null;
   return (
-    <div className="fixed bottom-4 right-4 z-[90] w-80 space-y-2">
+    <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 right-4 z-[90] space-y-2 sm:left-auto sm:w-80">
       {ops.map((op) => (
         <div key={op.key} className="rounded-lg border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur">
           <div className="mb-1.5 flex items-start justify-between gap-2">

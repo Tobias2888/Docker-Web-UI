@@ -69,14 +69,14 @@ export function ConfirmHost() {
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[110] flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={() => close(false)}
     >
       <div
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
-        className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+        className="w-full rounded-t-2xl border border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-w-md sm:rounded-xl sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex gap-3 px-5 pt-5">
@@ -94,7 +94,7 @@ export function ConfirmHost() {
             {pending.message && <div className="mt-1.5 text-sm text-slate-400">{pending.message}</div>}
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+        <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-slate-800 px-5 py-3">
           {/* Cancel has focus, so a stray Enter never confirms a destructive action. */}
           <Button autoFocus variant="secondary" onClick={() => close(false)}>
             Cancel
