@@ -1,12 +1,10 @@
-import Docker from 'dockerode';
+import type Docker from 'dockerode';
 import { config } from '../config';
 import { listRegistries } from '../db/repos/registries';
 import { decryptSecret } from '../lib/crypto';
 
-export const docker: Docker = new Docker({ socketPath: config.dockerSocket });
-
 /** Container name for the audit log (IDs alone are unreadable there); falls back to the short ID. */
-export async function containerNameFor(id: string): Promise<string> {
+export async function containerNameFor(docker: Docker, id: string): Promise<string> {
   try {
     return (await docker.getContainer(id).inspect()).Name.replace(/^\//, '');
   } catch {
@@ -15,7 +13,10 @@ export async function containerNameFor(id: string): Promise<string> {
 }
 
 /** Health status (`healthy`, `unhealthy`, `starting`) of a running container, or null if it has no healthcheck. */
-export async function containerHealth(c: Pick<Docker.ContainerInfo, 'Id' | 'State'>): Promise<string | null> {
+export async function containerHealth(
+  docker: Docker,
+  c: Pick<Docker.ContainerInfo, 'Id' | 'State'>
+): Promise<string | null> {
   if (c.State !== 'running' && c.State !== 'restarting') return null;
   try {
     const info = await docker.getContainer(c.Id).inspect();

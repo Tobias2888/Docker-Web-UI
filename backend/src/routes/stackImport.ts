@@ -5,6 +5,7 @@ import { invalidInput } from '../lib/errors';
 import { auditUser } from '../audit';
 import { startJob } from '../compose/jobs';
 import { importExternalStack, previewImport } from '../compose/importer';
+import { driverFor } from '../environments/registry';
 
 const nameParam = z.object({ name: z.string().min(1).max(200) });
 const importSchema = z.object({
@@ -27,7 +28,7 @@ export default async function stackImportRoutes(app: FastifyInstance): Promise<v
   app.get('/api/external-stacks/:name/import', async (req) => {
     requireAdmin(req);
     const { name } = nameParam.parse(req.params);
-    return previewImport(name);
+    return previewImport(driverFor(req), name);
   });
 
   app.post('/api/external-stacks/:name/import', async (req) => {
@@ -37,7 +38,15 @@ export default async function stackImportRoutes(app: FastifyInstance): Promise<v
     if (!parsed.success) throw invalidInput('Invalid import', parsed.error);
     const { composeYaml, env, trusted, allowBuild, deploy } = parsed.data;
 
-    await importExternalStack({ name, composeYaml, env, trusted, allowBuild, ownerId: admin.id });
+    await importExternalStack({
+      driver: driverFor(req),
+      name,
+      composeYaml,
+      env,
+      trusted,
+      allowBuild,
+      ownerId: admin.id
+    });
     await auditUser(req, admin, {
       action: 'stack.import',
       resource: 'stack',

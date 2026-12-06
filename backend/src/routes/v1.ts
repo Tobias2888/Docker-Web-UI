@@ -8,6 +8,7 @@ import { findStackById, updateStack, type Stack } from '../db/repos/stacks';
 import { getJob, latestJobs } from '../db/repos/jobs';
 import { startJob } from '../compose/jobs';
 import * as manager from '../compose/manager';
+import { driverForStack } from '../environments/registry';
 import { parseLogQuery, streamProjectLogs } from '../compose/logs';
 import { audit } from '../audit';
 
@@ -128,7 +129,7 @@ export default async function v1Routes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/stacks/:name/logs', async (req, reply) => {
     const { stack } = await requireTokenForStack(req, 'logs');
-    await streamProjectLogs(req, reply, stack.name, parseLogQuery(req.query, 100));
+    await streamProjectLogs(req, reply, driverForStack(stack).docker(), stack.name, parseLogQuery(req.query, 100));
   });
 
   app.get('/api/v1/stacks/:name/jobs', async (req) => {

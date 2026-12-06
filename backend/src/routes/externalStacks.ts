@@ -1,8 +1,8 @@
-import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import type Docker from 'dockerode';
 import { z } from 'zod';
-import { docker } from '../dockerclient/client';
+import { driverFor } from '../environments/registry';
+import { LOCAL_ENV_ID, type EnvironmentDriver } from '../environments/types';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { badRequest, notFound } from '../lib/errors';
 import { listStacks } from '../db/repos/stacks';
@@ -36,14 +36,14 @@ export interface ExternalStack {
   self: boolean;
 }
 
-/** Container id prefix of this process when running in Docker (Docker sets the hostname to it). */
-const ownHostname = os.hostname();
-export const isOwnContainer = (c: Pick<Docker.ContainerInfo, 'Id'>) =>
-  ownHostname.length >= 12 && c.Id.startsWith(ownHostname);
-
-async function projectContainers(): Promise<Map<string, Docker.ContainerInfo[]>> {
-  const containers = await docker.listContainers({ all: true, filters: JSON.stringify({ label: [PROJECT_LABEL] }) });
-  const managed = new Set((await listStacks()).map((s) => s.name));
+/** Compose projects on the environment's host, without the ones Docker Web UI manages there. */
+async function projectContainers(driver: EnvironmentDriver): Promise<Map<string, Docker.ContainerInfo[]>> {
+  const containers = await driver
+    .docker()
+    .listContainers({ all: true, filters: JSON.stringify({ label: [PROJECT_LABEL] }) });
+  const managed = new Set(
+    (await listStacks()).filter((s) => (s.environment_id ?? LOCAL_ENV_ID) === driver.id).map((s) => s.name)
+  );
   const byProject = new Map<string, Docker.ContainerInfo[]>();
   for (const c of containers) {
     const project = c.Labels[PROJECT_LABEL];
@@ -53,7 +53,7 @@ async function projectContainers(): Promise<Map<string, Docker.ContainerInfo[]>>
   return byProject;
 }
 
-function summarize(name: string, containers: Docker.ContainerInfo[]): ExternalStack {
+function summarize(driver: EnvironmentDriver, name: string, containers: Docker.ContainerInfo[]): ExternalStack {
   const first = containers[0]?.Labels ?? {};
   return {
     name,
@@ -62,29 +62,33 @@ function summarize(name: string, containers: Docker.ContainerInfo[]): ExternalSt
     running: containers.filter((c) => c.State === 'running').length,
     workingDir: first[WORKDIR_LABEL] ?? null,
     configFiles: (first[CONFIG_LABEL] ?? '').split(',').filter(Boolean),
-    self: containers.some(isOwnContainer)
+    self: containers.some((c) => driver.isOwnContainer(c.Id))
   };
 }
 
-export async function getExternal(name: string): Promise<{ stack: ExternalStack; containers: Docker.ContainerInfo[] }> {
-  const containers = (await projectContainers()).get(name);
+export async function getExternal(
+  driver: EnvironmentDriver,
+  name: string
+): Promise<{ stack: ExternalStack; containers: Docker.ContainerInfo[] }> {
+  const containers = (await projectContainers(driver)).get(name);
   if (!containers) throw notFound('External stack not found');
-  return { stack: summarize(name, containers), containers };
+  return { stack: summarize(driver, name, containers), containers };
 }
 
 export type ExternalAction = 'start' | 'stop' | 'restart';
 
 /** Runs an action on every container of an external project. Refuses to stop this app's own project. */
 export async function externalStackAction(
+  driver: EnvironmentDriver,
   name: string,
   action: ExternalAction
 ): Promise<{ failed: number; total: number }> {
-  const { stack, containers } = await getExternal(name);
+  const { stack, containers } = await getExternal(driver, name);
   if (stack.self && action !== 'start')
     throw badRequest('This stack runs Docker Web UI itself and cannot be stopped from here');
   const results = await Promise.allSettled(
     containers.map((c) => {
-      const container = docker.getContainer(c.Id);
+      const container = driver.docker().getContainer(c.Id);
       if (action === 'start') return c.State === 'running' ? Promise.resolve() : container.start();
       if (action === 'stop') return c.State === 'running' ? container.stop() : Promise.resolve();
       return container.restart();
@@ -94,30 +98,31 @@ export async function externalStackAction(
 }
 
 /** All compose projects not managed by this app. */
-export async function listExternalStacks(): Promise<ExternalStack[]> {
-  const byProject = await projectContainers();
+export async function listExternalStacks(driver: EnvironmentDriver): Promise<ExternalStack[]> {
+  const byProject = await projectContainers(driver);
   return [...byProject]
-    .map(([name, containers]) => summarize(name, containers))
+    .map(([name, containers]) => summarize(driver, name, containers))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export default async function externalStackRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/external-stacks', async (req) => {
     requireGlobalRead(req);
-    return { stacks: await listExternalStacks() };
+    return { stacks: await listExternalStacks(driverFor(req)) };
   });
 
   app.get('/api/external-stacks/:name', async (req) => {
     requireGlobalRead(req);
     const { name } = nameParam.parse(req.params);
-    const { stack } = await getExternal(name);
-    return { stack, containers: await containerStatusesForProject(name) };
+    const driver = driverFor(req);
+    const { stack } = await getExternal(driver, name);
+    return { stack, containers: await containerStatusesForProject(driver.docker(), name) };
   });
 
   app.post('/api/external-stacks/:name/:action', async (req) => {
     const user = requireGlobalManage(req);
     const { name, action } = actionParams.parse(req.params);
-    const { failed, total } = await externalStackAction(name, action);
+    const { failed, total } = await externalStackAction(driverFor(req), name, action);
     await auditUser(req, user, {
       action: `external_stack.${action}`,
       resource: 'stack',
@@ -131,7 +136,8 @@ export default async function externalStackRoutes(app: FastifyInstance): Promise
   app.get('/api/external-stacks/:name/logs', async (req, reply) => {
     requireGlobalRead(req);
     const { name } = nameParam.parse(req.params);
-    await getExternal(name);
-    await streamProjectLogs(req, reply, name, parseLogQuery(req.query, 200));
+    const driver = driverFor(req);
+    await getExternal(driver, name);
+    await streamProjectLogs(req, reply, driver.docker(), name, parseLogQuery(req.query, 200));
   });
 }

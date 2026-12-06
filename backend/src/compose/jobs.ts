@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { containerHealth, docker, portMappings, type PortMapping } from '../dockerclient/client';
+import type Docker from 'dockerode';
+import { containerHealth, portMappings, type PortMapping } from '../dockerclient/client';
+import { driverForStack } from '../environments/registry';
 import { conflict, badRequest, errorMessage } from '../lib/errors';
 import { scrubSecretsInText } from '../lib/redact';
 import type { Stack } from '../db/repos/stacks';
@@ -113,14 +115,14 @@ export class ActiveJob {
   }
 }
 
-export async function containerStatusesForProject(stackName: string): Promise<ContainerStatus[]> {
+export async function containerStatusesForProject(docker: Docker, stackName: string): Promise<ContainerStatus[]> {
   const containers = await docker.listContainers({
     all: true,
     filters: JSON.stringify({ label: [`com.docker.compose.project=${stackName}`] })
   });
   const out: ContainerStatus[] = [];
   for (const c of containers) {
-    const health = await containerHealth(c);
+    const health = await containerHealth(docker, c);
     out.push({
       id: c.Id.slice(0, 12),
       name: c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12),
@@ -238,10 +240,12 @@ async function runJob(
     }
   });
 
-  const composeOpts = { withEnvFile: envText !== null, pull };
-  const cmd =
-    action === 'up' ? manager.buildUpCommand(stack, composeOpts) : manager.buildDownCommand(stack, composeOpts);
-  const child = manager.runCommand(cmd);
+  const child = driverForStack(stack).runCompose(stack.name, {
+    action,
+    pull,
+    withEnvFile: envText !== null,
+    build: stack.allow_build
+  });
 
   // Stored output is written in order, one append at a time, and awaited before the job finishes.
   let persisted: Promise<void> = Promise.resolve();
@@ -264,14 +268,14 @@ async function runJob(
 
   job.startPoller(async () => {
     try {
-      job.setStatuses(await containerStatusesForProject(stack.name));
+      job.setStatuses(await containerStatusesForProject(driverForStack(stack).docker(), stack.name));
     } catch {
       // transient errors are fine
     }
   });
 
   let closed = false;
-  const close = async (code: number) => {
+  const close = async (code: number | null) => {
     if (closed) return;
     closed = true;
     stdout.flush();
@@ -309,7 +313,7 @@ export const isTransientPullLine = (line: string) => TRANSIENT_PULL_RE.test(line
 
 async function finishUp(job: ActiveJob, code: number) {
   try {
-    job.setStatuses(await containerStatusesForProject(job.stack.name));
+    job.setStatuses(await containerStatusesForProject(driverForStack(job.stack).docker(), job.stack.name));
   } catch {
     // best effort: final statuses are refreshed by the next poll anyway
   }

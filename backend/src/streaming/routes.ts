@@ -1,8 +1,9 @@
+import { dockerFor } from '../environments/registry';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Duplex, Readable } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import { containerNameFor, docker } from '../dockerclient/client';
+import { containerNameFor } from '../dockerclient/client';
 import { demux, normalizeStats, type RawStats } from '../dockerclient/stream';
 import { hub } from './hub';
 import { auditUser } from '../audit';
@@ -69,7 +70,7 @@ async function authorizeContainer(req: FastifyRequest): Promise<string> {
   const id = requireContainerId(req);
   if (user.role !== 'stack_member') return id;
   try {
-    const info = await docker.getContainer(id).inspect();
+    const info = await dockerFor(req).getContainer(id).inspect();
     const project = info.Config?.Labels?.['com.docker.compose.project'];
     if (!project) throw forbidden('container does not belong to a stack you can access');
     const stack = await findStackByName(project);
@@ -83,7 +84,7 @@ async function authorizeContainer(req: FastifyRequest): Promise<string> {
 
 async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void> {
   const id = await authorizeContainer(req);
-  const stream = (await docker
+  const stream = (await dockerFor(req)
     .getContainer(id)
     .logs({ stdout: true, stderr: true, timestamps: true, follow: true, tail: 200 })) as Readable;
   stream.on('data', (buf: Buffer) =>
@@ -95,7 +96,7 @@ async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void>
 
 async function attachStats(socket: WebSocket, req: FastifyRequest): Promise<void> {
   const id = await authorizeContainer(req);
-  const stream = (await docker.getContainer(id).stats({ stream: true })) as Readable;
+  const stream = (await dockerFor(req).getContainer(id).stats({ stream: true })) as Readable;
   let last: RawStats | null = null;
   let lastTime = 0;
   stream.on('data', (buf: Buffer) => {
@@ -119,7 +120,7 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
   const admin = requireAdmin(req);
   const id = requireContainerId(req);
   const cmd = containerQuery.parse(req.query).cmd || 'exec $SHELL || exec /bin/sh';
-  const name = await containerNameFor(id);
+  const name = await containerNameFor(dockerFor(req), id);
   const openedAt = Date.now();
   const detail = { id: id.slice(0, 12), cmd };
   await auditUser(req, admin, { action: 'container.terminal.open', resource: 'container', resourceId: name, detail });
@@ -131,13 +132,15 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
       detail: { ...detail, durationMs: Date.now() - openedAt }
     });
   });
-  const exec = await docker.getContainer(id).exec({
-    AttachStdin: true,
-    AttachStdout: true,
-    AttachStderr: true,
-    Tty: true,
-    Cmd: ['/bin/sh', '-c', cmd]
-  });
+  const exec = await dockerFor(req)
+    .getContainer(id)
+    .exec({
+      AttachStdin: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: true,
+      Cmd: ['/bin/sh', '-c', cmd]
+    });
   const stream = await exec.start({ hijack: true, stdin: true });
 
   let ended = false;

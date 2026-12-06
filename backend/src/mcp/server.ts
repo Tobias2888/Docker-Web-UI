@@ -14,11 +14,13 @@ import { AppError, describeIssues } from '../lib/errors';
 import * as tokensRepo from '../db/repos/tokens';
 import * as usersRepo from '../db/repos/users';
 import { scopeForUser } from '../auth/scope';
+import { getDriver } from '../environments/registry';
 import { TOOLS, type Access, type AnyTool, type ToolContext, type ToolResult } from './tools';
 
 export const MCP_SCOPES = { read: 'mcp:read', operate: 'mcp:operate' } as const;
 
 const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
 const SERVER_INFO = { name: 'docker-web-ui', version: '1.0.0' };
 const INSTRUCTIONS =
   'Docker Web UI manages Docker on one host. Use list_stacks / list_containers to orient yourself, ' +
@@ -98,6 +100,7 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
     access: caller.access,
     user: caller.user,
     scope: await scopeForUser(caller.user),
+    driver: getDriver(),
     actor: { id: Number(caller.token.id), label: caller.token.name, ip: caller.ip }
   };
   const base = { actorType: 'token' as const, actorId: ctx.actor.id, actorLabel: ctx.actor.label, ip: caller.ip };

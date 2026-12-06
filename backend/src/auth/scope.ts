@@ -1,6 +1,5 @@
 import type { FastifyRequest } from 'fastify';
 import type Docker from 'dockerode';
-import { docker } from '../dockerclient/client';
 import { listStacksForUser, type Stack } from '../db/repos/stacks';
 import { envContentFor, parseManifestSafe } from '../compose/manager';
 import type { PublicUser } from '../db/repos/users';
@@ -75,7 +74,7 @@ export function inScope(scope: HostScope, labels: Record<string, string> | null 
 }
 
 /** All containers the scope may see. */
-export async function visibleContainers(scope: HostScope): Promise<Docker.ContainerInfo[]> {
+export async function visibleContainers(docker: Docker, scope: HostScope): Promise<Docker.ContainerInfo[]> {
   const containers = await docker.listContainers({ all: true });
   return scope.all ? containers : containers.filter((c) => inScope(scope, c.Labels));
 }
@@ -92,10 +91,10 @@ export interface VisibleRefs {
  * files name, and the volumes and networks the containers use or their compose project created (check
  * `inScope` on labels for the latter). `null` for global roles (everything).
  */
-export async function visibleRefs(scope: HostScope): Promise<VisibleRefs | null> {
+export async function visibleRefs(docker: Docker, scope: HostScope): Promise<VisibleRefs | null> {
   if (scope.all) return null;
   const [containers, images] = await Promise.all([
-    visibleContainers(scope),
+    visibleContainers(docker, scope),
     scope.imageRefs.size ? docker.listImages() : Promise.resolve([])
   ]);
   const named = images.filter((im) =>

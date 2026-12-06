@@ -8,6 +8,8 @@ export type DeployStatus = 'idle' | 'running' | 'success' | 'failed';
 
 export interface Stack {
   id: number;
+  /** The Docker host the stack runs on (environments table); 1 is the local host. */
+  environment_id?: number;
   name: string;
   owner_id: number | null;
   compose_yaml: string;

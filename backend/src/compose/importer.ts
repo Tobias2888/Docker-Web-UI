@@ -13,7 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type Docker from 'dockerode';
 import { stringify as toYaml } from 'yaml';
-import { docker } from '../dockerclient/client';
+import type { EnvironmentDriver } from '../environments/types';
 import { badRequest } from '../lib/errors';
 import { getExternal } from '../routes/externalStacks';
 import { createStack, deleteStack, findStackByName, STACK_NAME_RE, type Stack } from '../db/repos/stacks';
@@ -47,8 +47,8 @@ export interface ImportPreview {
   blockers: string[];
 }
 
-export async function previewImport(name: string): Promise<ImportPreview> {
-  const { stack, containers } = await getExternal(name);
+export async function previewImport(driver: EnvironmentDriver, name: string): Promise<ImportPreview> {
+  const { stack, containers } = await getExternal(driver, name);
   const blockers: string[] = [];
   if (stack.self) blockers.push('This stack runs Docker Web UI itself and cannot be imported.');
   if (!STACK_NAME_RE.test(name))
@@ -58,7 +58,7 @@ export async function previewImport(name: string): Promise<ImportPreview> {
   if (await findStackByName(name)) blockers.push(`A managed stack named '${name}' already exists.`);
 
   const labels = containers[0]?.Labels ?? {};
-  const original = await readOriginal(labels);
+  const original = await readOriginal(driver, labels);
   if (original) {
     return {
       name,
@@ -78,7 +78,7 @@ export async function previewImport(name: string): Promise<ImportPreview> {
       blockers
     };
   }
-  const generated = await generateCompose(name, containers);
+  const generated = await generateCompose(driver.docker(), name, containers);
   const configFiles = (labels[L.configFiles] ?? '').split(',').filter(Boolean);
   return {
     name,
@@ -107,7 +107,7 @@ interface Original {
   warnings: string[];
 }
 
-async function readOriginal(labels: Record<string, string>): Promise<Original | null> {
+async function readOriginal(driver: EnvironmentDriver, labels: Record<string, string>): Promise<Original | null> {
   const files = (labels[L.configFiles] ?? '').split(',').filter(Boolean);
   if (files.length === 0) return null;
   const warnings: string[] = [];
@@ -115,7 +115,7 @@ async function readOriginal(labels: Record<string, string>): Promise<Original | 
     // Compose merges several files; we would have to do the same to get the effective configuration.
     warnings.push(`This stack was started from ${files.length} compose files; only ${files[0]} was imported.`);
   }
-  const compose = await readAnywhere(files[0]);
+  const compose = await readAnywhere(driver, files[0]);
   if (compose === null) return null;
 
   // The env file: an explicit one from the labels, else `.env` (compose) or `stack.env` (Portainer) beside it.
@@ -127,7 +127,7 @@ async function readOriginal(labels: Record<string, string>): Promise<Original | 
   ];
   let env = '';
   for (const candidate of envCandidates) {
-    const text = await readAnywhere(candidate);
+    const text = await readAnywhere(driver, candidate);
     if (text !== null) {
       env = text;
       break;
@@ -136,26 +136,32 @@ async function readOriginal(labels: Record<string, string>): Promise<Original | 
   return { path: files[0], compose, env, warnings };
 }
 
-/** Reads a file from this app's filesystem, or out of a running container that has it mounted. */
-async function readAnywhere(file: string): Promise<string | null> {
+/**
+ * Reads a file of the environment's host: from this app's filesystem (local host only), or out of a running
+ * container that has it mounted.
+ */
+async function readAnywhere(driver: EnvironmentDriver, file: string): Promise<string | null> {
   if (!path.posix.isAbsolute(file)) return null;
-  try {
-    const stat = await fs.stat(file);
-    if (stat.isFile() && stat.size <= MAX_FILE_BYTES) return await fs.readFile(file, 'utf8');
-  } catch {
-    // not on this filesystem; try the containers
+  if (driver.kind === 'local') {
+    try {
+      const stat = await fs.stat(file);
+      if (stat.isFile() && stat.size <= MAX_FILE_BYTES) return await fs.readFile(file, 'utf8');
+    } catch {
+      // not on this filesystem; try the containers
+    }
   }
+  const docker = driver.docker();
   const running = await docker.listContainers({ filters: JSON.stringify({ status: ['running'] }) });
   for (const c of running) {
     // Only containers that mount the folder: whatever made the stack (Portainer) sees its files there.
     if (!c.Mounts.some((m) => file.startsWith(m.Destination.replace(/\/$/, '') + '/'))) continue;
-    const text = await readFromContainer(c.Id, file);
+    const text = await readFromContainer(docker, c.Id, file);
     if (text !== null) return text;
   }
   return null;
 }
 
-async function readFromContainer(id: string, file: string): Promise<string | null> {
+async function readFromContainer(docker: Docker, id: string, file: string): Promise<string | null> {
   try {
     const stream = (await docker.getContainer(id).getArchive({ path: file })) as NodeJS.ReadableStream;
     const chunks: Buffer[] = [];
@@ -223,7 +229,7 @@ interface Generated {
   warnings: string[];
 }
 
-async function generateCompose(project: string, list: Docker.ContainerInfo[]): Promise<Generated> {
+async function generateCompose(docker: Docker, project: string, list: Docker.ContainerInfo[]): Promise<Generated> {
   const warnings: string[] = [];
   // One container per service (the first replica); one-off `compose run` containers are not part of it.
   const byService = new Map<string, Docker.ContainerInfo[]>();
@@ -252,7 +258,7 @@ async function generateCompose(project: string, list: Docker.ContainerInfo[]): P
       .inspect()
       .catch(() => null);
     services[svc] = escapeLiterals(
-      await serviceFrom(project, svc, info, image, env, topVolumes, topNetworks, warnings, desktop)
+      await serviceFrom(docker, project, svc, info, image, env, topVolumes, topNetworks, warnings, desktop)
     );
   }
 
@@ -266,6 +272,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const seconds = (ns: number | undefined) => (ns ? `${Math.round(ns / 1e9)}s` : undefined);
 
 async function serviceFrom(
+  docker: Docker,
   project: string,
   svc: string,
   info: Docker.ContainerInspectInfo,
@@ -476,6 +483,7 @@ export function assertImportable(preview: ImportPreview): void {
  * been imported meanwhile. Does not deploy.
  */
 export async function importExternalStack(input: {
+  driver: EnvironmentDriver;
   name: string;
   composeYaml: string;
   env: string;
@@ -483,8 +491,8 @@ export async function importExternalStack(input: {
   allowBuild: boolean;
   ownerId: number;
 }): Promise<Stack> {
-  const { name, composeYaml, env, trusted, allowBuild, ownerId } = input;
-  assertImportable(await previewImport(name));
+  const { driver, name, composeYaml, env, trusted, allowBuild, ownerId } = input;
+  assertImportable(await previewImport(driver, name));
   await validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml);
   const stack = await createStack({
     name,

@@ -7,7 +7,10 @@
  * lift the safe-compose policy: with those an agent would effectively be root.
  */
 import { z } from 'zod';
-import { docker, containerNameFor, portMappings } from '../dockerclient/client';
+import type Docker from 'dockerode';
+import { containerNameFor, portMappings } from '../dockerclient/client';
+import { driverForStack } from '../environments/registry';
+import type { EnvironmentDriver } from '../environments/types';
 import { demux } from '../dockerclient/stream';
 import { listStacksForUser, findStackByName, updateStack, type GrantLevel, type Stack } from '../db/repos/stacks';
 import type { PublicUser } from '../db/repos/users';
@@ -15,7 +18,7 @@ import { requireStackLevel, stackLevelForUser } from '../auth/guard';
 import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
 import { getJob, latestJobs } from '../db/repos/jobs';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
-import { externalStackAction, getExternal, isOwnContainer, listExternalStacks } from '../routes/externalStacks';
+import { externalStackAction, getExternal, listExternalStacks } from '../routes/externalStacks';
 import { scrubSecretsInText } from '../lib/redact';
 import { ensureStackFiles, envContentFor, validateStackYaml } from '../compose/manager';
 import { importExternalStack, previewImport } from '../compose/importer';
@@ -28,6 +31,8 @@ export interface ToolContext {
   /** The token's creator, with their current role: the token acts with exactly these rights. */
   user: PublicUser;
   scope: HostScope;
+  /** The Docker host the call addresses (managed stacks use their own environment). */
+  driver: EnvironmentDriver;
   /** Token identity, for job attribution and the audit log. */
   actor: { id: number; label: string; ip: string | null };
 }
@@ -76,7 +81,7 @@ function requireAdmin(ctx: ToolContext): void {
 }
 const DEPLOY_WAIT_MS = 180_000;
 
-async function inspectContainer(ref: string) {
+async function inspectContainer(docker: Docker, ref: string) {
   try {
     return await docker.getContainer(ref).inspect();
   } catch {
@@ -86,7 +91,7 @@ async function inspectContainer(ref: string) {
 
 /** A container the caller may see; others look the same as missing, so their names do not leak. */
 async function inspectVisible(ref: string, ctx: ToolContext) {
-  const info = await inspectContainer(ref);
+  const info = await inspectContainer(ctx.driver.docker(), ref);
   if (!inScope(ctx.scope, info.Config.Labels)) throw notFound(`No container named or with id '${ref}'`);
   return info;
 }
@@ -108,7 +113,12 @@ function requireExternalAccess(name: string, ctx: ToolContext): void {
   if (!ctx.scope.all) throw notFound(`No stack '${name}'`);
 }
 
-async function readLogs(info: Awaited<ReturnType<typeof inspectContainer>>, tail: number, since?: string) {
+async function readLogs(
+  docker: Docker,
+  info: Awaited<ReturnType<typeof inspectContainer>>,
+  tail: number,
+  since?: string
+) {
   const buf = (await docker.getContainer(info.Id).logs({
     stdout: true,
     stderr: true,
@@ -177,7 +187,7 @@ export const TOOLS = [
             last_deployed_at: s.last_deployed_at,
             last_deploy_error: s.last_deploy_error
           })),
-          external: (ctx.scope.all ? await listExternalStacks() : []).map((s) => ({
+          external: (ctx.scope.all ? await listExternalStacks(ctx.driver) : []).map((s) => ({
             name: s.name,
             running: s.running,
             containers: s.containers,
@@ -198,9 +208,9 @@ export const TOOLS = [
     run: async ({ name }, ctx) => {
       const stack = await managedStack(name, ctx, 'view');
       if (!stack) requireExternalAccess(name, ctx);
-      const containers = await containerStatusesForProject(name);
+      const containers = await containerStatusesForProject((stack ? driverForStack(stack) : ctx.driver).docker(), name);
       if (!stack) {
-        const { stack: ext } = await getExternal(name);
+        const { stack: ext } = await getExternal(ctx.driver, name);
         return { data: { type: 'external', ...ext, containers } };
       }
       const envKeys = envNames(envContentFor(stack) ?? '');
@@ -254,7 +264,7 @@ export const TOOLS = [
     input: z.object({ filter: z.string().optional() }),
     inputSchema: obj({ filter: str('Only containers whose name, image or stack contains this text') }),
     run: async ({ filter }, ctx) => {
-      const all = (await visibleContainers(ctx.scope)).map(summarizeContainer);
+      const all = (await visibleContainers(ctx.driver.docker(), ctx.scope)).map(summarizeContainer);
       const f = filter?.toLowerCase();
       return {
         data: f ? all.filter((c) => [c.name, c.image, c.stack ?? ''].some((v) => v.toLowerCase().includes(f))) : all
@@ -319,7 +329,7 @@ export const TOOLS = [
       ['container']
     ),
     run: async ({ container, tail, since }, ctx) => ({
-      data: await readLogs(await inspectVisible(container, ctx), tail, since)
+      data: await readLogs(ctx.driver.docker(), await inspectVisible(container, ctx), tail, since)
     })
   }),
   tool({
@@ -330,9 +340,9 @@ export const TOOLS = [
     inputSchema: obj(),
     run: async (_args, ctx) => {
       const [images, containers, refs] = await Promise.all([
-        docker.listImages(),
-        visibleContainers(ctx.scope),
-        visibleRefs(ctx.scope)
+        ctx.driver.docker().listImages(),
+        visibleContainers(ctx.driver.docker(), ctx.scope),
+        visibleRefs(ctx.driver.docker(), ctx.scope)
       ]);
       return {
         data: images
@@ -355,9 +365,9 @@ export const TOOLS = [
     inputSchema: obj(),
     run: async (_args, ctx) => {
       const [{ Volumes }, containers, refs] = await Promise.all([
-        docker.listVolumes(),
-        visibleContainers(ctx.scope),
-        visibleRefs(ctx.scope)
+        ctx.driver.docker().listVolumes(),
+        visibleContainers(ctx.driver.docker(), ctx.scope),
+        visibleRefs(ctx.driver.docker(), ctx.scope)
       ]);
       return {
         data: (Volumes ?? [])
@@ -379,7 +389,10 @@ export const TOOLS = [
     input: z.object({}),
     inputSchema: obj(),
     run: async (_args, ctx) => {
-      const [networks, refs] = await Promise.all([docker.listNetworks(), visibleRefs(ctx.scope)]);
+      const [networks, refs] = await Promise.all([
+        ctx.driver.docker().listNetworks(),
+        visibleRefs(ctx.driver.docker(), ctx.scope)
+      ]);
       return {
         data: networks
           .filter((n) => !refs || refs.networks.has(n.Id) || inScope(ctx.scope, n.Labels))
@@ -395,7 +408,7 @@ export const TOOLS = [
     input: z.object({}),
     inputSchema: obj(),
     run: async (_args, ctx) => {
-      const i = await docker.info();
+      const i = await ctx.driver.docker().info();
       const host = { docker_version: i.ServerVersion, os: i.OperatingSystem, cpus: i.NCPU };
       const memory_gb = Math.round((i.MemTotal / 1e9) * 10) / 10;
       if (ctx.scope.all) {
@@ -409,7 +422,10 @@ export const TOOLS = [
         };
       }
       // Same as the dashboard for stack members: host basics, counts of their own containers only.
-      const [mine, refs] = await Promise.all([visibleContainers(ctx.scope), visibleRefs(ctx.scope)]);
+      const [mine, refs] = await Promise.all([
+        visibleContainers(ctx.driver.docker(), ctx.scope),
+        visibleRefs(ctx.driver.docker(), ctx.scope)
+      ]);
       const running = mine.filter((c) => c.State === 'running').length;
       return {
         data: {
@@ -431,7 +447,7 @@ export const TOOLS = [
     inputSchema: obj({ name: str('External stack name') }, ['name']),
     run: async ({ name }, ctx) => {
       requireAdmin(ctx);
-      const p = await previewImport(name);
+      const p = await previewImport(ctx.driver, name);
       return {
         data: {
           name: p.name,
@@ -469,8 +485,9 @@ export const TOOLS = [
     run: async ({ name, compose_yaml, deploy }, ctx) => {
       requireAdmin(ctx);
       requireExternalAccess(name, ctx);
-      const preview = await previewImport(name);
+      const preview = await previewImport(ctx.driver, name);
       await importExternalStack({
+        driver: ctx.driver,
         name,
         composeYaml: compose_yaml ?? preview.composeYaml,
         env: preview.env,
@@ -527,17 +544,18 @@ export const TOOLS = [
     ),
     run: async ({ container, action }, ctx) => {
       if (!ctx.scope.all) throw forbidden('Stack members cannot control single containers; use stack_action');
-      const info = await inspectContainer(container);
-      if (action !== 'start' && isOwnContainer(info)) throw forbidden('This container runs Docker Web UI itself');
-      const name = await containerNameFor(info.Id);
-      const c = docker.getContainer(info.Id);
+      const info = await inspectContainer(ctx.driver.docker(), container);
+      if (action !== 'start' && ctx.driver.isOwnContainer(info.Id))
+        throw forbidden('This container runs Docker Web UI itself');
+      const name = await containerNameFor(ctx.driver.docker(), info.Id);
+      const c = ctx.driver.docker().getContainer(info.Id);
       try {
         await (action === 'start' ? c.start() : action === 'stop' ? c.stop() : c.restart());
       } catch (err) {
         const e = err as { statusCode?: number; reason?: string; message?: string };
         if (e.statusCode !== 304) throw badRequest(e.reason ?? e.message ?? 'operation failed');
       }
-      const after = await docker.getContainer(info.Id).inspect();
+      const after = await ctx.driver.docker().getContainer(info.Id).inspect();
       return {
         data: { container: name, action, state: after.State.Status, health: after.State.Health?.Status ?? null },
         audit: {
@@ -580,9 +598,15 @@ export const TOOLS = [
       }
       if (action !== 'start' && action !== 'stop' && action !== 'restart')
         throw badRequest(`'${name}' is an external stack: use start, stop or restart`);
-      const { failed, total } = await externalStackAction(name, action);
+      const { failed, total } = await externalStackAction(ctx.driver, name, action);
       return {
-        data: { stack: name, action, containers: total, failed, now: await containerStatusesForProject(name) },
+        data: {
+          stack: name,
+          action,
+          containers: total,
+          failed,
+          now: await containerStatusesForProject(ctx.driver.docker(), name)
+        },
         audit: { action: `external_stack.${action}`, resource: 'stack', resourceId: name, detail: { failed } }
       };
     }

@@ -21,6 +21,7 @@ import { encryptSecret, decryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import { auditUser } from '../audit';
 import * as manager from '../compose/manager';
+import { driverForStack } from '../environments/registry';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { removeStackResources } from '../compose/remove';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
@@ -147,7 +148,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       ...publicStack(stack, level),
       manifest: stack.compose_yaml,
       env,
-      files_dir: level === 'manage' ? manager.stackDirFor(stack.name) : null
+      files_dir: level === 'manage' ? manager.stackDirFor(stack) : null
     };
   });
 
@@ -215,7 +216,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/stacks/:name/status', async (req) => {
     const { name, stack, level } = await stackAccess(req, 'view');
-    const containers = await containerStatusesForProject(name);
+    const containers = await containerStatusesForProject(driverForStack(stack).docker(), name);
     const job = getActiveJob(name);
     return { stack: publicStack(stack, level), containers, deploying: !!job && !job.done };
   });
@@ -256,7 +257,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get('/api/stacks/:name/logs', async (req, reply) => {
-    const { name } = await stackAccess(req, 'view');
-    await streamProjectLogs(req, reply, name, parseLogQuery(req.query, 200));
+    const { name, stack } = await stackAccess(req, 'view');
+    await streamProjectLogs(req, reply, driverForStack(stack).docker(), name, parseLogQuery(req.query, 200));
   });
 }

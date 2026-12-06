@@ -1,10 +1,9 @@
-import fs from 'node:fs/promises';
-import { docker } from '../dockerclient/client';
+import type Docker from 'dockerode';
 import { badRequest } from '../lib/errors';
-import { isOwnContainer } from '../routes/externalStacks';
 import { imagesInManifest, normalizeImageRef } from '../auth/scope';
 import { listStacks, type Stack } from '../db/repos/stacks';
-import { stackDirFor } from './manager';
+import { driverForStack } from '../environments/registry';
+import { LOCAL_ENV_ID } from '../environments/types';
 
 const PROJECT_LABEL = 'com.docker.compose.project';
 
@@ -30,14 +29,16 @@ export async function removeStackResources(
   opts: { data: boolean; images: boolean }
 ): Promise<RemovedResources> {
   const name = stack.name;
+  const driver = driverForStack(stack);
+  const docker = driver.docker();
   const filters = JSON.stringify({ label: [`${PROJECT_LABEL}=${name}`] });
 
   const containers = await docker.listContainers({ all: true, filters });
-  if (containers.some(isOwnContainer)) {
+  if (containers.some((c) => driver.isOwnContainer(c.Id))) {
     throw badRequest('This stack runs Docker Web UI itself and cannot be deleted from here');
   }
   // Collected before the containers go: afterwards nothing links the stack to its images any more.
-  const candidateImages = opts.images ? await stackImages(stack, containers) : null;
+  const candidateImages = opts.images ? await stackImages(docker, stack, containers) : null;
 
   await Promise.all(
     containers.map(async (c) => {
@@ -57,13 +58,12 @@ export async function removeStackResources(
     const found = (await docker.listVolumes({ filters })).Volumes ?? [];
     await Promise.all(found.map((v) => docker.getVolume(v.Name).remove()));
     volumes = found.length;
-    // The name passed STACK_NAME_RE when the stack was created, so this stays inside the stacks folder.
-    await fs.rm(stackDirFor(name), { recursive: true, force: true });
+    await driver.removeStackFiles(name);
     folder = true;
   }
 
   const { removed: images, kept: imagesKept } = candidateImages
-    ? await removeUnusedImages(candidateImages, name)
+    ? await removeUnusedImages(docker, candidateImages, stack)
     : { removed: 0, kept: [] };
   return { containers: containers.length, networks: networks.length, volumes, folder, images, imagesKept };
 }
@@ -75,7 +75,11 @@ interface StackImages {
   refs: Set<string>;
 }
 
-async function stackImages(stack: Stack, containers: Array<{ ImageID: string; Image: string }>): Promise<StackImages> {
+async function stackImages(
+  docker: Docker,
+  stack: Stack,
+  containers: Array<{ ImageID: string; Image: string }>
+): Promise<StackImages> {
   const refs = new Set(imagesInManifest(stack));
   for (const c of containers) {
     const ref = c.Image.startsWith('sha256:') ? null : normalizeImageRef(c.Image);
@@ -95,9 +99,11 @@ async function stackImages(stack: Stack, containers: Array<{ ImageID: string; Im
  * Docker deletes an image once its last tag is gone. Untagged images go by id.
  */
 async function removeUnusedImages(
+  docker: Docker,
   stackImages: StackImages,
-  stackName: string
+  stack: Stack
 ): Promise<{ removed: number; kept: string[] }> {
+  const envId = stack.environment_id ?? LOCAL_ENV_ID;
   const [remaining, images, stacks] = await Promise.all([
     docker.listContainers({ all: true }),
     docker.listImages(),
@@ -106,7 +112,10 @@ async function removeUnusedImages(
   const inUseIds = new Set(remaining.map((c) => c.ImageID));
   // Tags other containers were started with: removing one would leave them pointing at a bare id.
   const inUseRefs = new Set(remaining.map((c) => normalizeImageRef(c.Image) ?? ''));
-  const otherRefs = new Set(stacks.filter((s) => s.name !== stackName).flatMap(imagesInManifest));
+  // Only stacks on the same host share its images.
+  const otherRefs = new Set(
+    stacks.filter((s) => s.id !== stack.id && (s.environment_id ?? LOCAL_ENV_ID) === envId).flatMap(imagesInManifest)
+  );
   let removed = 0;
   const kept: string[] = [];
   for (const im of images.filter((i) => stackImages.ids.has(i.Id))) {

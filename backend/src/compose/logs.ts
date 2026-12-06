@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Readable } from 'node:stream';
-import { docker } from '../dockerclient/client';
+import type Docker from 'dockerode';
 import { demux } from '../dockerclient/stream';
 
 export const SSE_HEADERS = {
@@ -30,6 +30,7 @@ export function parseLogQuery(query: unknown, defaultTail: number): LogOptions {
 export async function streamProjectLogs(
   req: FastifyRequest,
   reply: FastifyReply,
+  docker: Docker,
   project: string,
   opts: LogOptions
 ): Promise<void> {

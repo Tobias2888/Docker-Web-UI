@@ -1,4 +1,11 @@
-import { containerHealth, docker } from '../dockerclient/client';
+/**
+ * Watches every connected Docker host: live engine events, and a reconcile poll every 5 s that broadcasts
+ * container state to the UI and raises notifications (unhealthy, crashed). One watcher per environment; new
+ * environments are picked up on the next tick, and a dropped event stream is reopened.
+ */
+import type { EnvironmentDriver } from '../environments/types';
+import { activeDrivers } from '../environments/registry';
+import { containerHealth } from '../dockerclient/client';
 import { hub } from './hub';
 import { notify } from '../notifications/dispatch';
 
@@ -8,24 +15,36 @@ interface Tracked {
   restarts: number;
 }
 
+/** Keyed by `<environment id>:<container id>`: container ids are only unique per host. */
 const tracked = new Map<string, Tracked>();
 const crashCooldown = new Map<string, number>();
 const healthCooldown = new Map<string, number>();
+/** Environments whose event stream is open (or being opened). */
+const watching = new Set<number>();
 
 let started = false;
 
 export function startMonitor(): void {
   if (started) return;
   started = true;
+  const tick = () => {
+    for (const driver of activeDrivers()) {
+      if (!watching.has(driver.id)) watchEvents(driver);
+      void reconcile(driver);
+    }
+  };
+  tick();
+  setInterval(tick, 5000);
+}
 
-  setInterval(() => {
-    void reconcile();
-  }, 5000);
-
+/** Live events only (no `since`: that would replay the daemon's stored history on startup). */
+function watchEvents(driver: EnvironmentDriver): void {
+  watching.add(driver.id);
+  // Reopened on the next tick after the stream ends or cannot be opened (host restarting, SSH reconnecting).
+  const reopenLater = () => watching.delete(driver.id);
   try {
-    // Live events only (no `since`: that would replay the daemon's stored history on startup).
-    docker.getEvents({}, (err, stream) => {
-      if (err || !stream) return;
+    driver.docker().getEvents({}, (err, stream) => {
+      if (err || !stream) return reopenLater();
       // Docker sends newline-delimited JSON. A chunk can hold several events (a restart emits
       // kill/die/stop/start/restart at once) or end mid-event, so buffer and split on newlines.
       let pending = '';
@@ -36,46 +55,54 @@ export function startMonitor(): void {
         for (const line of lines) {
           if (!line.trim()) continue;
           try {
-            handleEvent(JSON.parse(line) as DockerEvent);
+            handleEvent(driver, JSON.parse(line) as DockerEvent);
           } catch {
             // ignore malformed event lines
           }
         }
       });
-      stream.on('error', () => {});
+      stream.on('error', reopenLater);
+      stream.on('end', reopenLater);
+      stream.on('close', reopenLater);
       if (stream.resume) stream.resume();
     });
   } catch {
-    // event stream unavailable: reconcile() still polls every 5s
+    reopenLater();
   }
 }
 
-async function reconcile() {
+async function reconcile(driver: EnvironmentDriver) {
+  const env = driver.id;
   try {
+    const docker = driver.docker();
     const containers = await docker.listContainers({ all: true });
     const seen = new Set<string>();
     for (const c of containers) {
-      seen.add(c.Id);
-      const prev = tracked.get(c.Id);
+      const key = `${env}:${c.Id}`;
+      seen.add(key);
+      const prev = tracked.get(key);
       const project = c.Labels?.['com.docker.compose.project'] ?? null;
       const name = c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12);
-      const health = await containerHealth(c);
-      const item = { id: c.Id.slice(0, 12), name, image: c.Image, state: c.State, health, project };
+      const health = await containerHealth(docker, c);
+      const item = { id: c.Id.slice(0, 12), env, name, image: c.Image, state: c.State, health, project };
       hub.broadcast({ type: 'containers.upsert', data: item });
       if (prev) {
-        if (prev.health !== 'unhealthy' && health === 'unhealthy' && cooldownElapsed(healthCooldown, c.Id, 600000)) {
-          void notify('container.unhealthy', { container: name, stack: project ?? '', health });
+        if (prev.health !== 'unhealthy' && health === 'unhealthy' && cooldownElapsed(healthCooldown, key, 600000)) {
+          void notify('container.unhealthy', { container: name, stack: project ?? '', health, environment: env });
         }
-        if (prev.state === 'running' && c.State === 'restarting' && cooldownElapsed(crashCooldown, c.Id, 60000)) {
-          void notify('container.crashed', { container: name, stack: project ?? '' });
+        if (prev.state === 'running' && c.State === 'restarting' && cooldownElapsed(crashCooldown, key, 60000)) {
+          void notify('container.crashed', { container: name, stack: project ?? '', environment: env });
         }
       }
-      tracked.set(c.Id, { state: c.State, health, restarts: 0 });
+      tracked.set(key, { state: c.State, health, restarts: 0 });
     }
-    for (const id of tracked.keys()) {
-      if (!seen.has(id)) {
-        hub.broadcast({ type: 'containers.remove', data: { id: id.slice(0, 12) } });
-        tracked.delete(id);
+    for (const key of tracked.keys()) {
+      if (key.startsWith(`${env}:`) && !seen.has(key)) {
+        hub.broadcast({
+          type: 'containers.remove',
+          data: { id: key.slice(`${env}:`.length, `${env}:`.length + 12), env }
+        });
+        tracked.delete(key);
       }
     }
   } catch {
@@ -90,9 +117,12 @@ interface DockerEvent {
   id?: string;
 }
 
-function handleEvent(e: DockerEvent): void {
+function handleEvent(driver: EnvironmentDriver, e: DockerEvent): void {
   if (e.Type !== 'container') return;
-  hub.broadcast({ type: 'event', data: { kind: e.Type, action: e.Action, id: e.id ? e.id.slice(0, 12) : '' } });
+  hub.broadcast({
+    type: 'event',
+    data: { kind: e.Type, action: e.Action, id: e.id ? e.id.slice(0, 12) : '', env: driver.id }
+  });
 }
 
 /** True (and restarts the cooldown) if at least `ms` passed since the last time `key` fired. */

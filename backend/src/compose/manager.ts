@@ -1,63 +1,27 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { parse as parseYamlRaw } from 'yaml';
 import { config } from '../config';
 import type { Stack } from '../db/repos/stacks';
 import * as registriesRepo from '../db/repos/registries';
 import * as stacksRepo from '../db/repos/stacks';
 import { decryptSecret } from '../lib/crypto';
-import { AppError, badRequest } from '../lib/errors';
+import { badRequest } from '../lib/errors';
+import { driverForStack } from '../environments/registry';
+import { composeArgs, filesIn } from './commands';
+import { dockerConfigDir } from './paths';
 import { validateManifest, manifestIssuesToMessage, type PolicyContext } from '../safecompose/policy';
 
-export interface ProjectFile {
-  stackDir: string;
-  composeFile: string;
-  envFile: string;
-}
+export { dockerConfigDir };
 
-export const dockerConfigDir = path.join(config.dataDir, 'docker-config');
-
+/** Writes the stack's compose file and .env (null: none) where its environment runs compose. */
 export async function ensureStackFiles(
-  stack: Stack,
+  stack: Pick<Stack, 'name'> & { environment_id?: number | null },
   composeYaml: string,
   envContent: string | null
-): Promise<ProjectFile> {
-  const stackDir = path.join(config.stacksDir, stack.name);
-  const safeDir = path.resolve(config.stacksDir);
-  const resolved = path.resolve(stackDir);
-  if (!resolved.startsWith(safeDir + path.sep)) throw badRequest('stack path outside directory');
-  const composeFile = path.join(resolved, 'docker-compose.yml');
-  const envFile = path.join(resolved, '.env');
-  try {
-    await fs.mkdir(resolved, { recursive: true, mode: 0o700 });
-    await fs.writeFile(composeFile, composeYaml, { mode: 0o600 });
-    if (envContent !== null) await fs.writeFile(envFile, envContent, { mode: 0o600 });
-    else await fs.rm(envFile, { force: true });
-  } catch (err) {
-    throw stackDirError(err);
-  }
-  return { stackDir: resolved, composeFile, envFile };
-}
-
-/** A file-system error in STACKS_DIR as a message an admin can act on, instead of a bare 500. */
-function stackDirError(err: unknown): unknown {
-  const e = err as NodeJS.ErrnoException;
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  if (e?.code === 'EACCES' || e?.code === 'EPERM')
-    return new AppError(
-      500,
-      'STACKS_DIR_NOT_WRITABLE',
-      `Docker Web UI cannot write to its stack folder ${config.stacksDir}: permission denied (${e.path ?? ''}). ` +
-        `Make the folder writable for the app's user${uid !== null ? ` (uid ${uid})` : ''}, e.g. on the host: ` +
-        `sudo chown ${uid ?? '<uid>'} ${config.stacksDir}, or restart the app so its entrypoint can fix it.`
-    );
-  if (e?.code === 'EROFS')
-    return new AppError(500, 'STACKS_DIR_NOT_WRITABLE', `The stack folder ${config.stacksDir} is mounted read-only.`);
-  if (e?.code === 'ENOSPC')
-    return new AppError(500, 'STACKS_DIR_FULL', `No space left on the device holding ${config.stacksDir}.`);
-  return err;
+): Promise<void> {
+  await driverForStack(stack).writeStackFiles(stack.name, composeYaml, envContent);
 }
 
 export async function writeAllStackFiles(): Promise<void> {
@@ -148,45 +112,29 @@ export interface ComposeOptions {
   pull?: PullPolicy;
 }
 
-/** The stack's own folder: compose file, .env and any files its relative paths (./data, ./config) refer to. */
-export const stackDirFor = (stackName: string) => path.join(config.stacksDir, stackName);
+/** The stack's folder as its Docker host sees it: compose file, .env and what `./data` and the like refer to. */
+export const stackDirFor = (stack: Pick<Stack, 'name'> & { environment_id?: number | null }) =>
+  driverForStack(stack).stackDir(stack.name);
 
-/**
- * Arguments that select the stack's files. The project directory is the stack's own folder, so
- * relative paths stay inside it; `.env` is still passed explicitly so it is used however compose is invoked.
- */
-function projectArgs(stack: Stack, opts: ComposeOptions): string[] {
-  const dir = stackDirFor(stack.name);
-  return [
-    'compose',
-    '-p',
-    stack.name,
-    '--project-directory',
-    dir,
-    '-f',
-    path.join(dir, 'docker-compose.yml'),
-    ...(opts.withEnvFile ? ['--env-file', path.join(dir, '.env')] : [])
-  ];
-}
-
+/** The local compose command for a stack (as the local driver runs it); kept for tests and tooling. */
 export function buildUpCommand(stack: Stack, opts: ComposeOptions = {}): ComposeCommand {
-  const args = [...projectArgs(stack, opts), 'up', '-d', '--pull', opts.pull ?? 'always', '--remove-orphans'];
-  if (stack.allow_build) args.push('--build');
-  return { args };
+  return {
+    args: composeArgs(stack.name, filesIn(path.join(config.stacksDir, stack.name)), {
+      action: 'up',
+      pull: opts.pull,
+      withEnvFile: !!opts.withEnvFile,
+      build: stack.allow_build
+    })
+  };
 }
 
 export function buildDownCommand(stack: Stack, opts: ComposeOptions = {}): ComposeCommand {
-  return { args: [...projectArgs(stack, opts), 'down'] };
-}
-
-export type CommandStream = ChildProcessWithoutNullStreams;
-
-export function runCommand(cmd: ComposeCommand): CommandStream {
-  const child = spawn('docker', cmd.args, {
-    cwd: config.stacksDir,
-    env: { ...process.env, DOCKER_CONFIG: dockerConfigDir, DOCKER_HOST: `unix://${config.dockerSocket}`, ...cmd.env }
-  });
-  return child;
+  return {
+    args: composeArgs(stack.name, filesIn(path.join(config.stacksDir, stack.name)), {
+      action: 'down',
+      withEnvFile: !!opts.withEnvFile
+    })
+  };
 }
 
 export function setDockerConfigEnv(): void {
