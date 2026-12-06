@@ -6,7 +6,8 @@ import { badRequest, conflict, invalidInput, notFound } from '../lib/errors';
 import * as usersRepo from '../db/repos/users';
 import * as tokensRepo from '../db/repos/tokens';
 import * as sessionsRepo from '../db/repos/sessions';
-import { findStackByName } from '../db/repos/stacks';
+import { findStack } from '../db/repos/stacks';
+import { getEnvironmentBySlug } from '../db/repos/environments';
 import { auditActors, auditUser, listAudit } from '../audit';
 import { idParam, parseLimit } from '../lib/params';
 
@@ -45,6 +46,8 @@ const updateUserSchema = z.object({
 const createTokenSchema = z.object({
   name: z.string().min(1).max(100),
   stackName: z.string().min(1).max(64),
+  /** Environment slug of the stack; the local host if omitted. */
+  environment: z.string().min(1).max(64).optional(),
   scopes: z.array(z.enum(tokensRepo.SCOPES)).min(1),
   expiresAt: z.string().datetime().nullish()
 });
@@ -119,7 +122,8 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
     const admin = requireAdmin(req);
     const parsed = createTokenSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid token input', parsed.error);
-    const stack = await findStackByName(parsed.data.stackName);
+    const env = await getEnvironmentBySlug(parsed.data.environment ?? 'local');
+    const stack = await findStack(env.id, parsed.data.stackName);
     if (!stack) throw notFound('Stack not found');
     const { plain, hash } = tokensRepo.newTokenPair();
     const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;

@@ -9,7 +9,7 @@ import { hub } from './hub';
 import { auditUser } from '../audit';
 import { requireUser, requireAdmin } from '../auth/guard';
 import { AppError, forbidden, badRequest } from '../lib/errors';
-import { findStackByName, levelForUser } from '../db/repos/stacks';
+import { findStack, levelForUser } from '../db/repos/stacks';
 
 const containerQuery = z.object({ container: z.string().optional(), cmd: z.string().optional() });
 
@@ -20,7 +20,7 @@ export default async function wsRoutes(app: FastifyInstance): Promise<void> {
       socket.close(4001, 'unauthenticated');
       return;
     }
-    const id = hub.add(socket, user);
+    const id = hub.add(socket, user, req.envId);
     socket.on('close', () => hub.remove(id));
     socket.send(JSON.stringify({ type: 'ready' }));
   });
@@ -73,7 +73,7 @@ async function authorizeContainer(req: FastifyRequest): Promise<string> {
     const info = await dockerFor(req).getContainer(id).inspect();
     const project = info.Config?.Labels?.['com.docker.compose.project'];
     if (!project) throw forbidden('container does not belong to a stack you can access');
-    const stack = await findStackByName(project);
+    const stack = await findStack(req.envId, project);
     if (!stack || !(await levelForUser(stack.id, user.id))) throw forbidden();
   } catch (err) {
     if (err instanceof AppError) throw err;

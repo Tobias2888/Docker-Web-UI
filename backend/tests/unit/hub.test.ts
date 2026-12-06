@@ -35,7 +35,7 @@ describe('streaming hub', () => {
 
   it('tracks clients and counts', () => {
     expect(hub.count()).toBe(0);
-    const id = hub.add(fakeSocket(), user('admin'));
+    const id = hub.add(fakeSocket(), user('admin'), 1);
     expect(hub.count()).toBe(1);
     hub.remove(id);
     expect(hub.count()).toBe(0);
@@ -43,7 +43,7 @@ describe('streaming hub', () => {
 
   it('broadcasts to global clients regardless of project', () => {
     const send = vi.fn();
-    hub.add(fakeSocket(send), user('admin'));
+    hub.add(fakeSocket(send), user('admin'), 1);
     hub.broadcast({ type: 'x', data: { project: 'anything' } });
     expect(send).toHaveBeenCalled();
   });
@@ -51,7 +51,7 @@ describe('streaming hub', () => {
   it('filters stack_member broadcasts by granted stacks', async () => {
     vi.useRealTimers();
     const send = vi.fn();
-    hub.add(fakeSocket(send), user('stack_member'));
+    hub.add(fakeSocket(send), user('stack_member'), 1);
     await new Promise((r) => setTimeout(r, 20));
     hub.broadcast({ type: 'x', data: { project: 'alpha' } });
     hub.broadcast({ type: 'x', data: { project: 'beta' } });
@@ -61,6 +61,19 @@ describe('streaming hub', () => {
     expect(msg.data.project).toBe('alpha');
   });
 
+  it('delivers environment events only to clients watching that environment', () => {
+    const local = vi.fn();
+    const remote = vi.fn();
+    hub.add(fakeSocket(local), user('admin'), 1);
+    hub.add(fakeSocket(remote), user('admin'), 2);
+    hub.broadcast({ type: 'containers.upsert', data: { id: 'abc', env: 2 } });
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(local).not.toHaveBeenCalled();
+    hub.broadcast({ type: 'ready' }); // no env: everyone
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledTimes(2);
+  });
+
   it('sendTo targets a specific user only', () => {
     const aSend = vi.fn();
     const bSend = vi.fn();
@@ -68,8 +81,8 @@ describe('streaming hub', () => {
     const b = user('admin');
     a.id = 1;
     b.id = 2;
-    hub.add(fakeSocket(aSend), a);
-    hub.add(fakeSocket(bSend), b);
+    hub.add(fakeSocket(aSend), a, 1);
+    hub.add(fakeSocket(bSend), b, 1);
     hub.sendTo({ user: a }, { hello: true });
     expect(aSend).toHaveBeenCalledTimes(1);
     expect(bSend).not.toHaveBeenCalled();

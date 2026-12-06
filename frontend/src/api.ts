@@ -18,8 +18,36 @@ export class ApiError extends Error {
   }
 }
 
+// ---- environment (which Docker host the UI shows) ----
+
+const ENV_KEY = 'dwui.env';
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** `?env=<slug>` in the address opens that environment (shareable links), else the last one used. */
+let currentEnv = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('env');
+  const stored = fromUrl && SLUG_RE.test(fromUrl) ? fromUrl : localStorage.getItem(ENV_KEY);
+  return stored && SLUG_RE.test(stored) ? stored : 'local';
+})();
+
+export const getCurrentEnv = (): string => currentEnv;
+
+export function setCurrentEnv(slug: string): void {
+  currentEnv = SLUG_RE.test(slug) ? slug : 'local';
+  localStorage.setItem(ENV_KEY, currentEnv);
+}
+
+/**
+ * The URL for the current environment: `/api/x` becomes `/api/envs/<env>/x`. The local host needs no
+ * prefix, and routes that do not depend on a host (auth, admin, …) simply ignore it on the server.
+ */
+export function envUrl(url: string): string {
+  if (currentEnv === 'local' || !url.startsWith('/api/') || url.startsWith('/api/envs/')) return url;
+  return `/api/envs/${currentEnv}${url.slice(4)}`;
+}
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(envUrl(url), {
     method,
     credentials: 'include',
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
@@ -53,7 +81,7 @@ export const api = {
 
 export function wsUrl(path: string): string {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  return `${proto}${location.host}${path}`;
+  return `${proto}${location.host}${envUrl(path)}`;
 }
 
 /** Message of an unknown thrown value, for toasts. */

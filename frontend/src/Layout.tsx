@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { NavLink, Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { getCurrentEnv } from './api';
+import { EnvironmentSwitcher } from './environments';
 import { useAuth } from './auth';
 import UserEditModal from './UserEdit';
 import { Badge, NAV_SHORTCUTS, ShortcutsHelp } from './ui';
@@ -32,6 +34,18 @@ export default function Layout() {
   const navigate = useNavigate();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const location = useLocation();
+  // Pages remount when the environment changes, so their data and live streams come from the new host.
+  const [envKey, setEnvKey] = useState(getCurrentEnv);
+  const switchEnv = useCallback(
+    (slug: string) => {
+      setEnvKey(slug);
+      // Detail pages (a stack, a container) belong to the old host: go to the section's list.
+      const section = location.pathname.split('/')[1];
+      navigate(section ? `/${section}` : '/');
+    },
+    [location.pathname, navigate]
+  );
 
   useEffect(() => {
     let pendingG = false;
@@ -82,6 +96,7 @@ export default function Layout() {
             <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
           </Link>
         </div>
+        <EnvironmentSwitcher onSwitch={switchEnv} />
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-2">
           {navItems
             .filter((n) => n.show(role))
@@ -125,7 +140,7 @@ export default function Layout() {
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto p-5">
-        <Outlet />
+        <Outlet key={envKey} />
       </main>
       <UserEditModal target={profileOpen ? user : null} onClose={() => setProfileOpen(false)} />
       <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

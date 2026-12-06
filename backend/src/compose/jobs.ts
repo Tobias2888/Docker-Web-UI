@@ -5,7 +5,7 @@ import { driverForStack } from '../environments/registry';
 import { conflict, badRequest, errorMessage } from '../lib/errors';
 import { scrubSecretsInText } from '../lib/redact';
 import type { Stack } from '../db/repos/stacks';
-import { updateStackStatus, findStackByName } from '../db/repos/stacks';
+import { updateStackStatus, findStackById } from '../db/repos/stacks';
 import { createJob, appendJobOutput, finishJob } from '../db/repos/jobs';
 import { audit } from '../audit';
 import * as manager from './manager';
@@ -26,10 +26,11 @@ export type JobEvent =
   | { type: 'status'; containers: ContainerStatus[]; ts: number }
   | { type: 'done'; exitCode: number; ok: boolean; durationMs: number };
 
-const activeJobs = new Map<string, ActiveJob>();
+/** Running (and just finished) deploys, by stack id: names repeat across environments. */
+const activeJobs = new Map<number, ActiveJob>();
 
-export function getActiveJob(stackName: string): ActiveJob | null {
-  return activeJobs.get(stackName) ?? null;
+export function getActiveJob(stackId: number): ActiveJob | null {
+  return activeJobs.get(stackId) ?? null;
 }
 
 /** Who started a deploy job, recorded in the audit log for its start and its outcome. */
@@ -137,12 +138,13 @@ export async function containerStatusesForProject(docker: Docker, stackName: str
 }
 
 export async function startJob(
-  stackName: string,
+  target: Pick<Stack, 'id'>,
   action: 'up' | 'down',
   actor: JobActor,
   opts: { env?: Record<string, string>; pull?: manager.PullPolicy } = {}
 ): Promise<ActiveJob> {
-  const stack = await findStackByName(stackName);
+  // Re-read: the caller's copy may predate a compose file or flag change.
+  const stack = await findStackById(target.id);
   if (!stack) throw badRequest('Stack not found');
   try {
     // Overrides are written into the stack's .env: a line break or bad name would smuggle in other variables.
@@ -151,7 +153,7 @@ export async function startJob(
         throw badRequest(`Invalid environment variable name '${k.slice(0, 64)}'`);
       if (/[\r\n\0]/.test(String(v))) throw badRequest(`Value of ${k} contains a line break`);
     }
-    if (activeJobs.has(stackName)) throw conflict('A deployment for this stack is already running');
+    if (activeJobs.has(stack.id)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
       if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');
       await manager.validateStackYaml(stack, stack.compose_yaml);
@@ -183,15 +185,14 @@ export async function startJob(
   const job = new ActiveJob(stack, action, jobRow.id);
   job.actor = actor;
   job.pull = action === 'up' ? (opts.pull ?? 'always') : null;
-  activeJobs.set(stackName, job);
+  activeJobs.set(stack.id, job);
 
-  void runJob(stackName, job, action, actor, opts.env ?? null, opts.pull ?? 'always');
+  void runJob(job, action, actor, opts.env ?? null, opts.pull ?? 'always');
 
   return job;
 }
 
 async function runJob(
-  stackName: string,
   job: ActiveJob,
   action: 'up' | 'down',
   actor: JobActor,
@@ -339,5 +340,5 @@ async function finishUp(job: ActiveJob, code: number) {
     resourceId: job.stack.name,
     detail: { job: job.id, exitCode: code, durationMs: Date.now() - job.startedAt }
   });
-  activeJobs.delete(job.stack.name);
+  activeJobs.delete(job.stack.id);
 }

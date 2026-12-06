@@ -15,6 +15,7 @@ import * as tokensRepo from '../db/repos/tokens';
 import * as usersRepo from '../db/repos/users';
 import { scopeForUser } from '../auth/scope';
 import { getDriver } from '../environments/registry';
+import { LOCAL_ENV_ID } from '../environments/types';
 import { TOOLS, type Access, type AnyTool, type ToolContext, type ToolResult } from './tools';
 
 export const MCP_SCOPES = { read: 'mcp:read', operate: 'mcp:operate' } as const;
@@ -99,8 +100,8 @@ async function callTool(caller: Caller, params: Record<string, unknown> | undefi
   const ctx: ToolContext = {
     access: caller.access,
     user: caller.user,
-    scope: await scopeForUser(caller.user),
-    driver: getDriver(),
+    scope: await scopeForUser(caller.user, LOCAL_ENV_ID),
+    driver: getDriver(LOCAL_ENV_ID),
     actor: { id: Number(caller.token.id), label: caller.token.name, ip: caller.ip }
   };
   const base = { actorType: 'token' as const, actorId: ctx.actor.id, actorLabel: ctx.actor.label, ip: caller.ip };

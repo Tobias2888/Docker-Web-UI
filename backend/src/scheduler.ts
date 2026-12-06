@@ -79,12 +79,12 @@ async function triggerAuto(stackId: number): Promise<void> {
   const { findStackById } = await import('./db/repos/stacks');
   const stack: Stack | null = await findStackById(stackId);
   if (!stack) return;
-  if (getActiveJob(stack.name)) {
+  if (getActiveJob(stack.id)) {
     void notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
     return;
   }
   try {
-    await startJob(stack.name, 'up', { type: 'system', id: null, label: 'schedule' });
+    await startJob(stack, 'up', { type: 'system', id: null, label: 'schedule' });
   } catch (err) {
     void notify('deploy.failed', {
       stack: stack.name,

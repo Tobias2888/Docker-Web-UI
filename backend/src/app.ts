@@ -11,10 +11,12 @@ import { AppError, describeIssues, tooMany } from './lib/errors';
 import { pingDb } from './db/pool';
 import { config } from './config';
 import { redactUrl } from './lib/redact';
+import { rewriteEnvUrl } from './environments/request';
 import contextPlugin from './plugins/context';
 import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
 import dockerRoutes from './routes/docker';
+import environmentRoutes from './routes/environments';
 import stackRoutes from './routes/stacks';
 import externalStackRoutes from './routes/externalStacks';
 import registryRoutes from './routes/registries';
@@ -72,6 +74,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       }
     },
     trustProxy: config.trustProxy > 0 ? String(config.trustProxy) : false,
+    rewriteUrl: rewriteEnvUrl,
     bodyLimit: 2 * 1024 * 1024
   });
 
@@ -148,6 +151,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(authRoutes);
+  await app.register(environmentRoutes);
   await app.register(dockerRoutes);
   await app.register(stackRoutes);
   await app.register(externalStackRoutes);

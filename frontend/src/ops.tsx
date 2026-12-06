@@ -8,7 +8,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, errorMessage } from './api';
+import { api, errorMessage, envUrl } from './api';
 import type { ContainerInspect, JobEvent, StackContainer } from './types';
 
 /** `pull` is a deploy (compose up) that re-pulls every image first. */
@@ -340,7 +340,7 @@ export function stackDeployOp(
       await api.post(`/api/stacks/${name}/deploy`, { action, pull });
       opts.onJobStarted?.();
       await new Promise<void>((resolve, reject) => {
-        const es = new EventSource(`/api/stacks/${name}/stream`);
+        const es = new EventSource(envUrl(`/api/stacks/${name}/stream`));
         es.onmessage = (ev) => {
           const msg = JSON.parse(ev.data as string) as JobEvent;
           if (msg.type !== 'done') return;

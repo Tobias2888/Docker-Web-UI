@@ -12,7 +12,7 @@ import { containerNameFor, portMappings } from '../dockerclient/client';
 import { driverForStack } from '../environments/registry';
 import type { EnvironmentDriver } from '../environments/types';
 import { demux } from '../dockerclient/stream';
-import { listStacksForUser, findStackByName, updateStack, type GrantLevel, type Stack } from '../db/repos/stacks';
+import { listStacksForUser, findStack, updateStack, type GrantLevel, type Stack } from '../db/repos/stacks';
 import type { PublicUser } from '../db/repos/users';
 import { requireStackLevel, stackLevelForUser } from '../auth/guard';
 import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
@@ -101,7 +101,7 @@ async function inspectVisible(ref: string, ctx: ToolContext) {
  * that name. A stack the caller has no grant on is reported as missing.
  */
 async function managedStack(name: string, ctx: ToolContext, need: GrantLevel): Promise<Stack | null> {
-  const stack = await findStackByName(name);
+  const stack = await findStack(ctx.driver.id, name);
   if (!stack) return null;
   if (!(await stackLevelForUser(ctx.user, stack))) throw notFound(`No stack '${name}'`);
   await requireStackLevel(ctx.user, stack, need);
@@ -154,10 +154,10 @@ function summarizeContainer(c: {
 }
 
 /** Waits for a deploy job to finish (bounded), then returns its result and output tail. */
-async function awaitJob(stackName: string, jobId: number) {
+async function awaitJob(stackId: number, jobId: number) {
   const deadline = Date.now() + DEPLOY_WAIT_MS;
   while (Date.now() < deadline) {
-    const active = getActiveJob(stackName);
+    const active = getActiveJob(stackId);
     if (!active || active.id !== jobId || active.done) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -486,7 +486,7 @@ export const TOOLS = [
       requireAdmin(ctx);
       requireExternalAccess(name, ctx);
       const preview = await previewImport(ctx.driver, name);
-      await importExternalStack({
+      const imported = await importExternalStack({
         driver: ctx.driver,
         name,
         composeYaml: compose_yaml ?? preview.composeYaml,
@@ -503,9 +503,9 @@ export const TOOLS = [
       };
       if (!deploy) return { data: { stack: name, imported: true, warnings: preview.warnings }, audit };
       const actor = { type: 'token' as const, id: ctx.actor.id, label: ctx.actor.label, ip: ctx.actor.ip };
-      const job = await startJob(name, 'up', actor, { pull: 'missing' });
+      const job = await startJob(imported, 'up', actor, { pull: 'missing' });
       return {
-        data: { stack: name, imported: true, warnings: preview.warnings, deploy: await awaitJob(name, job.id) },
+        data: { stack: name, imported: true, warnings: preview.warnings, deploy: await awaitJob(imported.id, job.id) },
         audit
       };
     }
@@ -590,11 +590,11 @@ export const TOOLS = [
       if (managed) {
         if (action === 'start' || action === 'stop' || action === 'restart')
           throw badRequest(`'${name}' is a managed stack: use deploy, pull_and_deploy or down`);
-        const job = await startJob(name, action === 'down' ? 'down' : 'up', actor, {
+        const job = await startJob(managed, action === 'down' ? 'down' : 'up', actor, {
           pull: action === 'pull_and_deploy' ? 'always' : 'missing'
         });
         // The job audits its own start and outcome under this token.
-        return { data: { stack: name, action, ...(await awaitJob(name, job.id)) } };
+        return { data: { stack: name, action, ...(await awaitJob(managed.id, job.id)) } };
       }
       if (action !== 'start' && action !== 'stop' && action !== 'restart')
         throw badRequest(`'${name}' is an external stack: use start, stop or restart`);

@@ -3,7 +3,15 @@ import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
 import { ActivityFeed } from './Activity';
-import { api, errorMessage, timeAgo, containerDisplayStatus, containerStatusTone, isRunningStatus } from '../api';
+import {
+  api,
+  errorMessage,
+  timeAgo,
+  containerDisplayStatus,
+  containerStatusTone,
+  isRunningStatus,
+  envUrl
+} from '../api';
 import { usePermissions } from '../auth';
 import {
   Badge,
@@ -172,7 +180,7 @@ export default function StackDetail() {
 
   function followDeploy() {
     deployStream.current?.close();
-    const es = new EventSource(`/api/stacks/${name}/stream`);
+    const es = new EventSource(envUrl(`/api/stacks/${name}/stream`));
     deployStream.current = es;
     const finish = () => {
       es.close();
@@ -202,7 +210,7 @@ export default function StackDetail() {
       return;
     }
     setLogLines([]);
-    const es = new EventSource(`/api/stacks/${name}/logs?follow=1&tail=300`);
+    const es = new EventSource(envUrl(`/api/stacks/${name}/logs?follow=1&tail=300`));
     logStream.current = es;
     setFollowing(true);
     es.onmessage = (ev) => {

@@ -21,9 +21,13 @@ export type HostScope =
       imageRefs: Set<string>;
     };
 
-export async function scopeForUser(user: PublicUser): Promise<HostScope> {
+/**
+ * What a user may see on one Docker host: everything for global roles, otherwise the compose projects of
+ * their granted stacks in that environment (a grant on "web" on one server says nothing about "web" elsewhere).
+ */
+export async function scopeForUser(user: PublicUser, environmentId: number): Promise<HostScope> {
   if (user.role !== 'stack_member') return { all: true };
-  const stacks = await listStacksForUser(user.id, false);
+  const stacks = await listStacksForUser(user.id, false, environmentId);
   return {
     all: false,
     projects: new Set(stacks.map((s) => s.name)),
@@ -63,7 +67,7 @@ export function imagesInManifest(stack: Stack): string[] {
 }
 
 export async function hostScope(req: FastifyRequest): Promise<HostScope> {
-  return scopeForUser(requireActiveUser(req));
+  return scopeForUser(requireActiveUser(req), req.envId);
 }
 
 /** Whether an object with these labels belongs to a project in scope. */

@@ -27,6 +27,9 @@ export interface InboundWebhook {
   name: string;
   stack_id: number;
   stack_name?: string;
+  /** The stack's environment (id and slug). */
+  environment_id?: number;
+  environment?: string;
   enabled: boolean;
   secret_hash: string | null;
   config: InboundConfig | null;
@@ -52,7 +55,9 @@ export async function createInbound(input: {
 
 export async function listInbound(): Promise<InboundWebhook[]> {
   return query<InboundWebhook>(
-    `SELECT w.*, s.name as stack_name FROM inbound_webhooks w JOIN stacks s ON s.id = w.stack_id ORDER BY w.created_at DESC`
+    `SELECT w.*, s.name AS stack_name, s.environment_id, e.slug AS environment
+     FROM inbound_webhooks w JOIN stacks s ON s.id = w.stack_id JOIN environments e ON e.id = s.environment_id
+     ORDER BY w.created_at DESC`
   );
 }
 

@@ -9,7 +9,7 @@ export type DeployStatus = 'idle' | 'running' | 'success' | 'failed';
 export interface Stack {
   id: number;
   /** The Docker host the stack runs on (environments table); 1 is the local host. */
-  environment_id?: number;
+  environment_id: number;
   name: string;
   owner_id: number | null;
   compose_yaml: string;
@@ -32,6 +32,8 @@ export interface StackGrant {
 }
 
 export async function createStack(input: {
+  /** Defaults to the local host. */
+  environmentId?: number;
   name: string;
   ownerId: number | null;
   composeYaml: string;
@@ -41,41 +43,57 @@ export async function createStack(input: {
 }): Promise<Stack> {
   if (!STACK_NAME_RE.test(input.name)) throw unprocessable('Invalid stack name');
   const rows = await query<Stack>(
-    `INSERT INTO stacks (name, owner_id, compose_yaml, env_encrypted, trusted, allow_build)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    `INSERT INTO stacks (name, owner_id, compose_yaml, env_encrypted, trusted, allow_build, environment_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
     [
       input.name,
       input.ownerId,
       input.composeYaml,
       input.envEncrypted,
       input.trusted ?? false,
-      input.allowBuild ?? false
+      input.allowBuild ?? false,
+      input.environmentId ?? 1
     ]
   );
   return rows[0];
 }
 
-export async function findStackByName(name: string): Promise<Stack | null> {
-  return queryOne<Stack>('SELECT * FROM stacks WHERE name = $1', [name]);
+/** The stack `name` in an environment (names are unique per environment, not globally). */
+export async function findStack(environmentId: number, name: string): Promise<Stack | null> {
+  return queryOne<Stack>('SELECT * FROM stacks WHERE environment_id = $1 AND name = $2', [environmentId, name]);
 }
 
-export async function getStackByName(name: string): Promise<Stack> {
-  const s = await findStackByName(name);
+export async function getStack(environmentId: number, name: string): Promise<Stack> {
+  const s = await findStack(environmentId, name);
   if (!s) throw notFound('Stack not found');
   return s;
 }
 
-export async function listStacks(): Promise<Stack[]> {
-  return query<Stack>('SELECT * FROM stacks ORDER BY name');
+/** Every stack with this name, across environments. */
+export async function findStacksNamed(name: string): Promise<Stack[]> {
+  return query<Stack>('SELECT * FROM stacks WHERE name = $1 ORDER BY environment_id', [name]);
 }
 
-export async function listStacksForUser(userId: number, isGlobalAdmin: boolean): Promise<Stack[]> {
-  if (isGlobalAdmin) return listStacks();
+/** All stacks, or only those of one environment. */
+export async function listStacks(environmentId?: number): Promise<Stack[]> {
+  return environmentId === undefined
+    ? query<Stack>('SELECT * FROM stacks ORDER BY name, environment_id')
+    : query<Stack>('SELECT * FROM stacks WHERE environment_id = $1 ORDER BY name', [environmentId]);
+}
+
+/** The stacks a user may see (all for global roles), optionally only those of one environment. */
+export async function listStacksForUser(
+  userId: number,
+  isGlobalAdmin: boolean,
+  environmentId?: number
+): Promise<Stack[]> {
+  if (isGlobalAdmin) return listStacks(environmentId);
   return query<Stack>(
     `SELECT s.* FROM stacks s
      JOIN stack_permissions sp ON sp.stack_id = s.id
-     WHERE sp.user_id = $1 GROUP BY s.id ORDER BY s.name`,
-    [userId]
+     WHERE sp.user_id = $1 AND ($2::bigint IS NULL OR s.environment_id = $2)
+     GROUP BY s.id ORDER BY s.name`,
+    [userId, environmentId ?? null]
   );
 }
 

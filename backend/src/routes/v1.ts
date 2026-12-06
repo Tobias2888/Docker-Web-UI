@@ -104,13 +104,13 @@ export default async function v1Routes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/v1/stacks/:name/deploy', async (req) => {
     const { token, stack } = await requireTokenForStack(req, 'deploy');
-    const job = await startJob(stack.name, 'up', { type: 'token', id: token.id, label: token.name, ip: req.ip });
+    const job = await startJob(stack, 'up', { type: 'token', id: token.id, label: token.name, ip: req.ip });
     return { ok: true, jobId: job.id, status: 'running' };
   });
 
   app.post('/api/v1/stacks/:name/down', async (req) => {
     const { token, stack } = await requireTokenForStack(req, 'down');
-    const job = await startJob(stack.name, 'down', { type: 'token', id: token.id, label: token.name, ip: req.ip });
+    const job = await startJob(stack, 'down', { type: 'token', id: token.id, label: token.name, ip: req.ip });
     return { ok: true, jobId: job.id, status: 'running' };
   });
 

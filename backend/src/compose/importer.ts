@@ -16,7 +16,7 @@ import { stringify as toYaml } from 'yaml';
 import type { EnvironmentDriver } from '../environments/types';
 import { badRequest } from '../lib/errors';
 import { getExternal } from '../routes/externalStacks';
-import { createStack, deleteStack, findStackByName, STACK_NAME_RE, type Stack } from '../db/repos/stacks';
+import { createStack, deleteStack, findStack, STACK_NAME_RE, type Stack } from '../db/repos/stacks';
 import { encryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import { ensureStackFiles, parseManifestSafe, validateStackYaml } from './manager';
@@ -55,7 +55,7 @@ export async function previewImport(driver: EnvironmentDriver, name: string): Pr
     blockers.push(
       `'${name}' is not a valid stack name (lowercase letters, digits, dash, underscore; max 64), so its containers cannot be adopted.`
     );
-  if (await findStackByName(name)) blockers.push(`A managed stack named '${name}' already exists.`);
+  if (await findStack(driver.id, name)) blockers.push(`A managed stack named '${name}' already exists here.`);
 
   const labels = containers[0]?.Labels ?? {};
   const original = await readOriginal(driver, labels);
@@ -495,6 +495,7 @@ export async function importExternalStack(input: {
   assertImportable(await previewImport(driver, name));
   await validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml);
   const stack = await createStack({
+    environmentId: driver.id,
     name,
     ownerId,
     composeYaml,

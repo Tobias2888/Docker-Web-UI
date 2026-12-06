@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import ImportStackModal from './ImportStack';
-import { api, ApiError, containerDisplayStatus, containerStatusTone, errorMessage, isRunningStatus } from '../api';
+import {
+  api,
+  ApiError,
+  containerDisplayStatus,
+  containerStatusTone,
+  errorMessage,
+  isRunningStatus,
+  envUrl
+} from '../api';
 import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
@@ -98,7 +106,7 @@ export default function ExternalStackDetail() {
       return;
     }
     setLogLines([]);
-    const es = new EventSource(`${base}/logs?follow=1&tail=200`);
+    const es = new EventSource(envUrl(`${base}/logs?follow=1&tail=200`));
     logStream.current = es;
     setFollowing(true);
     es.onmessage = (ev) => {

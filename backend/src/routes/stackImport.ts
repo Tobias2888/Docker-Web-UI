@@ -38,7 +38,7 @@ export default async function stackImportRoutes(app: FastifyInstance): Promise<v
     if (!parsed.success) throw invalidInput('Invalid import', parsed.error);
     const { composeYaml, env, trusted, allowBuild, deploy } = parsed.data;
 
-    await importExternalStack({
+    const stack = await importExternalStack({
       driver: driverFor(req),
       name,
       composeYaml,
@@ -56,7 +56,7 @@ export default async function stackImportRoutes(app: FastifyInstance): Promise<v
     let jobId: number | null = null;
     if (deploy) {
       const job = await startJob(
-        name,
+        stack,
         'up',
         { type: 'user', id: admin.id, label: admin.email, ip: req.ip },
         { pull: 'missing' }

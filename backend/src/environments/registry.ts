@@ -29,8 +29,8 @@ export function activeDrivers(): EnvironmentDriver[] {
 export const driverForStack = (stack: { environment_id?: number | null }) =>
   getDriver(stack.environment_id ?? LOCAL_ENV_ID);
 
-/** The environment a request addresses (phase 1: always the local host). */
-export const envIdFor = (_req: FastifyRequest): number => LOCAL_ENV_ID;
+/** The environment a request addresses (resolved from its URL in the context plugin). */
+export const envIdFor = (req: FastifyRequest): number => req.envId ?? LOCAL_ENV_ID;
 
 export const driverFor = (req: FastifyRequest): EnvironmentDriver => getDriver(envIdFor(req));
 

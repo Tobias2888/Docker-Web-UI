@@ -5,8 +5,8 @@ import { requireUser, requireAdmin, requireStackLevel, stackLevelForUser } from 
 import {
   createStack,
   deleteStack,
-  findStackByName,
-  getStackByName,
+  findStack,
+  getStack,
   listStacksForUser,
   updateStack,
   setGrant,
@@ -79,7 +79,7 @@ function publicStack(s: Stack, level: GrantLevel | null) {
 async function stackAccess(req: FastifyRequest, need: GrantLevel) {
   const user = requireUser(req);
   const { name } = nameParam.parse(req.params);
-  const stack = await getStackByName(name);
+  const stack = await getStack(req.envId, name);
   const level = await requireStackLevel(user, stack, need);
   return { user, name, stack, level };
 }
@@ -88,7 +88,7 @@ async function stackAccess(req: FastifyRequest, need: GrantLevel) {
 async function adminStack(req: FastifyRequest) {
   const admin = requireAdmin(req);
   const { name } = nameParam.parse(req.params);
-  const stack = await getStackByName(name);
+  const stack = await getStack(req.envId, name);
   return { admin, name, stack };
 }
 
@@ -96,7 +96,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stacks', async (req) => {
     const u = requireUser(req);
     const isGlobal = u.role !== 'stack_member';
-    const stacks = await listStacksForUser(u.id, isGlobal);
+    const stacks = await listStacksForUser(u.id, isGlobal, req.envId);
     const out = await Promise.all(stacks.map(async (s) => publicStack(s, await stackLevelForUser(u, s))));
     return { stacks: out };
   });
@@ -107,8 +107,14 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success)
       throw unprocessable('Invalid stack name (lowercase letters, digits, dash, underscore; max 64)');
     const { name } = parsed.data;
-    if (await findStackByName(name)) throw badRequest('A stack with this name already exists');
-    const stack = await createStack({ name, ownerId: admin.id, composeYaml: '', envEncrypted: null });
+    if (await findStack(req.envId, name)) throw badRequest('A stack with this name already exists here');
+    const stack = await createStack({
+      environmentId: req.envId,
+      name,
+      ownerId: admin.id,
+      composeYaml: '',
+      envEncrypted: null
+    });
     await auditUser(req, admin, { action: 'stack.create', resource: 'stack', resourceId: name });
     return publicStack(stack, 'manage');
   });
@@ -117,7 +123,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const { admin, name, stack } = await adminStack(req);
     const parsed = deleteQuery.safeParse(req.query);
     if (!parsed.success) throw invalidInput('Invalid delete options', parsed.error);
-    const active = getActiveJob(name);
+    const active = getActiveJob(stack.id);
     if (active && !active.done) throw badRequest('Cannot delete a stack with an active deployment');
     // Containers first: if removing them fails, the stack stays in the list and the delete can be retried.
     const removed = await removeStackResources(stack, {
@@ -189,17 +195,17 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/stacks/:name/deploy', async (req) => {
-    const { user, name } = await stackAccess(req, 'deploy');
+    const { user, name, stack } = await stackAccess(req, 'deploy');
     const parsed = deploySchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid action', parsed.error);
     const { action, pull } = parsed.data;
-    const job = await startJob(name, action, { type: 'user', id: user.id, label: user.email, ip: req.ip }, { pull });
+    const job = await startJob(stack, action, { type: 'user', id: user.id, label: user.email, ip: req.ip }, { pull });
     return { jobId: job.id, stack: name, action, running: true };
   });
 
   app.get('/api/stacks/:name/stream', async (req, reply) => {
-    const { name } = await stackAccess(req, 'view');
-    const job = getActiveJob(name);
+    const { stack } = await stackAccess(req, 'view');
+    const job = getActiveJob(stack.id);
     reply.raw.writeHead(200, SSE_HEADERS);
     const write = (e: unknown) => reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
     if (!job || job.done) {
@@ -217,7 +223,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stacks/:name/status', async (req) => {
     const { name, stack, level } = await stackAccess(req, 'view');
     const containers = await containerStatusesForProject(driverForStack(stack).docker(), name);
-    const job = getActiveJob(name);
+    const job = getActiveJob(stack.id);
     return { stack: publicStack(stack, level), containers, deploying: !!job && !job.done };
   });
 
@@ -245,7 +251,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/api/stacks/:name/grants/:userId', async (req) => {
     const admin = requireAdmin(req);
     const { name, userId } = grantParams.parse(req.params);
-    const stack = await getStackByName(name);
+    const stack = await getStack(req.envId, name);
     await removeGrant(stack.id, userId);
     await auditUser(req, admin, { action: 'stack.grant.revoke', resource: 'stack', resourceId: name });
     return { ok: true };

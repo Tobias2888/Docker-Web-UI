@@ -9,7 +9,8 @@ import type { InboundConfig, InboundKind } from '../db/repos/webhooks';
 import type { OutboundWebhook } from '../db/repos/outbound';
 import { idParam, parseLimit } from '../lib/params';
 import * as outboundRepo from '../db/repos/outbound';
-import { findStackByName } from '../db/repos/stacks';
+import { findStack } from '../db/repos/stacks';
+import { getEnvironmentBySlug } from '../db/repos/environments';
 import { auditUser } from '../audit';
 import { notify, testWebhook } from '../notifications/dispatch';
 
@@ -25,6 +26,8 @@ const inboundCreateSchema = z.object({
   kind: z.enum(['github', 'dockerhub', 'generic']),
   name: z.string().min(1).max(100),
   stackName: z.string().min(1).max(64),
+  /** Environment slug of the stack; the local host if omitted. */
+  environment: z.string().min(1).max(64).optional(),
   secret: z.string().min(16).max(256).optional(),
   config: z.record(z.unknown()).optional()
 });
@@ -84,7 +87,8 @@ export default async function webhookRoutes(app: FastifyInstance): Promise<void>
     const admin = requireAdmin(req);
     const parsed = inboundCreateSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid inbound webhook', parsed.error);
-    const stack = await findStackByName(parsed.data.stackName);
+    const env = await getEnvironmentBySlug(parsed.data.environment ?? 'local');
+    const stack = await findStack(env.id, parsed.data.stackName);
     if (!stack) throw notFound('Stack not found');
     // Every hook needs something to authenticate requests with: GitHub and generic hooks a secret, Docker Hub
     // hooks a token (sent as ?token=). If none is given one is generated and returned once, below.

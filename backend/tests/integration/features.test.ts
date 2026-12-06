@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import pg from 'pg';
 import { ApiClient, openWs } from '../helpers/client';
 import {
   provisionPostgres,
@@ -40,6 +41,7 @@ let member2: Client;
 let netOk = false;
 let adminId = 0;
 let memberId = 0;
+let databaseUrl = '';
 
 const NGINX_YAML = `services:
   web:
@@ -115,6 +117,7 @@ describe('docker-web-ui integration', () => {
 
     const db = await provisionPostgres();
     const port = await freePort();
+    databaseUrl = db.url;
     server = await bootServer({ databaseUrl: db.url, port, dockerSocket: dockerSocket() });
 
     admin = new ApiClient(server.url);
@@ -979,6 +982,54 @@ describe('docker-web-ui integration', () => {
       await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${githubHookId}`, 200);
       await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${genericHookId}`, 200);
       await expectStatus(admin, 'DELETE', `/api/webhooks/inbound/${dockerHubHookId}`, 200);
+    });
+  });
+
+  describe('environments', () => {
+    let remoteId = 0;
+    const sql = async (text: string, params: unknown[] = []) => {
+      const c = new pg.Client({ connectionString: databaseUrl });
+      await c.connect();
+      try {
+        return (await c.query(text, params)).rows;
+      } finally {
+        await c.end();
+      }
+    };
+
+    it('lists the local host as an environment', async () => {
+      const r = await expectStatus(member, 'GET', '/api/environments', 200);
+      expect(r.json.environments[0]).toMatchObject({
+        id: 1,
+        slug: 'local',
+        kind: 'local',
+        status: { state: 'connected' }
+      });
+    });
+
+    it('keeps stacks with the same name apart per environment', async () => {
+      // Phase 2 has no SSH driver yet: an environment row is enough for stacks to be addressed in it.
+      remoteId = Number(
+        (await sql(`INSERT INTO environments (slug, name, kind) VALUES ('remote', 'Remote', 'ssh') RETURNING id`))[0].id
+      );
+      await expectStatus(admin, 'POST', '/api/envs/remote/stacks', 200, { name: 'alpha' });
+      await expectStatus(admin, 'POST', '/api/envs/remote/stacks', 400, { name: 'alpha' });
+      const remote = (await admin.get('/api/envs/remote/stacks')).json.stacks.map((s: any) => s.name);
+      expect(remote).toEqual(['alpha']);
+      // Plain /api paths still address the local host, whose alpha is untouched.
+      const local = (await admin.get('/api/stacks')).json.stacks.map((s: any) => s.name);
+      expect(local).toContain('alpha');
+      expect((await admin.get('/api/envs/local/stacks')).json.stacks.map((s: any) => s.name)).toEqual(local);
+      await expectStatus(admin, 'GET', '/api/envs/nope/stacks', 404);
+      // A grant on local alpha says nothing about remote alpha.
+      expect((await member.get('/api/envs/remote/stacks')).json.stacks).toEqual([]);
+      expect((await member.get('/api/stacks')).json.stacks.map((s: any) => s.name)).toContain('alpha');
+      await expectStatus(member, 'GET', '/api/envs/remote/stacks/alpha/status', 403);
+    });
+
+    it('cleans up the test environment', async () => {
+      await sql('DELETE FROM stacks WHERE environment_id = $1', [remoteId]);
+      await sql('DELETE FROM environments WHERE id = $1', [remoteId]);
     });
   });
 

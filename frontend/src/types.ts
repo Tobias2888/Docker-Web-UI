@@ -23,6 +23,15 @@ export interface ContainerPort {
   Type: string;
 }
 
+/** A Docker host Docker Web UI manages (GET /api/environments). */
+export interface EnvironmentSummary {
+  id: number;
+  slug: string;
+  name: string;
+  kind: 'local' | 'ssh';
+  status: { state: 'connected' | 'connecting' | 'error'; error?: string };
+}
+
 export interface ContainerSummary {
   Id: string;
   Names: string[];

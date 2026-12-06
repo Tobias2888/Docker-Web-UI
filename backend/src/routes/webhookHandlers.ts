@@ -1,11 +1,12 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { decryptSecret, hmacVerify, timingSafeEqual } from '../lib/crypto';
 import { config } from '../config';
 import { badRequest, errorMessage, unauthorized } from '../lib/errors';
 import * as inboundRepo from '../db/repos/webhooks';
 import type { InboundWebhook } from '../db/repos/webhooks';
-import { getStackByName } from '../db/repos/stacks';
+import { findStackById } from '../db/repos/stacks';
+import { findEnvironmentBySlug } from '../db/repos/environments';
 import { startJob } from '../compose/jobs';
 import { audit } from '../audit';
 
@@ -35,6 +36,7 @@ export const isValidImageTag = (tag: string) => IMAGE_TAG_RE.test(tag);
 export type DeployResult =
   { stack: string; started: true; jobId: number } | { stack: string; started: false; error: string };
 const nameParam = z.object({ name: z.string().min(1) });
+const envParam = z.object({ env: z.string().min(1) });
 
 function rawBody(body: unknown): Buffer {
   return Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body ?? {}));
@@ -87,50 +89,59 @@ export default async function webhookHandlers(app: FastifyInstance): Promise<voi
       const results: DeployResult[] = [];
       for (const hook of matched) {
         await inboundRepo.markInboundTriggered(hook.id);
-        results.push(
-          await triggerDeploy(hook.stack_name ?? String(hook.stack_id), dockerOverrides(hook, payload), req.ip)
-        );
+        results.push(await triggerDeploy(hook, dockerOverrides(hook, payload), req.ip));
       }
       return { handled: matched.length, deployed: results.filter((r) => r.started).length, results };
     });
 
-    // Generic per-stack deploy webhook
-    instance.post('/api/v1/webhooks/deploy/:name', async (req, reply) => {
-      const { name } = nameParam.parse(req.params);
-      const provided = String(req.headers['x-stack-token'] ?? tokenQuery.parse(req.query).token ?? '');
-      // The token is checked against every enabled generic hook of the stack before anything else, so an
-      // unknown stack and a wrong token look the same and do not reveal which stacks have a hook.
-      const hook = provided
-        ? (await inboundRepo.listInbound()).find((h) => {
-            if (h.kind !== 'generic' || h.stack_name !== name || !h.enabled || !h.secret_hash) return false;
-            const expected = decryptSecretSafe(h.secret_hash);
-            return !!expected && timingSafeEqual(provided, expected);
-          })
-        : undefined;
-      if (!hook) return reply.code(401).send({ error: { code: 'UNAUTHORIZED', message: 'invalid token' } });
-      await inboundRepo.markInboundTriggered(hook.id);
-      await audit({
-        actorType: 'system',
-        actorLabel: 'webhook:generic',
-        action: 'webhook.generic.deploy',
-        resource: 'stack',
-        resourceId: name,
-        ip: req.ip
-      });
-      const result = await triggerDeploy(name, hook.config?.env ?? {}, req.ip);
-      if (!result.started)
-        return reply.code(409).send({ error: { code: 'DEPLOY_NOT_STARTED', message: result.error } });
-      return { ok: true, jobId: result.jobId };
+    // Generic per-stack deploy webhook: /deploy/<env>/<stack>, or /deploy/<stack> for the request's
+    // environment (the local host unless the URL has an /api/envs/<env> prefix).
+    instance.post('/api/v1/webhooks/deploy/:env/:name', async (req, reply) => {
+      const { env: slug } = envParam.parse(req.params);
+      const env = await findEnvironmentBySlug(slug);
+      return genericDeploy(req, reply, env?.id ?? null);
     });
+    instance.post('/api/v1/webhooks/deploy/:name', async (req, reply) => genericDeploy(req, reply, req.envId));
   });
 }
 
+async function genericDeploy(req: FastifyRequest, reply: FastifyReply, envId: number | null) {
+  const { name } = nameParam.parse(req.params);
+  const provided = String(req.headers['x-stack-token'] ?? tokenQuery.parse(req.query).token ?? '');
+  // The token is checked against every enabled generic hook of the stack before anything else, so an
+  // unknown stack and a wrong token look the same and do not reveal which stacks have a hook.
+  const hook = provided
+    ? (await inboundRepo.listInbound()).find((h) => {
+        if (h.kind !== 'generic' || h.stack_name !== name || h.environment_id !== envId) return false;
+        if (!h.enabled || !h.secret_hash) return false;
+        const expected = decryptSecretSafe(h.secret_hash);
+        return !!expected && timingSafeEqual(provided, expected);
+      })
+    : undefined;
+  if (!hook) return reply.code(401).send({ error: { code: 'UNAUTHORIZED', message: 'invalid token' } });
+  await inboundRepo.markInboundTriggered(hook.id);
+  await audit({
+    actorType: 'system',
+    actorLabel: 'webhook:generic',
+    action: 'webhook.generic.deploy',
+    resource: 'stack',
+    resourceId: name,
+    ip: req.ip
+  });
+  const result = await triggerDeploy(hook, hook.config?.env ?? {}, req.ip);
+  if (!result.started) return reply.code(409).send({ error: { code: 'DEPLOY_NOT_STARTED', message: result.error } });
+  return { ok: true, jobId: result.jobId };
+}
+
+/** Deploys the hook's stack (found by id: names repeat across environments). */
 async function triggerDeploy(
-  stackName: string,
+  hook: Pick<InboundWebhook, 'stack_id'>,
   envOverride: Record<string, string>,
   ip: string
 ): Promise<DeployResult> {
-  await getStackByName(stackName); // 404s for unknown stacks before anything is audited
+  const stack = await findStackById(hook.stack_id);
+  if (!stack) return { stack: String(hook.stack_id), started: false, error: 'Stack not found' };
+  const stackName = stack.name;
   await audit({
     actorType: 'system',
     actorLabel: 'webhook',
@@ -141,12 +152,7 @@ async function triggerDeploy(
     detail: { envKeys: Object.keys(envOverride) }
   });
   try {
-    const job = await startJob(
-      stackName,
-      'up',
-      { type: 'system', id: null, label: 'webhook', ip },
-      { env: envOverride }
-    );
+    const job = await startJob(stack, 'up', { type: 'system', id: null, label: 'webhook', ip }, { env: envOverride });
     return { stack: stackName, started: true, jobId: job.id };
   } catch (err) {
     // Already deploying, invalid compose file, …: startJob audited it; the caller gets the reason.
@@ -174,7 +180,7 @@ async function triggerGithub(hook: InboundWebhook, event: string, raw: Buffer, i
     resourceId: stackName,
     ip
   });
-  return triggerDeploy(stackName, envOverride, ip);
+  return triggerDeploy(hook, envOverride, ip);
 }
 
 export function hookMatches(hook: HookConfigOnly, event: string, raw: Buffer): boolean {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api, errorMessage, fmtSize, short } from '../api';
+import { api, errorMessage, fmtSize, short, envUrl } from '../api';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
 import {
@@ -102,7 +102,7 @@ export default function Images() {
     const update = (status: string) => setProgress((p) => ({ ...p, [target]: status }));
     update('queued…');
 
-    const es = new EventSource(`/api/images/pull?ref=${encodeURIComponent(target)}`);
+    const es = new EventSource(envUrl(`/api/images/pull?ref=${encodeURIComponent(target)}`));
     sources.current.add(es);
     const finish = (status: string, ok: boolean) => {
       es.close();
