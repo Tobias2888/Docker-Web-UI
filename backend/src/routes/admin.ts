@@ -2,9 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { hashPassword } from '../lib/crypto';
 import { requireAdmin } from '../auth/guard';
-import { badRequest, invalidInput, notFound } from '../lib/errors';
+import { badRequest, conflict, invalidInput, notFound } from '../lib/errors';
 import * as usersRepo from '../db/repos/users';
 import * as tokensRepo from '../db/repos/tokens';
+import * as sessionsRepo from '../db/repos/sessions';
 import { findStackByName } from '../db/repos/stacks';
 import { auditActors, auditUser, listAudit } from '../audit';
 import { idParam, parseLimit } from '../lib/params';
@@ -73,14 +74,18 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.put('/api/admin/users/:id', async (req) => {
     const admin = requireAdmin(req);
     const { id } = idParam.parse(req.params);
-    if (id === admin.id) throw badRequest('Cannot edit your own account here; use profile');
+    if (id === admin.id) throw badRequest('Edit your own account under your profile');
     const parsed = updateUserSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid user update', parsed.error);
     const current = await usersRepo.findById(id);
     if (!current) throw notFound('User not found');
     const { password, ...fields } = parsed.data;
+    if (fields.email && fields.email !== current.email && (await usersRepo.findByEmail(fields.email)))
+      throw conflict('Another user already has this email address');
     const patch = { ...fields, ...(password ? { passwordHash: hashPassword(password) } : {}) };
     const updated = await usersRepo.updateUser(id, patch);
+    // A new password, or a disabled account, ends the user's sessions: whoever had them is signed out.
+    if (password || fields.isActive === false) await sessionsRepo.deleteSessionsForUser(id);
     const changed = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
     if (password) changed.push('password');
     await auditUser(req, admin, {

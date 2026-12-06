@@ -277,6 +277,82 @@ describe('docker-web-ui integration', () => {
       await expectStatus(admin, 'PUT', `/api/admin/users/${disId}`, 200, { isActive: true });
     });
 
+    it('lets an admin edit name, email and password of other users', async () => {
+      const created = await admin.post('/api/admin/users', {
+        email: 'edit-me@example.com',
+        name: 'Edit Me',
+        password: PASSWORD,
+        role: 'stack_member'
+      });
+      const id = created.json.user.id;
+      const session = new ApiClient(server.url);
+      await session.login('edit-me@example.com', PASSWORD);
+      await expectStatus(session, 'GET', '/api/auth/me', 200);
+
+      await expectStatus(admin, 'PUT', `/api/admin/users/${id}`, 409, { email: 'op@example.com' });
+      const newPassword = 'another-long-password-1';
+      const r = await expectStatus(admin, 'PUT', `/api/admin/users/${id}`, 200, {
+        name: 'Edited',
+        email: 'Edited@Example.com',
+        password: newPassword
+      });
+      expect(r.json.user).toMatchObject({ name: 'Edited', email: 'edited@example.com' });
+      // A new password signs the user out everywhere; only the new one works.
+      await expectStatus(session, 'GET', '/api/auth/me', 401);
+      const fresh = new ApiClient(server.url);
+      await expectStatus(fresh, 'POST', '/api/auth/login', 401, { email: 'edited@example.com', password: PASSWORD });
+      await expectStatus(fresh, 'POST', '/api/auth/login', 200, { email: 'edited@example.com', password: newPassword });
+      await expectStatus(admin, 'DELETE', `/api/admin/users/${id}`, 200);
+    });
+
+    it('lets every user edit their own profile, asking for the current password for email and password', async () => {
+      await admin.post('/api/admin/users', {
+        email: 'self@example.com',
+        name: 'Self',
+        password: PASSWORD,
+        role: 'global_auditor'
+      });
+      const me = new ApiClient(server.url);
+      const other = new ApiClient(server.url);
+      await me.login('self@example.com', PASSWORD);
+      await other.login('self@example.com', PASSWORD);
+
+      const named = await expectStatus(me, 'PUT', '/api/auth/profile', 200, { name: 'Renamed Self' });
+      expect(named.json.user.name).toBe('Renamed Self');
+      await expectStatus(me, 'PUT', '/api/auth/profile', 401, { email: 'self2@example.com' });
+      await expectStatus(me, 'PUT', '/api/auth/profile', 401, {
+        email: 'self2@example.com',
+        currentPassword: 'wrong-password'
+      });
+      await expectStatus(me, 'PUT', '/api/auth/profile', 409, { email: 'op@example.com', currentPassword: PASSWORD });
+      await expectStatus(me, 'PUT', '/api/auth/profile', 422, { role: 'admin' });
+      await expectStatus(me, 'PUT', '/api/auth/profile', 422, { newPassword: 'short', currentPassword: PASSWORD });
+      await expectStatus(me, 'PUT', '/api/auth/profile', 200, {
+        email: 'self2@example.com',
+        currentPassword: PASSWORD
+      });
+      expect((await me.get('/api/auth/me')).json.user).toMatchObject({
+        email: 'self2@example.com',
+        role: 'global_auditor'
+      });
+
+      const newPassword = 'my-new-long-password';
+      await expectStatus(me, 'PUT', '/api/auth/profile', 200, { newPassword, currentPassword: PASSWORD });
+      // This session stays signed in, every other one is signed out.
+      await expectStatus(me, 'GET', '/api/auth/me', 200);
+      await expectStatus(other, 'GET', '/api/auth/me', 401);
+      const fresh = new ApiClient(server.url);
+      await expectStatus(fresh, 'POST', '/api/auth/login', 200, { email: 'self2@example.com', password: newPassword });
+
+      const log = await admin.get('/api/admin/audit?action=user.profile.update&limit=10');
+      expect(log.json.entries.map((e: any) => e.detail?.fields).flat()).toEqual(
+        expect.arrayContaining(['name', 'email', 'password'])
+      );
+      // Admins edit themselves here too, not through the admin route.
+      const adminMe = (await admin.get('/api/auth/me')).json.user;
+      await expectStatus(admin, 'PUT', '/api/auth/profile', 200, { name: adminMe.name });
+    });
+
     it('only admins can manage users/tokens', async () => {
       await operator.login('op@example.com', PASSWORD);
       await auditor.login('auditor@example.com', PASSWORD);

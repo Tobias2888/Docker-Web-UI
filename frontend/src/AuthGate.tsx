@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from './auth';
-import { Button, Input } from './ui';
+import { Button, Input, PasswordInput } from './ui';
 import { ApiError } from './api';
 
 export default function AuthGate() {
@@ -79,17 +79,18 @@ function Login() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           className="w-full"
-          autoComplete="username"
+          name="email"
+          autoComplete="email"
         />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Password</label>
-        <Input
-          type="password"
+        <PasswordInput
           required
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           className="w-full"
+          name="password"
           autoComplete="current-password"
         />
       </div>
@@ -138,13 +139,13 @@ function Setup() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           className="w-full"
-          autoComplete="username"
+          name="email"
+          autoComplete="email"
         />
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Password (min 12 chars)</label>
-        <Input
-          type="password"
+        <PasswordInput
           required
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -154,8 +155,7 @@ function Setup() {
       </div>
       <div>
         <label className="mb-1 block text-xs font-medium text-slate-400">Confirm password</label>
-        <Input
-          type="password"
+        <PasswordInput
           required
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}

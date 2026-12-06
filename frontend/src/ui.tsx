@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
@@ -157,6 +157,26 @@ export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInpu
       {...props}
       className={`rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-600 focus:border-cyan-500 ${className}`}
     />
+  );
+}
+
+/** Password field with a Show / Hide toggle. */
+export function PasswordInput({ className = '', ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className={`relative ${className.includes('w-full') ? 'w-full' : 'inline-block'}`}>
+      <Input {...props} type={visible ? 'text' : 'password'} className={`pr-14 ${className}`} />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        aria-pressed={visible}
+        title={visible ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 flex items-center rounded-r-md px-2.5 text-xs text-slate-500 hover:text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+      >
+        {visible ? 'Hide' : 'Show'}
+      </button>
+    </div>
   );
 }
 

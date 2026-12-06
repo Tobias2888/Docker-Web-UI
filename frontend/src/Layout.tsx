@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth';
+import UserEditModal from './UserEdit';
 import { Badge, NAV_SHORTCUTS, ShortcutsHelp } from './ui';
 import type { Role } from './types';
 
@@ -30,6 +31,7 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     let pendingG = false;
@@ -101,12 +103,17 @@ export default function Layout() {
             ))}
         </nav>
         <div className="flex items-center gap-2 border-t border-slate-800 p-3">
-          <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            title="Edit your name, email and password"
+            className="min-w-0 flex-1 rounded-md px-1 py-0.5 text-left hover:bg-slate-800"
+          >
             <div className="truncate text-xs font-medium text-slate-200">{user.name}</div>
             <div className="flex items-center gap-1 truncate">
               <Badge>{user.role}</Badge>
             </div>
-          </div>
+          </button>
           <button
             onClick={() => {
               void logout();
@@ -120,6 +127,7 @@ export default function Layout() {
       <main className="min-w-0 flex-1 overflow-y-auto p-5">
         <Outlet />
       </main>
+      <UserEditModal target={profileOpen ? user : null} onClose={() => setProfileOpen(false)} />
       <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );

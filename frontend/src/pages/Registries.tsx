@@ -1,7 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, toast, EmptyState } from '../ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Input,
+  Modal,
+  NotAdmin,
+  PageHeader,
+  PasswordInput,
+  toast,
+  EmptyState
+} from '../ui';
 import type { Registry } from '../types';
 import { confirmDialog } from '../confirm';
 
@@ -348,8 +360,7 @@ export default function Registries() {
             />
           </Field>
           <Field label={template.tokenLabel}>
-            <Input
-              type="password"
+            <PasswordInput
               value={form.token}
               onChange={(e) => setForm({ ...form, token: e.target.value })}
               className="w-full"

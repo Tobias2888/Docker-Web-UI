@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api';
 import { confirmDialog } from '../confirm';
 import { useAuth } from '../auth';
-import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, Select, toast } from '../ui';
+import UserEditModal from '../UserEdit';
+import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
 import { isMcpToken } from './AiAgents';
 import type { ApiToken, PublicUser, Role, StackSummary } from '../types';
 
@@ -26,6 +27,7 @@ export default function Admin() {
   });
   const [newToken, setNewToken] = useState('');
   const [busy, setBusy] = useState('');
+  const [editing, setEditing] = useState<PublicUser | null>(null);
 
   async function load() {
     try {
@@ -175,26 +177,31 @@ export default function Admin() {
                     {u.is_active ? <Badge tone="green">active</Badge> : <Badge tone="rose">disabled</Badge>}
                   </td>
                   <td className="py-2 text-right">
-                    {u.id !== user.id && (
-                      <div className="flex justify-end gap-1">
-                        <Button
-                          variant="ghost"
-                          className="text-xs"
-                          loading={busy === `user:${u.id}`}
-                          onClick={() => void setUserActive(u.id, !u.is_active)}
-                        >
-                          {u.is_active ? 'Disable' : 'Enable'}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          className="text-xs text-rose-400"
-                          loading={busy === `user:${u.id}`}
-                          onClick={() => void deleteUser(u.id, u.name || u.email)}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    )}
+                    <div className="flex justify-end gap-1">
+                      <Button variant="ghost" className="text-xs" onClick={() => setEditing(u)}>
+                        Edit
+                      </Button>
+                      {u.id !== user.id && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            className="text-xs"
+                            loading={busy === `user:${u.id}`}
+                            onClick={() => void setUserActive(u.id, !u.is_active)}
+                          >
+                            {u.is_active ? 'Disable' : 'Enable'}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            className="text-xs text-rose-400"
+                            loading={busy === `user:${u.id}`}
+                            onClick={() => void deleteUser(u.id, u.name || u.email)}
+                          >
+                            Delete
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -252,6 +259,8 @@ export default function Admin() {
         </Card>
       )}
 
+      <UserEditModal target={editing} onClose={() => setEditing(null)} onSaved={() => void load()} />
+
       <Modal
         open={userOpen}
         title="Create user"
@@ -275,6 +284,7 @@ export default function Admin() {
           <Field label="Email">
             <Input
               type="email"
+              autoComplete="off"
               required
               maxLength={254}
               value={userForm.email}
@@ -283,8 +293,7 @@ export default function Admin() {
             />
           </Field>
           <Field label="Password (min 12)">
-            <Input
-              type="password"
+            <PasswordInput
               required
               minLength={12}
               maxLength={200}

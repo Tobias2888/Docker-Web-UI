@@ -39,6 +39,21 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(12).max(200)
 });
 
+const profileSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    email: z
+      .string()
+      .email()
+      .max(254)
+      .transform((v) => v.toLowerCase().trim())
+      .optional(),
+    newPassword: z.string().min(12).max(200).optional(),
+    /** Needed to change the email or the password, so a session left open cannot take over the account. */
+    currentPassword: z.string().max(200).optional()
+  })
+  .strict();
+
 export default async function authRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/auth/setup-required', async () => {
     const count = await usersRepo.countUsers();
@@ -132,6 +147,51 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     return { user: u, stacks, ui: { publicHost: config.publicHost } };
+  });
+
+  /** Users edit their own name, email and password. Changing email or password needs the current password. */
+  app.put('/api/auth/profile', async (req) => {
+    const u = requireUser(req);
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) throw invalidInput('Invalid profile', parsed.error);
+    const { name, email, newPassword, currentPassword } = parsed.data;
+    const full = await usersRepo.findById(u.id);
+    if (!full) throw unprocessable('User not found');
+
+    const emailChanged = email !== undefined && email !== full.email;
+    if (emailChanged || newPassword) {
+      if (!currentPassword || !verifyPassword(currentPassword, full.password_hash)) {
+        await auditUser(req, u, { action: 'user.profile.update.failed', detail: { reason: 'wrong password' } });
+        throw unauthorized('Current password is incorrect');
+      }
+    }
+    if (emailChanged && (await usersRepo.findByEmail(email)))
+      throw conflict('Another user already has this email address');
+
+    const updated = await usersRepo.updateUser(u.id, {
+      ...(name !== undefined && name !== full.name ? { name } : {}),
+      ...(emailChanged ? { email } : {}),
+      ...(newPassword ? { passwordHash: hashPassword(newPassword) } : {})
+    });
+    if (newPassword) {
+      // Sign out every other session; this one stays signed in.
+      const token = sessionTokenFromRequest(req);
+      const current = token ? await sessionsRepo.findByTokenHash(hashToken(token)) : null;
+      await sessionsRepo.deleteSessionsForUser(u.id, current?.id);
+    }
+    const fields = [
+      ...(name !== undefined && name !== full.name ? ['name'] : []),
+      ...(emailChanged ? ['email'] : []),
+      ...(newPassword ? ['password'] : [])
+    ];
+    if (fields.length)
+      await auditUser(req, usersRepo.toPublic(updated), {
+        action: 'user.profile.update',
+        resource: 'user',
+        resourceId: updated.email,
+        detail: { fields, ...(emailChanged ? { previousEmail: full.email } : {}) }
+      });
+    return { user: usersRepo.toPublic(updated) };
   });
 
   app.post('/api/auth/change-password', async (req) => {

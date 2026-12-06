@@ -43,6 +43,13 @@ export async function deleteSession(id: number): Promise<void> {
   await query('DELETE FROM sessions WHERE id = $1', [id]);
 }
 
+/** Signs a user out everywhere, optionally keeping one session (the one making the change). */
+export async function deleteSessionsForUser(userId: number, exceptSessionId?: number): Promise<void> {
+  if (exceptSessionId !== undefined)
+    await query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [userId, exceptSessionId]);
+  else await query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+}
+
 export async function deleteSessionByTokenHash(tokenHash: string): Promise<void> {
   await query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
 }
