@@ -30,6 +30,8 @@ export interface EnvironmentSummary {
   name: string;
   kind: 'local' | 'ssh';
   status: { state: 'connected' | 'connecting' | 'error'; error?: string };
+  /** Address for links to published ports; null: the address the UI was opened with. */
+  publicHost: string | null;
 }
 
 export interface ContainerSummary {

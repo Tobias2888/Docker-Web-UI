@@ -45,6 +45,8 @@ const createSchema = z.object({
     .regex(/^[A-Za-z0-9._-]+$/, 'invalid user name'),
   stacksDir: absPath,
   dockerSocket: absPath.default('/var/run/docker.sock'),
+  /** Address for links to published ports, if browsers reach the server under another name than `host`. */
+  publicHost: host.optional(),
   /** An existing private key (OpenSSH/PEM, without passphrase); a new ed25519 key is generated if omitted. */
   privateKey: z.string().min(1).max(20000).optional()
 });
@@ -61,6 +63,8 @@ const updateSchema = z.object({
     .optional(),
   stacksDir: absPath.optional(),
   dockerSocket: absPath.optional(),
+  /** Address for port links; empty string: use `host` again. */
+  publicHost: z.union([host, z.literal('')]).optional(),
   /** The host key fingerprint to trust (from /test), `null` to forget it. */
   hostKey: z
     .string()
@@ -79,6 +83,16 @@ function statusOf(env: Environment): DriverStatus {
   } catch (err) {
     return { state: 'error', error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * The address browsers use for links to a server's published ports: for SSH servers their own address (or the
+ * one set for links), for this server PUBLIC_HOST; null means "the address the UI was opened with".
+ */
+function linkHostOf(env: Environment): string | null {
+  if (env.kind === 'local') return config.publicHost;
+  const cfg = env.config as unknown as SshConfig;
+  return cfg.publicHost || cfg.host || null;
 }
 
 /** A private key's public half in authorized_keys form; refuses keys it cannot use. */
@@ -120,7 +134,14 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
     return {
       environments: envs
         .filter((e) => e.enabled)
-        .map((e) => ({ id: e.id, slug: e.slug, name: e.name, kind: e.kind, status: statusOf(e) }))
+        .map((e) => ({
+          id: e.id,
+          slug: e.slug,
+          name: e.name,
+          kind: e.kind,
+          status: statusOf(e),
+          publicHost: linkHostOf(e)
+        }))
     };
   });
 
@@ -219,6 +240,7 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
     if (env.kind === 'ssh') {
       const moved = (conn.host && conn.host !== cfg.host) || (conn.port && conn.port !== cfg.port);
       cfg = { ...cfg, ...conn };
+      if (cfg.publicHost === '') delete cfg.publicHost;
       // Another host has another key: the old trust does not carry over.
       if (moved) delete cfg.hostKey;
       if (hostKey !== undefined) {

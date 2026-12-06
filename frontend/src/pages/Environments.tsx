@@ -35,6 +35,7 @@ interface AdminEnvironment {
     dockerSocket?: string;
     hostKey?: string;
     publicKey?: string;
+    publicHost?: string;
   };
   status: { state: 'connected' | 'connecting' | 'error'; error?: string };
   stacks: number;
@@ -55,6 +56,7 @@ const EMPTY = {
   username: '',
   stacksDir: '',
   dockerSocket: '/var/run/docker.sock',
+  publicHost: '',
   keyMode: 'generate' as 'generate' | 'paste',
   privateKey: ''
 };
@@ -100,6 +102,8 @@ export default function Environments() {
   const [probes, setProbes] = useState<Record<number, ProbeResult>>({});
   /** SSH passwords typed for "Install key": kept only until the request is sent. */
   const [passwords, setPasswords] = useState<Record<number, string>>({});
+  /** "Address for port links" being edited, per server. */
+  const [linkEdits, setLinkEdits] = useState<Record<number, string>>({});
 
   const set = <K extends keyof typeof EMPTY>(k: K, v: (typeof EMPTY)[K]) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -130,6 +134,7 @@ export default function Environments() {
         username: form.username.trim(),
         stacksDir: form.stacksDir.trim() || `/home/${form.username.trim()}/docker-web-ui/stacks`,
         dockerSocket: form.dockerSocket.trim() || '/var/run/docker.sock',
+        ...(form.publicHost.trim() ? { publicHost: form.publicHost.trim() } : {}),
         ...(form.keyMode === 'paste' ? { privateKey: form.privateKey } : {})
       });
       setOpen(false);
@@ -298,6 +303,42 @@ export default function Environments() {
                       </div>
                       <div>
                         Docker socket: <span className="font-mono text-slate-300">{c.dockerSocket}</span>
+                      </div>
+                      <div className="sm:col-span-2">
+                        Port links open:{' '}
+                        {linkEdits[env.id] === undefined ? (
+                          <>
+                            <span className="font-mono text-slate-300">{c.publicHost || c.host}</span>{' '}
+                            <button
+                              type="button"
+                              className="text-cyan-400 hover:underline"
+                              onClick={() => setLinkEdits((l) => ({ ...l, [env.id]: c.publicHost ?? '' }))}
+                            >
+                              change
+                            </button>
+                          </>
+                        ) : (
+                          <form
+                            className="inline-flex items-center gap-1"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const publicHost = (linkEdits[env.id] ?? '').trim();
+                              setLinkEdits(({ [env.id]: _done, ...rest }) => rest);
+                              void update(env, { publicHost }, 'Saved');
+                            }}
+                          >
+                            <Input
+                              autoFocus
+                              value={linkEdits[env.id]}
+                              onChange={(e) => setLinkEdits((l) => ({ ...l, [env.id]: e.target.value }))}
+                              placeholder={c.host}
+                              className="w-48 py-0.5 font-mono text-xs"
+                            />
+                            <Button type="submit" variant="ghost" className="text-xs">
+                              Save
+                            </Button>
+                          </form>
+                        )}
                       </div>
                       <div>
                         Stacks: <span className="text-slate-300">{env.stacks}</span>
@@ -489,6 +530,14 @@ export default function Environments() {
             <Input
               value={form.dockerSocket}
               onChange={(e) => set('dockerSocket', e.target.value)}
+              className="w-full font-mono"
+            />
+          </Field>
+          <Field label="Address for port links (optional)">
+            <Input
+              value={form.publicHost}
+              onChange={(e) => set('publicHost', e.target.value)}
+              placeholder={form.host || 'the host above'}
               className="w-full font-mono"
             />
           </Field>

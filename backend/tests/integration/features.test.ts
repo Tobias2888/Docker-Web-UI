@@ -1181,7 +1181,17 @@ describe('docker-web-ui integration', () => {
         const audit = await admin.get('/api/admin/audit?action=environment.install_key&limit=10');
         expect(JSON.stringify(audit.json)).not.toContain(ROOT_PASSWORD);
         expect(audit.json.entries.length).toBeGreaterThanOrEqual(1);
-        expect((await admin.get('/api/environments')).json.environments.map((e: any) => e.slug)).toContain('sshtest');
+        // Port links open on the server the container runs on: its SSH host, or the address set for links.
+        const linkHost = async (slug: string) =>
+          (await admin.get('/api/environments')).json.environments.find((e: any) => e.slug === slug)?.publicHost;
+        expect(await linkHost('sshtest')).toBe('127.0.0.1');
+        expect(await linkHost('local')).toBeNull(); // PUBLIC_HOST is not set in tests: the UI's own address
+        await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { publicHost: 'docker.example.lan' });
+        expect(await linkHost('sshtest')).toBe('docker.example.lan');
+        await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 422, { publicHost: 'bad host!' });
+        await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { publicHost: '' });
+        expect(await linkHost('sshtest')).toBe('127.0.0.1');
+        await waitForCondition(async () => (await status())?.state === 'connected', 30000, 500);
 
         // A stack on the remote host: its files go there, and ./data points at the remote stack folder.
         await expectStatus(admin, 'POST', `${api}/stacks`, 200, { name: 'rweb' });

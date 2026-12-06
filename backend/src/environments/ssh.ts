@@ -31,6 +31,8 @@ export interface SshConfig {
   dockerSocket: string;
   /** The public half of the key, to show again for authorized_keys. */
   publicKey?: string;
+  /** Address browsers use for links to published ports, if not `host` (e.g. a DNS name). */
+  publicHost?: string;
 }
 
 const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;

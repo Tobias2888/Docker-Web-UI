@@ -41,6 +41,10 @@ Once there is a second server, a **Server** switcher appears in the sidebar. Eve
 containers, images, volumes, networks, system) then shows the selected server. Links can open a server
 directly with `?env=<slug>`.
 
+- **Port links** (`8080→80 ↗`) open on the server the container runs on: an SSH server's host, or the
+  *address for port links* set on the Servers page (e.g. a DNS name); for this server `PUBLIC_HOST` or the
+  address the UI was opened with. Ports bound to `127.0.0.1` on another server are shown without a link,
+  because only that server itself can reach them.
 - **Stack names are per server**: two servers can both have a stack called `web`. A user's stack grants apply
   to that stack on that server only.
 - **Stack files** live in the server's stacks folder, so relative paths in a compose file (`./data`) refer to
