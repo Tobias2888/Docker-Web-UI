@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type Docker from 'dockerode';
 import { containerHealth, portMappings, type PortMapping } from '../dockerclient/client';
 import { driverForStack } from '../environments/registry';
+import type { ComposeProcess } from '../environments/types';
 import { conflict, badRequest, errorMessage } from '../lib/errors';
 import { scrubSecretsInText } from '../lib/redact';
 import type { Stack } from '../db/repos/stacks';
@@ -153,6 +154,9 @@ export async function startJob(
         throw badRequest(`Invalid environment variable name '${k.slice(0, 64)}'`);
       if (/[\r\n\0]/.test(String(v))) throw badRequest(`Value of ${k} contains a line break`);
     }
+    const driver = driverForStack(stack); // throws for a disabled or unknown server
+    if (action === 'up' && stack.allow_build && driver.kind !== 'local')
+      throw badRequest('Building images is only supported on the local server so far');
     if (activeJobs.has(stack.id)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
       if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');
@@ -241,12 +245,19 @@ async function runJob(
     }
   });
 
-  const child = driverForStack(stack).runCompose(stack.name, {
-    action,
-    pull,
-    withEnvFile: envText !== null,
-    build: stack.allow_build
-  });
+  let child: ComposeProcess;
+  try {
+    child = driverForStack(stack).runCompose(stack.name, {
+      action,
+      pull,
+      withEnvFile: envText !== null,
+      build: stack.allow_build
+    });
+  } catch (err) {
+    job.log('stderr', `could not start compose: ${errorMessage(err)}`);
+    await finishUp(job, 1);
+    return;
+  }
 
   // Stored output is written in order, one append at a time, and awaited before the job finishes.
   let persisted: Promise<void> = Promise.resolve();

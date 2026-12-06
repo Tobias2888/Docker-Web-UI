@@ -3,6 +3,7 @@ import { runMigrations } from './db/migrate';
 import { buildApp } from './app';
 import { initScheduler } from './scheduler';
 import { startMonitor } from './streaming/monitor';
+import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
 import { pruneAudit } from './audit';
@@ -30,6 +31,8 @@ async function main(): Promise<void> {
   await manager.syncDockerConfig().catch(() => {});
   // Write every stack's compose file and .env, so each stack folder exists (e.g. after moving STACKS_DIR)
   // and extra files can be put next to the compose file before the first deploy.
+  // Connections to other Docker hosts are opened in the background; a host that is down does not block startup.
+  await loadEnvironmentDrivers().catch((err: unknown) => console.error('[server] loading environments failed:', err));
   await manager
     .writeAllStackFiles()
     .catch((err: unknown) => console.error('[server] writing stack files failed:', err));

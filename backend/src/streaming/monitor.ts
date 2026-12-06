@@ -4,7 +4,7 @@
  * environments are picked up on the next tick, and a dropped event stream is reopened.
  */
 import type { EnvironmentDriver } from '../environments/types';
-import { activeDrivers } from '../environments/registry';
+import { connectedDrivers } from '../environments/registry';
 import { containerHealth } from '../dockerclient/client';
 import { hub } from './hub';
 import { notify } from '../notifications/dispatch';
@@ -28,7 +28,7 @@ export function startMonitor(): void {
   if (started) return;
   started = true;
   const tick = () => {
-    for (const driver of activeDrivers()) {
+    for (const driver of connectedDrivers()) {
       if (!watching.has(driver.id)) watchEvents(driver);
       void reconcile(driver);
     }

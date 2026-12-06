@@ -17,6 +17,7 @@ import Admin from './pages/Admin';
 import AiAgents from './pages/AiAgents';
 import System from './pages/System';
 import Activity from './pages/Activity';
+import Environments from './pages/Environments';
 import { ErrorBoundary } from './ErrorBoundary';
 import { OpsProvider } from './ops';
 import { ConfirmHost } from './confirm';
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/registries" element={<Registries />} />
             <Route path="/webhooks" element={<Webhooks />} />
             <Route path="/activity" element={<Activity />} />
+            <Route path="/servers" element={<Environments />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="/agents" element={<AiAgents />} />
             <Route path="*" element={<Dashboard />} />

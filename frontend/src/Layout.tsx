@@ -16,6 +16,7 @@ const navItems = [
   { to: '/networks', label: 'Networks', icon: '⌗', show: () => true, shortcut: 'G N' },
   { to: '/system', label: 'System', icon: '⟳', show: (role: Role) => role !== 'stack_member', shortcut: 'G Y' },
   { to: '/agents', label: 'AI agents', icon: '✦', show: () => true },
+  { to: '/servers', label: 'Servers', icon: '⧉', show: (role: Role) => role === 'admin' },
   { to: '/registries', label: 'Registries', icon: '⇅', show: (role: Role) => role === 'admin' },
   { to: '/activity', label: 'Activity', icon: '☰', show: (role: Role) => role === 'admin' },
   { to: '/webhooks', label: 'Webhooks', icon: '↯', show: (role: Role) => role === 'admin' },

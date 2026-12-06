@@ -66,11 +66,11 @@ function header(res: HttpResponseLike, name: string) {
   return res.headers.get(name);
 }
 
-async function pollStack(client: Client, name: string, want: string, timeoutMs = 120000): Promise<any> {
+async function pollStack(client: Client, name: string, want: string, timeoutMs = 120000, api = '/api'): Promise<any> {
   let last: any = null;
   await waitForCondition(
     async () => {
-      const r = await client.get(`/api/stacks/${name}/status`);
+      const r = await client.get(`${api}/stacks/${name}/status`);
       last = r.json;
       return r.json?.deploying === false && r.json?.stack?.last_deploy_status === want;
     },
@@ -1030,6 +1030,140 @@ describe('docker-web-ui integration', () => {
     it('cleans up the test environment', async () => {
       await sql('DELETE FROM stacks WHERE environment_id = $1', [remoteId]);
       await sql('DELETE FROM environments WHERE id = $1', [remoteId]);
+    });
+  });
+
+  describe('SSH environments', () => {
+    const SSHD_IMAGE = 'dwui-test-sshd:2';
+    let sshd = '';
+    let envId = 0;
+    let stacksDir = '';
+    const api = '/api/envs/sshtest';
+    const sshdDockerfile = [
+      `FROM ${ALPINE}`,
+      'RUN apk add --no-cache openssh openssh-sftp-server && ssh-keygen -A && mkdir -p /root/.ssh /srv/stacks \\',
+      "  && chmod 700 /root/.ssh && sed -i 's/^root:[^:]*:/root:*:/' /etc/shadow \\",
+      "  && sed -i -e '/^#\\?\\(PermitRootLogin\\|AllowTcpForwarding\\|AllowStreamLocalForwarding\\)/d' /etc/ssh/sshd_config \\",
+      "  && printf 'PermitRootLogin prohibit-password\\nAllowStreamLocalForwarding yes\\n' >> /etc/ssh/sshd_config",
+      `CMD ["sh", "-c", "echo \\"$AUTHORIZED_KEY\\" > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e"]`
+    ].join('\n');
+    const status = async () =>
+      (await admin.get('/api/admin/environments')).json.environments.find((e: any) => e.id === envId)?.status;
+
+    it(
+      'connects over SSH with a generated key and a confirmed host key, and deploys a stack there',
+      { timeout: 300000 },
+      async () => {
+        if (!netOk) return;
+        execFileSync(dockerPath(), ['build', '-q', '-t', SSHD_IMAGE, '-'], {
+          input: sshdDockerfile,
+          stdio: ['pipe', 'ignore', 'pipe']
+        });
+        const port = await freePort();
+        // The "remote" stacks folder is a host folder mounted at the same path into the sshd container, as on a
+        // real server where sshd and the engine see the same files. Docker Desktop only mounts paths in home.
+        const osName = execFileSync(dockerPath(), ['info', '--format', '{{.OperatingSystem}}']).toString();
+        const base = /docker desktop/i.test(osName) ? path.join(os.homedir(), '.cache') : os.tmpdir();
+        fs.mkdirSync(base, { recursive: true });
+        stacksDir = fs.mkdtempSync(path.join(base, 'dwui-it-stacks-'));
+        const created = await expectStatus(admin, 'POST', '/api/admin/environments', 200, {
+          slug: 'sshtest',
+          name: 'SSH test',
+          host: '127.0.0.1',
+          port,
+          username: 'root',
+          stacksDir
+        });
+        envId = created.json.environment.id;
+        const publicKey: string = created.json.environment.config.publicKey;
+        expect(publicKey).toMatch(/^ssh-ed25519 /);
+        expect(JSON.stringify(created.json)).not.toContain('PRIVATE KEY');
+        await expectStatus(member, 'GET', '/api/admin/environments', 403);
+
+        sshd = execFileSync(dockerPath(), [
+          'run',
+          '-d',
+          '-p',
+          `127.0.0.1:${port}:22`,
+          '-e',
+          `AUTHORIZED_KEY=${publicKey}`,
+          '-v',
+          '/var/run/docker.sock:/var/run/docker.sock',
+          '-v',
+          `${stacksDir}:${stacksDir}`,
+          SSHD_IMAGE
+        ])
+          .toString()
+          .trim();
+
+        // Not trusted yet: the driver refuses to connect until the host key is confirmed.
+        expect((await status()).state).toBe('error');
+        let probe: any = null;
+        await waitForCondition(
+          async () => {
+            probe = (await admin.post(`/api/admin/environments/${envId}/test`)).json;
+            return !!probe.dockerVersion;
+          },
+          30000,
+          1000
+        ).catch(() => {
+          const logs = execFileSync(dockerPath(), ['logs', sshd], { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+          throw new Error(`SSH test never reached Docker: ${JSON.stringify(probe)}\n${logs.slice(-1500)}`);
+        });
+        expect(probe.trusted).toBe(false);
+        expect(probe.fingerprint).toMatch(/^[A-Za-z0-9+/]{43}$/);
+        // A wrong fingerprint never connects; the confirmed one does.
+        await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { hostKey: 'A'.repeat(43) });
+        await new Promise((r) => setTimeout(r, 2000));
+        expect((await status()).state).not.toBe('connected');
+        await expectStatus(admin, 'PUT', `/api/admin/environments/${envId}`, 200, { hostKey: probe.fingerprint });
+        await waitForCondition(async () => (await status())?.state === 'connected', 30000, 500);
+        expect((await admin.get('/api/environments')).json.environments.map((e: any) => e.slug)).toContain('sshtest');
+
+        // A stack on the remote host: its files go there, and ./data points at the remote stack folder.
+        await expectStatus(admin, 'POST', `${api}/stacks`, 200, { name: 'rweb' });
+        await expectStatus(admin, 'PUT', `${api}/stacks/rweb/flags`, 200, { trusted: true });
+        const yaml = `services:\n  app:\n    image: ${ALPINE}\n    command: ['sleep', '3600']\n    volumes:\n      - ./data:/data\n    mem_limit: 64m\n    cpus: 0.1\n`;
+        await expectStatus(admin, 'PUT', `${api}/stacks/rweb/manifest`, 200, { yaml });
+        expect((await admin.get(`${api}/stacks/rweb`)).json.files_dir).toBe(`${stacksDir}/rweb`);
+        await expectStatus(admin, 'POST', `${api}/stacks/rweb/deploy`, 200, { action: 'up', pull: 'missing' });
+        try {
+          await pollStack(admin, 'rweb', 'success', 120000, api);
+        } catch (err) {
+          const jobs = (await admin.get(`${api}/stacks/rweb/jobs`)).json.jobs ?? [];
+          const status = (await admin.get(`${api}/stacks/rweb/status`)).json;
+          throw new Error(`deploy did not succeed: ${JSON.stringify({ status, jobs }).slice(0, 4000)}`, { cause: err });
+        }
+        expect(fs.readFileSync(path.join(stacksDir, 'rweb', 'docker-compose.yml'), 'utf8')).toBe(yaml);
+        const containers = (await admin.get(`${api}/containers`)).json;
+        const app = containers.find((c: any) => c.Labels?.['com.docker.compose.project'] === 'rweb');
+        expect(app).toBeDefined();
+        // Docker Desktop reports host paths with a /host_mnt prefix.
+        const source: string = app.Mounts.find((m: any) => m.Destination === '/data').Source;
+        expect(source.replace(/^\/host_mnt/, '')).toBe(`${stacksDir}/rweb/data`);
+        // The local host does not list the remote stack.
+        expect((await admin.get('/api/stacks')).json.stacks.map((s: any) => s.name)).not.toContain('rweb');
+
+        // A dropped connection is noticed and re-established.
+        execFileSync(dockerPath(), ['restart', '-t', '0', sshd]);
+        await waitForCondition(async () => (await status())?.state === 'connected', 90000, 1000);
+        await expectStatus(admin, 'GET', `${api}/stacks/rweb/status`, 200);
+
+        await expectStatus(admin, 'DELETE', `/api/admin/environments/${envId}`, 400);
+        await expectStatus(admin, 'DELETE', `${api}/stacks/rweb?data=true`, 200);
+        expect(fs.existsSync(path.join(stacksDir, 'rweb'))).toBe(false);
+        await expectStatus(admin, 'DELETE', `/api/admin/environments/${envId}`, 200);
+        envId = 0;
+      }
+    );
+
+    afterAll(async () => {
+      if (envId) {
+        await admin.del(`${api}/stacks/rweb?data=true`).catch(() => {});
+        await admin.del(`/api/admin/environments/${envId}`).catch(() => {});
+      }
+      if (sshd) execFileSync(dockerPath(), ['rm', '-f', sshd], { stdio: 'ignore' });
+      if (stacksDir) fs.rmSync(stacksDir, { recursive: true, force: true });
     });
   });
 

@@ -9,6 +9,7 @@ import * as stacksRepo from '../db/repos/stacks';
 import { decryptSecret } from '../lib/crypto';
 import { badRequest } from '../lib/errors';
 import { driverForStack } from '../environments/registry';
+import { LOCAL_ENV_ID } from '../environments/types';
 import { composeArgs, filesIn } from './commands';
 import { dockerConfigDir } from './paths';
 import { validateManifest, manifestIssuesToMessage, type PolicyContext } from '../safecompose/policy';
@@ -24,8 +25,9 @@ export async function ensureStackFiles(
   await driverForStack(stack).writeStackFiles(stack.name, composeYaml, envContent);
 }
 
+/** Writes the local stacks' files at startup; stacks on other hosts get theirs written before each deploy. */
 export async function writeAllStackFiles(): Promise<void> {
-  for (const stack of await stacksRepo.listStacks()) {
+  for (const stack of await stacksRepo.listStacks(LOCAL_ENV_ID)) {
     await ensureStackFiles(stack, stack.compose_yaml, envContentFor(stack));
   }
 }
