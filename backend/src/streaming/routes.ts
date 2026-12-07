@@ -116,10 +116,37 @@ async function attachStats(socket: WebSocket, req: FastifyRequest): Promise<void
 
 type TerminalMessage = { t: 'd'; d: string } | { t: 'r'; h: number; w: number };
 
+/**
+ * Starts the best shell the container has: its $SHELL if set, else bash, else sh. Run by /bin/sh -c.
+ * (`exec $SHELL || exec /bin/sh` did not work: with SHELL unset, as in most images, a bare `exec` succeeds
+ * without doing anything and the session ended at once.)
+ */
+export const DEFAULT_SHELL_CMD =
+  'if [ -n "$SHELL" ] && [ -x "$SHELL" ]; then exec "$SHELL"; fi; ' +
+  'if command -v bash >/dev/null 2>&1; then exec bash; fi; exec sh';
+
+/** Docker's answer when the exec's program does not exist, here /bin/sh: images built FROM scratch or distroless. */
+const NO_SHELL_RE = /OCI runtime exec failed.*(no such file|not found)/;
+const NO_SHELL_MESSAGE =
+  'This container has no shell (/bin/sh not found). Images built FROM scratch or "distroless" contain none.';
+
 async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<void> {
   const admin = requireAdmin(req);
   const id = requireContainerId(req);
-  const cmd = containerQuery.parse(req.query).cmd || 'exec $SHELL || exec /bin/sh';
+  const cmd = containerQuery.parse(req.query).cmd || DEFAULT_SHELL_CMD;
+  // The browser sends its terminal size (and maybe keystrokes) right away: keep them until the shell runs.
+  const early: TerminalMessage[] = [];
+  let handle: ((msg: TerminalMessage) => void) | null = null;
+  socket.on('message', (raw) => {
+    let msg: TerminalMessage;
+    try {
+      msg = JSON.parse(raw.toString()) as TerminalMessage;
+    } catch {
+      return;
+    }
+    if (handle) handle(msg);
+    else if (early.length < 1000) early.push(msg);
+  });
   const name = await containerNameFor(dockerFor(req), id);
   const openedAt = Date.now();
   const detail = { id: id.slice(0, 12), cmd };
@@ -141,7 +168,8 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
       Tty: true,
       Cmd: ['/bin/sh', '-c', cmd]
     });
-  const stream = await exec.start({ hijack: true, stdin: true });
+  // Tty here as well, or Docker frames the output (an 8-byte header per chunk) as for a non-TTY exec.
+  const stream = await exec.start({ hijack: true, stdin: true, Tty: true });
 
   let ended = false;
   const endStream = () => {
@@ -150,25 +178,24 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
     send(socket, { t: 'c' });
     stream.destroy();
   };
-  stream.on('data', (d: Buffer) => send(socket, { t: 'o', d: d.toString('utf8') }));
+  stream.on('data', (d: Buffer) => {
+    const text = d.toString('utf8');
+    if (NO_SHELL_RE.test(text)) send(socket, { t: 'err', d: NO_SHELL_MESSAGE });
+    else send(socket, { t: 'o', d: text });
+  });
   stream.on('end', endStream);
   stream.on('close', endStream);
   stream.on('error', endStream);
 
-  socket.on('message', (raw) => {
-    let msg: TerminalMessage;
-    try {
-      msg = JSON.parse(raw.toString()) as TerminalMessage;
-    } catch {
-      return;
-    }
+  handle = (msg) => {
     try {
       if (msg.t === 'd') stream.write(msg.d);
       else if (msg.t === 'r') void exec.resize({ h: Number(msg.h), w: Number(msg.w) }).catch(() => {});
     } catch {
       // stream already closed
     }
-  });
+  };
+  early.splice(0).forEach(handle);
   destroyOnClose(socket, stream);
   setTimeout(() => stream.write('clear\r\n'), 50);
 }

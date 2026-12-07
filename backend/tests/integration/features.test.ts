@@ -851,9 +851,38 @@ describe('docker-web-ui integration', () => {
       const fc = health.json.find((c: any) => (c.Names?.[0] ?? '').includes(fixture));
       const ws = openWs(server.wsUrl, `/api/ws/terminal?container=${fc.Id}`, admin.cookieHeader());
       await ws.ready;
-      const msg = await ws.waitFor((m) => m?.t === 'o' || m?.t === 'c', 12000);
-      expect(['o', 'c']).toContain(msg.t);
+      // A shell must actually answer (the image sets no $SHELL, which once ended the session at once).
+      // $((6*7)) so the echoed input itself does not count as the answer.
+      // Sent at once, before the shell runs: the server must keep it rather than drop it.
+      ws.socket.send(JSON.stringify({ t: 'd', d: 'echo dwui-$((6*7))\r' }));
+      const answered = await ws.waitFor(
+        (m) => m?.t === 'c' || (m?.t === 'o' && String(m.d).includes('dwui-42')),
+        12000
+      );
+      expect(answered.t).toBe('o');
+      // Raw TTY output, without Docker's 8-byte stream headers.
+      expect(ws.messages.some((m) => m?.t === 'o' && String(m.d).includes('\u0001\u0000'))).toBe(false);
       ws.close();
+    });
+
+    it('says so when a container has no shell', { timeout: 60000 }, async () => {
+      if (!netOk) return;
+      // Like an image built FROM scratch: a throwaway alpine container whose /bin/sh is removed.
+      const name = `dwui-noshell-${process.pid}`;
+      dockerRm(name);
+      execFileSync(dockerPath(), ['run', '-d', '--name', name, ALPINE, 'sleep', '300'], { stdio: 'ignore' });
+      try {
+        execFileSync(dockerPath(), ['exec', name, 'rm', '/bin/sh'], { stdio: 'ignore' });
+        const list = await admin.get('/api/containers');
+        const c = list.json.find((x: any) => (x.Names?.[0] ?? '') === `/${name}`);
+        const ws = openWs(server.wsUrl, `/api/ws/terminal?container=${c.Id}`, admin.cookieHeader());
+        await ws.ready;
+        const msg = await ws.waitFor((m) => m?.t === 'err', 12000);
+        expect(msg.d).toContain('no shell');
+        ws.close();
+      } finally {
+        dockerRm(name);
+      }
     });
 
     it('denies terminals and foreign logs to non-admins', { timeout: 35000 }, async () => {
