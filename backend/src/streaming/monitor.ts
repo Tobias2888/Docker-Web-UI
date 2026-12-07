@@ -8,6 +8,7 @@ import { connectedDrivers } from '../environments/registry';
 import { containerHealth } from '../dockerclient/client';
 import { hub } from './hub';
 import { notify } from '../notifications/dispatch';
+import { onContainerStart, sweepEnvironment } from '../bandwidth/apply';
 
 interface Tracked {
   state: string;
@@ -65,6 +66,9 @@ function watchEvents(driver: EnvironmentDriver): void {
       stream.on('end', reopenLater);
       stream.on('close', reopenLater);
       if (stream.resume) stream.resume();
+      // tc settings die with a container's network namespace: re-apply bandwidth limits after (re)connecting,
+      // since containers may have started while we were not listening.
+      sweepEnvironment(driver).catch((err) => console.error('[bandwidth] sweep failed', err));
     });
   } catch {
     reopenLater();
@@ -119,6 +123,9 @@ interface DockerEvent {
 
 function handleEvent(driver: EnvironmentDriver, e: DockerEvent): void {
   if (e.Type !== 'container') return;
+  if (e.Action === 'start' && e.id) {
+    onContainerStart(driver, e.id).catch((err) => console.error('[bandwidth] apply failed', err));
+  }
   hub.broadcast({
     type: 'event',
     data: { kind: e.Type, action: e.Action, id: e.id ? e.id.slice(0, 12) : '', env: driver.id }

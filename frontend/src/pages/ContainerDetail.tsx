@@ -8,6 +8,7 @@ import { inspectPortMappings, PortLinks } from '../ports';
 import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import type { ContainerInspect } from '../types';
+import { ContainerBandwidthCard } from '../bandwidth';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
@@ -126,6 +127,7 @@ export default function ContainerDetail() {
             <MountList mounts={mounts} />
           )}
         </Card>
+        {insp && <ContainerBandwidthCard id={id} canManage={canManage} />}
       </div>
 
       <Card title="Live logs" action={connected ? <Badge tone="green">connected</Badge> : <Badge>connecting…</Badge>}>

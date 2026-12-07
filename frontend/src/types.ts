@@ -311,3 +311,30 @@ export interface OutboundHook {
   events: string[];
   enabled: boolean;
 }
+
+/** A bandwidth limit in Mbit/s per direction; null means unlimited. */
+export interface BandwidthRates {
+  downMbit: number | null;
+  upMbit: number | null;
+}
+
+export interface BandwidthApplyStatus {
+  state: 'applied' | 'removed' | 'skipped' | 'error';
+  message: string;
+  at: string;
+}
+
+export interface ContainerBandwidth {
+  name: string;
+  stack: string | null;
+  own: BandwidthRates | null;
+  stackDefault: BandwidthRates | null;
+  effective: (BandwidthRates & { source: 'container' | 'stack' }) | null;
+  skipReason: string | null;
+  status: BandwidthApplyStatus | null;
+}
+
+export interface StackBandwidth {
+  stack: string;
+  limit: BandwidthRates | null;
+}

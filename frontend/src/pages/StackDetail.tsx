@@ -4,6 +4,7 @@ import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
+import { StackBandwidthCard } from '../bandwidth';
 import { ActivityFeed } from './Activity';
 import {
   api,
@@ -545,6 +546,7 @@ export default function StackDetail() {
               />
             </Card>
           </div>
+          <StackBandwidthCard name={stack.name} canManage={canManage} />
           <div className="sticky bottom-0 flex items-center justify-end gap-3 rounded-lg border border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
             <span className={`mr-auto text-xs ${dirty ? 'text-amber-300' : 'text-slate-500'}`}>
               {dirty ? 'Unsaved changes' : 'All changes saved'}
