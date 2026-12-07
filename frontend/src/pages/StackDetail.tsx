@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
+import { MountList } from '../mounts';
+import { StackVolumesCard } from '../stackVolumes';
 import { ActivityFeed } from './Activity';
 import {
   api,
@@ -419,6 +421,7 @@ export default function StackDetail() {
                     <th className="pb-1">Name</th>
                     <th className="pb-1">Status</th>
                     <th className="pb-1">Ports</th>
+                    <th className="pb-1">Volumes</th>
                     {canManage && <th className="pb-1 text-right">Actions</th>}
                   </tr>
                 </thead>
@@ -442,6 +445,9 @@ export default function StackDetail() {
                       <td className="py-1.5">
                         <PortLinks ports={c.ports} />
                       </td>
+                      <td className="py-1.5">
+                        <MountList mounts={c.mounts ?? []} compact />
+                      </td>
                       {canManage && (
                         <td className="py-1.5 text-right">
                           <ContainerActions container={c} disabled={acting} onChange={() => void loadContainers()} />
@@ -453,6 +459,11 @@ export default function StackDetail() {
               </table>
             )}
           </Card>
+          <StackVolumesCard
+            url={`/api/stacks/${encodeURIComponent(name)}/volumes`}
+            refreshKey={containers.map((c) => `${c.id}:${c.state}`).join(',')}
+            stopHint="Stop the stack with Down to export or import its volumes."
+          />
           {isAdmin && (
             <Card title="Activity">
               <ActivityFeed filter={activityFilter} compact />

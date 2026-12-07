@@ -79,6 +79,41 @@ export const api = {
   del: <T>(url: string) => request<T>('DELETE', url)
 };
 
+/**
+ * Sends a file as the raw request body (POST), reporting upload progress (0–1). XHR rather than fetch:
+ * fetch cannot report how much of the body has been sent.
+ */
+export function uploadFile<T>(url: string, file: Blob, onProgress?: (fraction: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', envUrl(url));
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'Upload failed: connection lost'));
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = xhr.responseText;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data as T);
+      const err = data as ApiErrorBody;
+      reject(
+        new ApiError(
+          xhr.status,
+          err?.error?.message ?? err?.message ?? `Request failed (${xhr.status})`,
+          err?.error?.code
+        )
+      );
+    };
+    xhr.send(file);
+  });
+}
+
 export function wsUrl(path: string): string {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   return `${proto}${location.host}${envUrl(path)}`;

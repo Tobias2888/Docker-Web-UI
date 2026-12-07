@@ -93,3 +93,24 @@ function hostOfServer(url: string): string {
   }
   return s;
 }
+
+export type RegistryAuth = Awaited<ReturnType<typeof registryAuthFor>>;
+
+/** Pulls an image and resolves once the pull has finished, rejecting if Docker reported an error. */
+export async function pullImage(docker: Docker, image: string, auth: RegistryAuth): Promise<void> {
+  const stream = await docker.pull(image, auth ? { authconfig: auth } : {});
+  await new Promise<void>((resolve, reject) => {
+    let data = '';
+    stream.on('data', (d: Buffer) => (data += d.toString()));
+    stream.on('error', reject);
+    stream.on('end', () => {
+      try {
+        const last = JSON.parse(data.split('\n').filter(Boolean).pop() ?? '{}') as { error?: string };
+        if (last.error) return reject(new Error(last.error));
+      } catch {
+        // unparsable progress output: assume success
+      }
+      resolve();
+    });
+  });
+}

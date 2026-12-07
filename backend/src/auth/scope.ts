@@ -47,20 +47,46 @@ export function normalizeImageRef(ref: string): string | null {
   return r;
 }
 
-/** The images a stack's compose file names, with ${VAR} and ${VAR:-default} filled in from its .env. */
-export function imagesInManifest(stack: Stack): string[] {
-  const services = parseManifestSafe(stack.compose_yaml ?? '')?.services;
-  if (!services || typeof services !== 'object') return [];
+/** Fills in ${VAR} and ${VAR:-default} from the stack's .env, as compose does. */
+function envFiller(stack: Stack): (value: string) => string {
   const env = new Map<string, string>();
   for (const line of (envContentFor(stack) ?? '').split('\n')) {
     const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
     if (m) env.set(m[1], m[2].replace(/^(['"])(.*)\1$/, '$2'));
   }
-  const fill = (v: string) =>
+  return (v: string) =>
     v.replace(
       /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}/g,
       (_m, key: string, def?: string) => env.get(key) || def || ''
     );
+}
+
+/**
+ * Volumes the stack's compose file declares as `external` or with an explicit `name:`: compose does not label
+ * them with the project, so they can only be found through the compose file.
+ */
+export function volumesInManifest(stack: Stack): string[] {
+  const volumes = parseManifestSafe(stack.compose_yaml ?? '')?.volumes;
+  if (!volumes || typeof volumes !== 'object') return [];
+  const fill = envFiller(stack);
+  const names: string[] = [];
+  for (const [key, def] of Object.entries(volumes as Record<string, unknown>)) {
+    if (!def || typeof def !== 'object') continue;
+    const { name, external } = def as { name?: unknown; external?: unknown };
+    // Old syntax: `external: { name: x }`.
+    const externalName = external && typeof external === 'object' ? (external as { name?: unknown }).name : undefined;
+    const explicit = typeof name === 'string' ? name : typeof externalName === 'string' ? externalName : null;
+    if (explicit) names.push(fill(explicit));
+    else if (external) names.push(key);
+  }
+  return names.filter(Boolean);
+}
+
+/** The images a stack's compose file names, with ${VAR} and ${VAR:-default} filled in from its .env. */
+export function imagesInManifest(stack: Stack): string[] {
+  const services = parseManifestSafe(stack.compose_yaml ?? '')?.services;
+  if (!services || typeof services !== 'object') return [];
+  const fill = envFiller(stack);
   return Object.values(services as Record<string, { image?: unknown }>)
     .map((svc) => (typeof svc?.image === 'string' ? normalizeImageRef(fill(svc.image)) : null))
     .filter((r): r is string => !!r);

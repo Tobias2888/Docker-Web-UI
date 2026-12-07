@@ -471,6 +471,8 @@ describe('docker-web-ui integration', () => {
       const status = await admin.get('/api/stacks/alpha/status');
       expect(status.json.containers.length).toBeGreaterThanOrEqual(1);
       expect(status.json.deploying).toBe(false);
+      // The stack view shows each container's volumes (nginx declares none, but the list is always there).
+      expect(Array.isArray(status.json.containers[0].mounts)).toBe(true);
       // The stack list says how many of the stack's containers run, like for external stacks.
       const listed = (await admin.get('/api/stacks')).json.stacks.find((x: any) => x.name === 'alpha');
       expect(listed.containers).toBe(status.json.containers.length);
@@ -606,6 +608,172 @@ describe('docker-web-ui integration', () => {
       expect(list.json.some((v: any) => v.Name === 'uitest-vol')).toBe(true);
       await expectStatus(operator, 'DELETE', '/api/volumes/uitest-vol', 200);
       await expectStatus(operator, 'GET', '/api/volumes/uitest-vol', 404);
+    });
+
+    it('exports a volume as .tar.gz and restores it into a new or existing volume', { timeout: 120000 }, async () => {
+      if (!netOk) return;
+      const src = `uitest-backup-src-${process.pid}`;
+      const dst = `uitest-backup-dst-${process.pid}`;
+      const docker = (...args: string[]) => execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 60000 });
+      const listing = (vol: string) =>
+        docker('run', '--rm', '-v', `${vol}:/d`, ALPINE, 'sh', '-c', 'cd /d && find . | sort && cat "sub dir/a.txt"');
+      const cleanup = () => {
+        for (const v of [src, dst]) {
+          try {
+            docker('volume', 'rm', '-f', v);
+          } catch {
+            // already gone
+          }
+        }
+      };
+      cleanup();
+      try {
+        docker('volume', 'create', src);
+        docker(
+          'run',
+          '--rm',
+          '-v',
+          `${src}:/d`,
+          ALPINE,
+          'sh',
+          '-c',
+          'mkdir "/d/sub dir" && echo hi > "/d/sub dir/a.txt"'
+        );
+
+        const upload = (client: Client, path: string, body: Uint8Array) =>
+          fetch(server.url + path, {
+            method: 'POST',
+            headers: { cookie: client.cookieHeader(), 'content-type': 'application/octet-stream' },
+            body
+          });
+
+        // Backups expose a volume's data: only roles that may change volumes get them.
+        await expectStatus(auditor, 'GET', `/api/volumes/${src}/export`, 403);
+        await expectStatus(operator, 'GET', '/api/volumes/does-not-exist/export', 404);
+        await expectStatus(operator, 'GET', '/api/volumes/bad:name/export', 422);
+
+        // Not while a container that uses the volume runs (its files could be halfway through a write).
+        const user = `uitest-backup-user-${process.pid}`;
+        dockerRm(user);
+        docker('run', '-d', '--name', user, '-v', `${src}:/d`, ALPINE, 'sleep', '300');
+        try {
+          const busy = await operator.get(`/api/volumes/${src}/export`);
+          expect(busy.status).toBe(409);
+          expect(busy.json.error.message).toContain(user);
+          docker('pause', user);
+          await expectStatus(operator, 'GET', `/api/volumes/${src}/export`, 409);
+          docker('unpause', user);
+          docker('stop', '-t', '0', user);
+        } finally {
+          dockerRm(user);
+        }
+
+        const res = await fetch(`${server.url}/api/volumes/${src}/export`, {
+          headers: { cookie: operator.cookieHeader() }
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/gzip');
+        expect(res.headers.get('content-disposition')).toMatch(
+          new RegExp(`attachment; filename="${src}-.*\\.tar\\.gz"`)
+        );
+        const archive = new Uint8Array(await res.arrayBuffer());
+        expect([archive[0], archive[1]]).toEqual([0x1f, 0x8b]);
+
+        // Into a new volume; again under the same name is a conflict.
+        const created = await upload(operator, `/api/volumes/${dst}/import?create=true`, archive);
+        expect(created.status).toBe(200);
+        expect(listing(dst)).toBe(listing(src));
+        expect((await upload(operator, `/api/volumes/${dst}/import?create=true`, archive)).status).toBe(409);
+
+        // Not into a volume a running container uses: replacing its files could damage its live data.
+        const dstUser = `uitest-restore-user-${process.pid}`;
+        dockerRm(dstUser);
+        docker('run', '-d', '--name', dstUser, '-v', `${dst}:/d`, ALPINE, 'sleep', '300');
+        try {
+          const busy = await upload(operator, `/api/volumes/${dst}/import`, archive);
+          expect(busy.status).toBe(409);
+          expect(((await busy.json()) as any).error.message).toContain(dstUser);
+        } finally {
+          dockerRm(dstUser);
+        }
+
+        // Into an existing volume: files from the archive come back, other files stay.
+        docker(
+          'run',
+          '--rm',
+          '-v',
+          `${dst}:/d`,
+          ALPINE,
+          'sh',
+          '-c',
+          'echo changed > "/d/sub dir/a.txt" && touch /d/extra'
+        );
+        expect((await upload(operator, `/api/volumes/${dst}/import`, archive)).status).toBe(200);
+        const restored = listing(dst);
+        expect(restored).toContain('./extra');
+        expect(restored.trim().endsWith('hi')).toBe(true);
+
+        expect((await upload(auditor, `/api/volumes/${dst}/import`, archive)).status).toBe(403);
+        expect((await upload(operator, '/api/volumes/missing-vol/import', archive)).status).toBe(404);
+
+        // Not an archive: refused, and a volume created for it is removed again.
+        const junk = `uitest-backup-junk-${process.pid}`;
+        expect(
+          (await upload(operator, `/api/volumes/${junk}/import?create=true`, new Uint8Array(4096).fill(7))).status
+        ).toBe(400);
+        await expectStatus(operator, 'GET', `/api/volumes/${junk}`, 404);
+
+        const helpers = docker('ps', '-aq', '--filter', 'label=dwui.volume-helper');
+        expect(helpers.trim()).toBe('');
+        const log = await admin.get('/api/admin/audit?limit=50');
+        const actions = log.json.entries.map((e: any) => e.action);
+        expect(actions).toEqual(expect.arrayContaining(['volume.export', 'volume.import', 'volume.import.failed']));
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("lists a stack's volumes also after it is taken down, for backups", { timeout: 180000 }, async () => {
+      if (!netOk) return;
+      const ext = `uitest-ext-${process.pid}`;
+      execFileSync(dockerPath(), ['volume', 'create', ext], { stdio: 'ignore' });
+      try {
+        const yaml =
+          `services:\n  web:\n    image: ${NGINX}\n    mem_limit: 128m\n    cpus: 0.25\n    volumes:\n` +
+          `      - store:/data\n      - certs:/certs\nvolumes:\n  store:\n  certs:\n    external: true\n    name: ${ext}\n`;
+        await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'voltest' });
+        await expectStatus(admin, 'PUT', '/api/stacks/voltest/manifest', 200, { yaml });
+        await expectStatus(admin, 'POST', '/api/stacks/voltest/deploy', 200, { action: 'up' });
+        await pollStack(admin, 'voltest', 'success');
+
+        const running = (await operator.get('/api/stacks/voltest/volumes')).json.volumes;
+        expect(running.map((v: any) => v.name)).toEqual([ext, 'voltest_store'].sort());
+        const store = running.find((v: any) => v.name === 'voltest_store');
+        expect(store).toMatchObject({ key: 'store', external: false });
+        expect(store.containers).toHaveLength(1);
+        expect(store.activeUsers).toEqual([store.containers[0].name]);
+        expect(running.find((v: any) => v.name === ext).external).toBe(true);
+        await expectStatus(operator, 'GET', '/api/volumes/voltest_store/export', 409);
+
+        await expectStatus(admin, 'POST', '/api/stacks/voltest/deploy', 200, { action: 'down' });
+        await pollStack(admin, 'voltest', 'success');
+        const down = (await operator.get('/api/stacks/voltest/volumes')).json.volumes;
+        expect(down.map((v: any) => v.name)).toEqual([ext, 'voltest_store'].sort());
+        for (const v of down) {
+          expect(v.containers).toEqual([]);
+          expect(v.activeUsers).toEqual([]);
+        }
+        const res = await fetch(`${server.url}/api/volumes/voltest_store/export`, {
+          headers: { cookie: operator.cookieHeader() }
+        });
+        expect(res.status).toBe(200);
+        await res.arrayBuffer();
+        // Right after a backup the volume is free again (the export's helper container is gone).
+        await expectStatus(admin, 'DELETE', '/api/stacks/voltest?data=true', 200);
+      } finally {
+        await admin.del('/api/stacks/voltest?data=true').catch(() => {});
+        execFileSync(dockerPath(), ['volume', 'rm', '-f', ext], { stdio: 'ignore' });
+      }
     });
 
     it('manages networks', async () => {

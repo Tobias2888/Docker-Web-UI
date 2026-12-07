@@ -20,6 +20,30 @@ export interface ContainerStatus {
   health: string | null;
   restarting: boolean;
   ports: PortMapping[];
+  mounts: ContainerMount[];
+}
+
+/** A volume or host folder mounted into a container. */
+export interface ContainerMount {
+  type: string;
+  /** Volume name (volumes only). */
+  name: string | null;
+  /** Host path (bind mounts) or the volume's folder on the host. */
+  source: string;
+  destination: string;
+  readOnly: boolean;
+}
+
+export function containerMounts(mounts: Docker.ContainerInfo['Mounts'] | undefined): ContainerMount[] {
+  return (mounts ?? [])
+    .map((m) => ({
+      type: m.Type,
+      name: m.Name ?? null,
+      source: m.Source,
+      destination: m.Destination,
+      readOnly: !m.RW
+    }))
+    .sort((a, b) => a.destination.localeCompare(b.destination));
 }
 
 export type JobEvent =
@@ -132,7 +156,8 @@ export async function containerStatusesForProject(docker: Docker, stackName: str
       state: c.State,
       health,
       restarting: c.State === 'restarting',
-      ports: portMappings(c.Ports)
+      ports: portMappings(c.Ports),
+      mounts: containerMounts(c.Mounts)
     });
   }
   return out;

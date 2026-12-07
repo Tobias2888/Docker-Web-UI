@@ -7,6 +7,7 @@ import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { badRequest, notFound } from '../lib/errors';
 import { listStacks } from '../db/repos/stacks';
 import { containerStatusesForProject } from '../compose/jobs';
+import { stackVolumes } from '../compose/volumes';
 import { parseLogQuery, streamProjectLogs } from '../compose/logs';
 import { auditUser } from '../audit';
 
@@ -117,6 +118,14 @@ export default async function externalStackRoutes(app: FastifyInstance): Promise
     const driver = driverFor(req);
     const { stack } = await getExternal(driver, name);
     return { stack, containers: await containerStatusesForProject(driver.docker(), name) };
+  });
+
+  app.get('/api/external-stacks/:name/volumes', async (req) => {
+    requireGlobalRead(req);
+    const { name } = nameParam.parse(req.params);
+    const driver = driverFor(req);
+    await getExternal(driver, name);
+    return { volumes: await stackVolumes(driver.docker(), name, { showForeignNames: true }) };
   });
 
   app.post('/api/external-stacks/:name/:action', async (req) => {

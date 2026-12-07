@@ -5,6 +5,7 @@ import { usePermissions } from '../auth';
 import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast } from '../ui';
 import { useContainerLogs } from '../ws';
 import { inspectPortMappings, PortLinks } from '../ports';
+import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import type { ContainerInspect } from '../types';
 
@@ -43,6 +44,7 @@ export default function ContainerDetail() {
   const state = insp.State?.Status;
   const labels = Object.entries(insp.Config?.Labels ?? {});
   const ports = inspectPortMappings(insp.NetworkSettings?.Ports);
+  const mounts = inspectMounts(insp.Mounts);
 
   return (
     <div className="space-y-4">
@@ -116,6 +118,13 @@ export default function ContainerDetail() {
           <div className="flex items-center gap-2 text-xs text-slate-500">
             Ports: <PortLinks ports={ports} />
           </div>
+        </Card>
+        <Card title="Volumes & mounts" className="xl:col-span-2">
+          {mounts.length === 0 ? (
+            <p className="text-sm text-slate-500">This container has no volumes or mounted folders.</p>
+          ) : (
+            <MountList mounts={mounts} />
+          )}
         </Card>
       </div>
 

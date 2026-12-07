@@ -3,7 +3,7 @@
 Self-hosted web UI and API to manage Docker stacks, containers, images, volumes and networks, delivered as its own Docker container.
 
 - **Compose stacks**: validated manifests, env, scheduled auto-redeploy, live deploy output and logs
-- **Containers, images, volumes, networks** with live logs, resource graphs and an admin terminal
+- **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`)
 - **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants
 - **Registries**, **webhooks** (GitHub, Docker Hub, notifications), an **external API** and **MCP for AI agents**
 - Encrypted secrets, revocable sessions, login throttling and a full **activity log**

@@ -1,12 +1,15 @@
+import type { Readable } from 'node:stream';
+import { createGzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import type Docker from 'dockerode';
 import { z } from 'zod';
-import { containerNameFor, registryAuthFor } from '../dockerclient/client';
+import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/client';
 import { dockerFor, driverFor } from '../environments/registry';
+import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
 import { normalizeOneShotStats, type NormalizedStats, type RawStats } from '../dockerclient/stream';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
-import { badRequest, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
+import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
 
@@ -37,6 +40,16 @@ const createContainerSchema = z.object({
 
 const idParam = z.object({ id: z.string().min(1) });
 const nameParam = z.object({ name: z.string().min(1) });
+/** Docker's rule for volume names; it also keeps the name from changing the meaning of a bind (`name:/path`). */
+const volumeNameParam = z.object({
+  name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/, 'Invalid volume name')
+});
+const importQuery = z.object({
+  create: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v === 'true')
+});
 const pullQuery = z.object({ ref: z.string().optional() });
 const tagSchema = z.object({ repo: z.string().min(1), tag: z.string().min(1) });
 const networkSchema = z.object({
@@ -54,8 +67,6 @@ const CONTAINER_ACTIONS: Record<string, (c: Docker.Container) => Promise<unknown
   unpause: (c) => c.unpause(),
   kill: (c) => c.kill()
 };
-
-type RegistryAuth = Awaited<ReturnType<typeof registryAuthFor>>;
 
 /** The fields we read from errors thrown by dockerode / docker-modem. */
 interface DockerError {
@@ -160,25 +171,6 @@ function buildCreateOptions(body: z.infer<typeof createContainerSchema>): Docker
   };
   if (Object.keys(anonymousVolumes).length) create.Volumes = anonymousVolumes;
   return create;
-}
-
-/** Pulls an image and resolves once the pull has finished, rejecting if Docker reported an error. */
-async function pullImage(docker: Docker, image: string, auth: RegistryAuth): Promise<void> {
-  const stream = await docker.pull(image, auth ? { authconfig: auth } : {});
-  await new Promise<void>((resolve, reject) => {
-    let data = '';
-    stream.on('data', (d: Buffer) => (data += d.toString()));
-    stream.on('error', reject);
-    stream.on('end', () => {
-      try {
-        const last = JSON.parse(data.split('\n').filter(Boolean).pop() ?? '{}') as { error?: string };
-        if (last.error) return reject(new Error(last.error));
-      } catch {
-        // unparsable progress output: assume success
-      }
-      resolve();
-    });
-  });
 }
 
 export default async function dockerRoutes(app: FastifyInstance): Promise<void> {
@@ -503,6 +495,104 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const v = await docker.createVolume({ Name: parsed.data.name, Driver: parsed.data.driver ?? 'local' });
     await auditUser(req, u, { action: 'volume.create', resource: 'volume', resourceId: v.Name });
     return v;
+  });
+
+  // Backups: the volume's files as .tar.gz, and restoring such an archive into an existing or a new volume.
+  app.get('/api/volumes/:name/export', async (req, reply) => {
+    const docker = dockerFor(req);
+    const u = requireGlobalManage(req);
+    const { name } = volumeNameParam.parse(req.params);
+    try {
+      await docker.getVolume(name).inspect();
+    } catch {
+      throw notFound('Volume not found');
+    }
+    const users = await activeVolumeUsers(docker, name);
+    if (users.length > 0) {
+      throw conflict(`Stop the containers using this volume before exporting it: ${users.join(', ')}`, 'VOLUME_IN_USE');
+    }
+    let exported: Awaited<ReturnType<typeof exportVolume>>;
+    try {
+      exported = await exportVolume(docker, name);
+    } catch (err) {
+      throw unprocessable(`Could not read the volume: ${asDockerError(err).message ?? String(err)}`);
+    }
+    const { tar, removed } = exported;
+    const gzip = createGzip();
+    tar.on('error', (err) => gzip.destroy(err));
+    // The download ends only once the helper container is gone, so the volume is free again by then
+    // (e.g. for deleting the stack with its data right after the backup).
+    tar.pipe(gzip, { end: false });
+    tar.once('end', () => void removed.then(() => gzip.end()));
+    // Aborted download: stop reading the volume (which also removes the helper container).
+    reply.raw.once('close', () => {
+      if (!tar.readableEnded) tar.destroy();
+    });
+    await auditUser(req, u, { action: 'volume.export', resource: 'volume', resourceId: name });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+    return reply
+      .header('Content-Type', 'application/gzip')
+      .header('Content-Disposition', `attachment; filename="${name}-${stamp}.tar.gz"`)
+      .header('Cache-Control', 'no-store')
+      .send(gzip);
+  });
+
+  // The archive is the raw request body (no size limit: volumes can be large), streamed on to Docker.
+  app.register(async (raw) => {
+    raw.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
+    raw.post('/api/volumes/:name/import', async (req) => {
+      const docker = dockerFor(req);
+      const u = requireGlobalManage(req);
+      const { name } = volumeNameParam.parse(req.params);
+      const { create } = importQuery.parse(req.query);
+      const body = req.body as Readable | undefined;
+      if (!body || typeof body.pipe !== 'function') throw badRequest('Send the archive as the request body');
+
+      let exists = true;
+      try {
+        await docker.getVolume(name).inspect();
+      } catch {
+        exists = false;
+      }
+      if (create && exists) throw conflict(`A volume named ${name} already exists`);
+      if (!create && !exists) throw notFound('Volume not found');
+      // Replacing files under a running container (e.g. a database) can damage its live data.
+      if (!create) {
+        const users = await activeVolumeUsers(docker, name);
+        if (users.length > 0) {
+          throw conflict(
+            `Stop the containers using this volume before restoring into it: ${users.join(', ')}`,
+            'VOLUME_IN_USE'
+          );
+        }
+      }
+      if (create) await docker.createVolume({ Name: name, Driver: 'local' });
+
+      try {
+        await importVolume(docker, name, body);
+      } catch (err) {
+        if (create)
+          await docker
+            .getVolume(name)
+            .remove({ force: true })
+            .catch(() => undefined);
+        const message = asDockerError(err).message ?? String(err);
+        await auditUser(req, u, {
+          action: 'volume.import.failed',
+          resource: 'volume',
+          resourceId: name,
+          detail: { error: message }
+        });
+        throw badRequest(`Could not restore the archive (is it a .tar or .tar.gz?): ${message}`);
+      }
+      await auditUser(req, u, {
+        action: 'volume.import',
+        resource: 'volume',
+        resourceId: name,
+        detail: { created: create }
+      });
+      return { ok: true, created: create };
+    });
   });
 
   app.delete('/api/volumes/:name', async (req) => {

@@ -25,6 +25,8 @@ import { dockerFor, driverForStack } from '../environments/registry';
 import type Docker from 'dockerode';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { removeStackResources } from '../compose/remove';
+import { stackVolumes } from '../compose/volumes';
+import { volumesInManifest } from '../auth/scope';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
 import { latestJobs } from '../db/repos/jobs';
 
@@ -256,6 +258,16 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const containers = await containerStatusesForProject(driverForStack(stack).docker(), name);
     const job = getActiveJob(stack.id);
     return { stack: publicStack(stack, level), containers, deploying: !!job && !job.done };
+  });
+
+  // Found by compose's labels, not through containers: still listed after `down`, when backups are possible.
+  app.get('/api/stacks/:name/volumes', async (req) => {
+    const { user, name, stack } = await stackAccess(req, 'view');
+    const volumes = await stackVolumes(driverForStack(stack).docker(), name, {
+      manifestVolumes: volumesInManifest(stack),
+      showForeignNames: user.role !== 'stack_member'
+    });
+    return { volumes };
   });
 
   app.get('/api/stacks/:name/grants', async (req) => {

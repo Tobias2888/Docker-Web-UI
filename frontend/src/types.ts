@@ -73,6 +73,7 @@ export interface ContainerInspect {
   State: { Status: string; Pid: number; ExitCode: number; Health?: { Status: string } };
   HostConfig: { RestartPolicy?: { Name: string }; Memory?: number };
   NetworkSettings?: { Ports?: Record<string, Array<{ HostIp: string; HostPort: string }> | null> };
+  Mounts?: Array<{ Type: string; Name?: string; Source: string; Destination: string; RW: boolean }>;
 }
 
 export interface ImageSummary {
@@ -174,6 +175,31 @@ export interface StackContainer {
   health: string | null;
   restarting: boolean;
   ports: PortMapping[];
+  /** Missing from servers still running an older backend. */
+  mounts?: ContainerMount[];
+}
+
+/** A volume of a stack, found by compose's labels so it is listed while the stack is down (backend: compose/volumes.ts). */
+export interface StackVolume {
+  name: string;
+  /** Key in the compose file (`pgdata`), if compose created the volume. */
+  key: string | null;
+  external: boolean;
+  driver: string;
+  size: number;
+  containers: Array<{ id: string; name: string; state: string }>;
+  /** Containers that may be writing to it; export and import are refused while there are any. */
+  activeUsers: string[];
+}
+
+/** A volume or host folder mounted into a container (backend: compose/jobs.ts). */
+export interface ContainerMount {
+  type: string;
+  /** Volume name (volumes only). */
+  name: string | null;
+  source: string;
+  destination: string;
+  readOnly: boolean;
 }
 
 export interface DeployJob {

@@ -12,6 +12,8 @@ import {
 } from '../api';
 import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
+import { MountList } from '../mounts';
+import { StackVolumesCard } from '../stackVolumes';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
 import type { ExternalStack, StackContainer } from '../types';
 import {
@@ -227,6 +229,7 @@ export default function ExternalStackDetail() {
                 <th className="pb-2">Image</th>
                 <th className="pb-2">Status</th>
                 <th className="pb-2">Ports</th>
+                <th className="pb-2">Volumes</th>
                 {canManage && <th className="pb-2 text-right">Actions</th>}
               </tr>
             </thead>
@@ -253,6 +256,9 @@ export default function ExternalStackDetail() {
                     </td>
                     <td className="py-2">
                       <PortLinks ports={c.ports} />
+                    </td>
+                    <td className="py-2">
+                      <MountList mounts={c.mounts ?? []} compact />
                     </td>
                     {canManage && (
                       <td className="py-2">
@@ -294,6 +300,12 @@ export default function ExternalStackDetail() {
           </table>
         )}
       </Card>
+
+      <StackVolumesCard
+        url={`/api/external-stacks/${encodeURIComponent(name)}/volumes`}
+        refreshKey={containers.map((c) => `${c.id}:${c.state}`).join(',')}
+        stopHint="Stop the stack to export or import its volumes."
+      />
 
       <Card title="Logs" action={following ? <Badge tone="cyan">streaming</Badge> : undefined}>
         <div className="mb-2">

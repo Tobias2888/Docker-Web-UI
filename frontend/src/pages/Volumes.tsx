@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fmtSize } from '../api';
+import { activeUsers, RestoreModal, VolumeBackupActions } from '../volumeBackup';
 import { confirmDialog } from '../confirm';
 import { usePermissions } from '../auth';
 import {
@@ -39,6 +41,12 @@ export default function Volumes() {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
+  /** "Restore backup" dialog (into a new volume). */
+  const [restoring, setRestoring] = useState(false);
+  // `?volume=<name>`: links from containers and stacks point at one volume.
+  const [searchParams] = useSearchParams();
+  const highlighted = searchParams.get('volume');
+  const highlightRef = useRef<HTMLTableRowElement | null>(null);
 
   const { sortedItems, sort, handleSort } = useSort<VolumeSummary>(volumes, { key: 'CreatedAt', direction: 'desc' });
   const sel = useSelection(
@@ -66,6 +74,12 @@ export default function Volumes() {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (loaded && highlighted) highlightRef.current?.scrollIntoView({ block: 'center' });
+  }, [loaded, highlighted]);
+
+  const runningUsers = (volumeName: string) => activeUsers(containers ?? [], volumeName);
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -132,7 +146,16 @@ export default function Volumes() {
     <div>
       <PageHeader
         title="Volumes"
-        action={canManage ? <Button onClick={() => setOpen(true)}>Create volume</Button> : undefined}
+        action={
+          canManage ? (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => setRestoring(true)}>
+                Restore backup
+              </Button>
+              <Button onClick={() => setOpen(true)}>Create volume</Button>
+            </div>
+          ) : undefined
+        }
       />
       <Card>
         {!loaded ? (
@@ -175,7 +198,10 @@ export default function Volumes() {
                   return (
                     <tr
                       key={v.Name}
-                      className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(v.Name))}`}
+                      ref={v.Name === highlighted ? highlightRef : undefined}
+                      className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(v.Name))} ${
+                        v.Name === highlighted ? 'bg-cyan-500/10' : ''
+                      }`}
                     >
                       {canManage && (
                         <SelectTd
@@ -203,7 +229,12 @@ export default function Volumes() {
                         )}
                       </td>
                       {canManage && (
-                        <td className="py-2 text-right">
+                        <td className="whitespace-nowrap py-2 text-right">
+                          <VolumeBackupActions
+                            name={v.Name}
+                            activeUsers={runningUsers(v.Name)}
+                            onDone={() => void load()}
+                          />
                           <Button
                             variant="ghost"
                             className="text-xs text-rose-400"
@@ -224,6 +255,10 @@ export default function Volumes() {
           </>
         )}
       </Card>
+
+      {restoring && (
+        <RestoreModal target={null} runningUsers={[]} onClose={() => setRestoring(false)} onDone={() => void load()} />
+      )}
 
       <Modal
         open={open}
