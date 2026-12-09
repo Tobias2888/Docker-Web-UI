@@ -161,7 +161,11 @@ export function PullProgress({ layers }: { layers: Layers }) {
       {shown.length > 0 && (
         <div className="mt-2.5 space-y-1">
           {shown.map((l) => {
-            const pct = Math.round(layerFraction(l) * 100);
+            // The row's bar fills cyan with the download, then fills green over it as the layer is extracted.
+            const part = l.current !== null && l.total ? Math.min(1, l.current / l.total) : 0;
+            const idx = ORDER.indexOf(l.phase);
+            const dlPct = l.phase === 'downloading' ? Math.round(part * 100) : idx > 1 ? 100 : 0;
+            const exPct = l.phase === 'extracting' ? Math.round(part * 100) : l.phase === 'done' ? 100 : 0;
             return (
               <div
                 key={l.id}
@@ -171,10 +175,14 @@ export function PullProgress({ layers }: { layers: Layers }) {
                 <span className={l.phase === 'done' ? 'text-emerald-400' : 'text-cyan-300'}>
                   {PHASE_LABEL[l.phase]}
                 </span>
-                <div className="col-span-3 row-start-2 h-1 overflow-hidden rounded-full bg-slate-800 sm:col-span-1 sm:row-start-auto">
+                <div className="relative col-span-3 row-start-2 h-1 overflow-hidden rounded-full bg-slate-800 sm:col-span-1 sm:row-start-auto">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${l.phase === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'}`}
-                    style={{ width: `${pct}%` }}
+                    className="absolute inset-y-0 left-0 rounded-full bg-cyan-500 transition-all duration-300"
+                    style={{ width: `${dlPct}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${exPct}%` }}
                   />
                 </div>
                 <span className="text-right text-slate-500">
