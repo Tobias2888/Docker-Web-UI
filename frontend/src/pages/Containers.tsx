@@ -26,6 +26,7 @@ import {
   useSelection
 } from '../selection';
 import { useSort } from '../hooks/useSort';
+import { UpdateBadge, UpdatesBar, useUpdates } from '../updates';
 import { PortLinks, portsText, toPortMappings } from '../ports';
 import type { ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
 
@@ -57,6 +58,7 @@ export default function Containers() {
   const [live, setLive] = useState<Record<string, LiveContainer>>({});
   const [q, setQ] = useState('');
   const [bulkBusy, setBulkBusy] = useState<BulkAction | null>(null);
+  const updates = useUpdates();
 
   async function load() {
     try {
@@ -195,7 +197,10 @@ export default function Containers() {
       <PageHeader
         title="Containers"
         action={
-          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full sm:w-56" />
+          <div className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
+            <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full sm:w-56" />
+            <UpdatesBar updates={updates} className="sm:justify-end" />
+          </div>
         }
       />
       <Card>
@@ -283,9 +288,12 @@ export default function Containers() {
                         />
                       )}
                       <td className="py-2">
-                        <Link to={`/containers/${c.id}`} className="font-medium text-cyan-300 hover:underline">
-                          {c.name}
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link to={`/containers/${c.id}`} className="font-medium text-cyan-300 hover:underline">
+                            {c.name}
+                          </Link>
+                          <UpdateBadge update={updates.forContainer(c.id)} />
+                        </div>
                         <div className="text-xs text-slate-600">{short(c.id, 18)}</div>
                       </td>
                       <td className="py-2">

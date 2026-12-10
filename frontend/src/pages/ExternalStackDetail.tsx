@@ -16,6 +16,7 @@ import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
 import type { ExternalStack, StackContainer } from '../types';
+import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
 import {
   containerKey,
   containerOp,
@@ -40,6 +41,7 @@ export default function ExternalStackDetail() {
   const setImportOpen = (open: boolean) => setSearchParams(open ? { import: '1' } : {}, { replace: true });
   const [stack, setStack] = useState<ExternalStack | null>(null);
   const [containers, setContainers] = useState<StackContainer[]>([]);
+  const updates = useUpdates();
   const [logLines, setLogLines] = useState<string[]>([]);
   const [following, setFollowing] = useState(false);
   const logStream = useRef<EventSource | null>(null);
@@ -218,6 +220,13 @@ export default function ExternalStackDetail() {
         )}
       </div>
 
+      <UpdatesNotice updates={updates.forProject(stack.name)}>
+        <p className="text-xs sm:max-w-xs">
+          {isAdmin && !stack.self ? 'Import the stack to update it from here, or run' : 'Run'}{' '}
+          <code className="rounded bg-slate-900/60 px-1">docker compose pull && docker compose up -d</code> in its
+          folder on the host.
+        </p>
+      </UpdatesNotice>
       <Card title="Containers">
         {containers.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>
@@ -245,6 +254,7 @@ export default function ExternalStackDetail() {
                       <Link to={`/containers/${c.id}`} className="font-medium text-cyan-300 hover:underline">
                         {c.name}
                       </Link>
+                      <UpdateBadge update={updates.forContainer(c.id)} />
                     </td>
                     <td className="max-w-[240px] truncate py-2 text-slate-400">{c.image}</td>
                     <td className="py-2">

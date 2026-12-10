@@ -4,6 +4,7 @@ import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
+import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
 import { StackBandwidthCard } from '../bandwidth';
 import { ActivityFeed } from './Activity';
 import {
@@ -157,6 +158,7 @@ export default function StackDetail() {
   }
 
   const ops = useOps();
+  const updates = useUpdates();
   const deployOp = ops.get(stackKey(name));
   const acting = isActive(deployOp);
   const anyBusy = acting || containers.some((c) => isActive(ops.get(containerKey(c.id))));
@@ -173,6 +175,7 @@ export default function StackDetail() {
         pullAll,
         onJobStarted: followDeploy,
         onSettled: () => {
+          void updates.reload();
           void loadJobs();
           void loadContainers();
           loadStack({ keepEdits: true }).catch(() => {});
@@ -412,6 +415,19 @@ export default function StackDetail() {
               <TerminalBox lines={deployLines} />
             </Card>
           )}
+          <UpdatesNotice updates={updates.forProject(stack.name)}>
+            {canDeploy ? (
+              <Button
+                onClick={() => run('up', true)}
+                disabled={acting}
+                title="Pull the newest version of every image, then redeploy"
+              >
+                Pull & redeploy
+              </Button>
+            ) : (
+              <span className="text-xs">Someone who may deploy this stack can update it.</span>
+            )}
+          </UpdatesNotice>
           <Card title="Containers">
             {containers.length === 0 ? (
               <p className="text-sm text-slate-500">No containers for this stack.</p>
@@ -430,9 +446,12 @@ export default function StackDetail() {
                   {containers.map((c) => (
                     <tr key={c.id} className="border-b border-slate-800 last:border-0">
                       <td className="py-1.5">
-                        <Link to={`/containers/${c.id}`} className="text-cyan-300 hover:underline">
-                          {c.name}
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link to={`/containers/${c.id}`} className="text-cyan-300 hover:underline">
+                            {c.name}
+                          </Link>
+                          <UpdateBadge update={updates.forContainer(c.id)} />
+                        </div>
                       </td>
                       <td className="py-1.5">
                         {ops.get(containerKey(c.id)) ? (
