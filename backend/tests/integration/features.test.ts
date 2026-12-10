@@ -733,6 +733,107 @@ describe('docker-web-ui integration', () => {
       }
     });
 
+    it('browses and edits the files of a volume', { timeout: 120000 }, async () => {
+      if (!netOk) return;
+      const vol = `uitest-explorer-${process.pid}`;
+      const docker = (...args: string[]) => execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 60000 });
+      const base = `/api/volumes/${vol}/files`;
+      const q = (p: string) => encodeURIComponent(p);
+      const put = (client: Client, query: string, body: string) =>
+        fetch(`${server.url}${base}/content?${query}`, {
+          method: 'PUT',
+          headers: { cookie: client.cookieHeader(), 'content-type': 'application/octet-stream' },
+          body
+        });
+      try {
+        docker('volume', 'create', vol);
+        docker(
+          'run',
+          '--rm',
+          '-v',
+          `${vol}:/d`,
+          ALPINE,
+          'sh',
+          '-c',
+          'mkdir /d/conf && echo a=1 > /d/conf/app.ini && chown -R 1000:1000 /d/conf && chmod 600 /d/conf/app.ini'
+        );
+
+        // A volume's files can hold secrets: only roles that may change volumes see them.
+        await expectStatus(auditor, 'GET', base, 403);
+        await expectStatus(operator, 'GET', '/api/volumes/missing-vol/files', 404);
+
+        const root = await operator.get(base);
+        expect(root.status).toBe(200);
+        expect(root.json.entries).toEqual([expect.objectContaining({ name: 'conf', type: 'dir', uid: 1000 })]);
+        const conf = await operator.get(`${base}?path=conf`);
+        expect(conf.json.entries).toEqual([expect.objectContaining({ name: 'app.ini', type: 'file', size: 4 })]);
+        // `..` cannot leave the volume.
+        expect((await operator.get(`${base}?path=${q('../../etc')}`)).status).toBe(404);
+
+        const read = await fetch(`${server.url}${base}/content?path=${q('conf/app.ini')}`, {
+          headers: { cookie: operator.cookieHeader() }
+        });
+        expect(read.status).toBe(200);
+        expect(await read.text()).toBe('a=1\n');
+        const mtime = read.headers.get('x-file-mtime');
+
+        // Saving keeps owner and permissions; a stale save is refused.
+        expect((await put(operator, `path=${q('conf/app.ini')}&expectMtime=${mtime}`, 'a=2\n')).status).toBe(200);
+        expect(
+          docker(
+            'run',
+            '--rm',
+            '-v',
+            `${vol}:/d`,
+            ALPINE,
+            'sh',
+            '-c',
+            'stat -c %u:%g:%a /d/conf/app.ini && cat /d/conf/app.ini'
+          )
+        ).toBe('1000:1000:600\na=2\n');
+        expect((await put(operator, `path=${q('conf/app.ini')}&expectMtime=1`, 'x')).status).toBe(409);
+        expect((await put(auditor, `path=${q('conf/app.ini')}`, 'x')).status).toBe(403);
+
+        // New file (not over an existing one), folder, rename, delete.
+        expect((await put(operator, `path=${q('conf/new file.txt')}&create=1`, 'hi')).status).toBe(200);
+        expect((await put(operator, `path=${q('conf/new file.txt')}&create=1`, 'hi')).status).toBe(409);
+        await expectStatus(operator, 'POST', `${base}/mkdir`, 200, { path: 'conf/sub' });
+        await expectStatus(operator, 'POST', `${base}/mkdir`, 409, { path: 'conf/sub' });
+        await expectStatus(operator, 'POST', `${base}/move`, 200, {
+          from: 'conf/new file.txt',
+          to: 'conf/sub/renamed.txt'
+        });
+        await expectStatus(operator, 'POST', `${base}/move`, 409, { from: 'conf/app.ini', to: 'conf/sub' });
+        await expectStatus(operator, 'DELETE', `${base}?path=`, 400);
+        await expectStatus(operator, 'DELETE', `${base}?path=conf%2Fsub`, 200);
+        expect(docker('run', '--rm', '-v', `${vol}:/d`, ALPINE, 'sh', '-c', 'cd /d && find . | sort')).toBe(
+          '.\n./conf\n./conf/app.ini\n'
+        );
+
+        // The explorer's helper does not block backups or deleting the volume.
+        const exp = await fetch(`${server.url}/api/volumes/${vol}/export`, {
+          headers: { cookie: operator.cookieHeader() }
+        });
+        expect(exp.status).toBe(200);
+        await exp.arrayBuffer();
+        await operator.get(base);
+        await expectStatus(operator, 'DELETE', `/api/volumes/${vol}`, 200);
+        expect(docker('ps', '-aq', '--filter', 'label=dwui.volume-explorer').trim()).toBe('');
+
+        const log = await admin.get('/api/admin/audit?limit=50');
+        const actions = log.json.entries.map((e: any) => e.action);
+        expect(actions).toEqual(
+          expect.arrayContaining(['volume.file.write', 'volume.file.mkdir', 'volume.file.move', 'volume.file.delete'])
+        );
+      } finally {
+        try {
+          docker('volume', 'rm', '-f', vol);
+        } catch {
+          // already gone
+        }
+      }
+    });
+
     it("lists a stack's volumes also after it is taken down, for backups", { timeout: 180000 }, async () => {
       if (!netOk) return;
       const ext = `uitest-ext-${process.pid}`;

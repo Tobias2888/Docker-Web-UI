@@ -10,6 +10,7 @@ import Containers from './pages/Containers';
 import ContainerDetail from './pages/ContainerDetail';
 import Images from './pages/Images';
 import Volumes from './pages/Volumes';
+import VolumeExplorer from './pages/VolumeExplorer';
 import Networks from './pages/Networks';
 import Registries from './pages/Registries';
 import Webhooks from './pages/Webhooks';
@@ -42,6 +43,7 @@ export default function App() {
             <Route path="/containers/:id" element={<ContainerDetail />} />
             <Route path="/images" element={<Images />} />
             <Route path="/volumes" element={<Volumes />} />
+            <Route path="/volumes/:name/files" element={<VolumeExplorer />} />
             <Route path="/networks" element={<Networks />} />
             <Route path="/system" element={<System />} />
             <Route path="/registries" element={<Registries />} />

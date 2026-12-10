@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fmtSize } from '../api';
 import { activeUsers, RestoreModal, VolumeBackupActions } from '../volumeBackup';
 import { confirmDialog } from '../confirm';
@@ -212,7 +212,19 @@ export default function Volumes() {
                           disabled={bulkBusy}
                         />
                       )}
-                      <td className="py-2 font-medium text-slate-200">{v.Name}</td>
+                      <td className="py-2 font-medium text-slate-200">
+                        {canManage ? (
+                          <Link
+                            to={`/volumes/${encodeURIComponent(v.Name)}/files`}
+                            title="Browse and edit the volume's files"
+                            className="text-cyan-300 hover:underline"
+                          >
+                            {v.Name}
+                          </Link>
+                        ) : (
+                          v.Name
+                        )}
+                      </td>
                       <td className="py-2 text-slate-400">{v.Driver}</td>
                       <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
                       <td className="py-2">
