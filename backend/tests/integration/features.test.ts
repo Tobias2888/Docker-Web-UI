@@ -831,6 +831,9 @@ describe('docker-web-ui integration', () => {
         } catch {
           // already gone
         }
+      }
+    });
+
     it('shows which containers run an older image than their registry has', { timeout: 180000 }, async () => {
       if (!netOk) return;
       const docker = (...args: string[]) => execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 120000 });
@@ -882,6 +885,7 @@ describe('docker-web-ui integration', () => {
         cleanup();
       }
     });
+
     it(
       "limits a container's internet speed, not its LAN traffic, also after a restart",
       { timeout: 600000 },
