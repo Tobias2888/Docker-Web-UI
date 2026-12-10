@@ -882,6 +882,125 @@ describe('docker-web-ui integration', () => {
         cleanup();
       }
     });
+    it(
+      "limits a container's internet speed, not its LAN traffic, also after a restart",
+      { timeout: 600000 },
+      async () => {
+        if (!netOk) return;
+        const CURL = 'curlimages/curl:8.11.1';
+        const docker = (...args: string[]) => execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 180000 });
+        const net = `uitest-bw-net-${process.pid}`;
+        const srv = `uitest-bw-srv-${process.pid}`;
+        const cli = `uitest-bw-cli-${process.pid}`;
+        const cleanup = () => {
+          dockerRm(cli);
+          dockerRm(srv);
+          try {
+            docker('network', 'rm', net);
+          } catch {
+            // already gone
+          }
+        };
+        /** Mbit/s of one transfer run in the client container (curl prints bytes and seconds). */
+        const mbit = (script: string) => {
+          const [bytes, secs] = docker('exec', cli, 'sh', '-c', script).trim().split(' ').map(Number);
+          return (bytes * 8) / secs / 1e6;
+        };
+        const down = () =>
+          mbit(
+            "curl -sf -o /dev/null -w '%{size_download} %{time_total}' 'https://speed.cloudflare.com/__down?bytes=6000000'"
+          );
+        const up = () =>
+          mbit(
+            "head -c 700000 /dev/urandom | curl -sf -o /dev/null -w '%{size_upload} %{time_total}' --data-binary @- https://speed.cloudflare.com/__up"
+          );
+        const lan = () => mbit(`curl -sf -o /dev/null -w '%{size_download} %{time_total}' http://${srv}/big.bin`);
+        const setLimit = (rates: { downMbit: number | null; upMbit: number | null }) =>
+          operator.req('PUT', `/api/containers/${cli}/bandwidth`, rates);
+
+        cleanup();
+        try {
+          docker('pull', '-q', CURL);
+          docker('pull', '-q', 'busybox:1.37');
+          docker('network', 'create', net);
+          docker(
+            'run',
+            '-d',
+            '--name',
+            srv,
+            '--network',
+            net,
+            'busybox:1.37',
+            'sh',
+            '-c',
+            'mkdir /www && head -c 40000000 /dev/zero > /www/big.bin && exec httpd -f -h /www'
+          );
+          docker('run', '-d', '--name', cli, '--network', net, '--entrypoint', 'sleep', CURL, '3600');
+
+          let baseDown: number;
+          let baseUp: number;
+          try {
+            baseDown = down();
+            baseUp = up();
+          } catch {
+            console.warn('[bandwidth] speed test host unreachable: skipping');
+            return;
+          }
+          const baseLan = lan();
+          console.log(
+            `[bandwidth] unlimited: down ${baseDown.toFixed(1)}, up ${baseUp.toFixed(1)}, lan ${baseLan.toFixed(0)} Mbit/s`
+          );
+          // The limits must be well below what the line does, or the test proves nothing.
+          expect(baseDown).toBeGreaterThan(16);
+          expect(baseUp).toBeGreaterThan(2);
+
+          // Only global operators and admins may set limits.
+          expect(
+            (await member.req('PUT', `/api/containers/${cli}/bandwidth`, { downMbit: 8, upMbit: 1 })).status
+          ).not.toBe(200);
+          const set = await setLimit({ downMbit: 8, upMbit: 1 });
+          expect(set.status).toBe(200);
+          expect(set.json.status).toMatchObject({ state: 'applied' });
+          expect(set.json.own).toEqual({ downMbit: 8, upMbit: 1 });
+          // Download is shaped on the host end of the container's veth, so nothing falls back to policing.
+          expect(set.json.status.message).toBe('bandwidth limit applied on: eth0');
+
+          const limDown = down();
+          const limUp = up();
+          const limLan = lan();
+          console.log(
+            `[bandwidth] limited 8/1: down ${limDown.toFixed(1)}, up ${limUp.toFixed(1)}, lan ${limLan.toFixed(0)} Mbit/s`
+          );
+          expect(limDown).toBeLessThan(8 * 1.25);
+          expect(limDown).toBeGreaterThan(8 * 0.3);
+          expect(limUp).toBeLessThan(1 * 1.25);
+          expect(limUp).toBeGreaterThan(1 * 0.3);
+          // Traffic to private addresses (other containers, the LAN) is not limited.
+          expect(limLan).toBeGreaterThan(50);
+
+          // tc settings are lost when a container stops: the app sets them again when it starts.
+          const before = set.json.status.at;
+          docker('restart', '-t', '0', cli);
+          await waitForCondition(async () => {
+            const r = await operator.get(`/api/containers/${cli}/bandwidth`);
+            return r.json.status?.state === 'applied' && r.json.status.at !== before;
+          }, 60000);
+          const againDown = down();
+          console.log(`[bandwidth] after restart: down ${againDown.toFixed(1)} Mbit/s`);
+          expect(againDown).toBeLessThan(8 * 1.25);
+
+          // Removing the limit gives the full speed back.
+          const cleared = await setLimit({ downMbit: null, upMbit: null });
+          expect(cleared.status).toBe(200);
+          expect(cleared.json.own).toBeNull();
+          const freeDown = down();
+          console.log(`[bandwidth] removed: down ${freeDown.toFixed(1)} Mbit/s`);
+          expect(freeDown).toBeGreaterThan(14);
+        } finally {
+          cleanup();
+        }
+      }
+    );
 
     it("lists a stack's volumes also after it is taken down, for backups", { timeout: 180000 }, async () => {
       if (!netOk) return;
