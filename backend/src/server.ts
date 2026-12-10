@@ -4,6 +4,7 @@ import { buildApp } from './app';
 import { initScheduler } from './scheduler';
 import { failInterruptedJobs } from './db/repos/jobs';
 import { startMonitor } from './streaming/monitor';
+import { startUpdateChecks } from './updates/checker';
 import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
@@ -41,6 +42,7 @@ async function main(): Promise<void> {
   if (interrupted) console.warn(`[server] marked ${interrupted} interrupted deploy(s) as failed`);
   await initScheduler();
   startMonitor();
+  startUpdateChecks();
   setInterval(
     () => {
       void pruneExpiredSessions().catch(() => {});

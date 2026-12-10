@@ -70,6 +70,7 @@ services:
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
       WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+      UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
@@ -148,6 +149,9 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 
 # Only send outgoing webhooks to public addresses (by default LAN targets like ntfy are allowed).
 # WEBHOOK_BLOCK_PRIVATE=false
+
+# Hours between checks for newer container images in their registries (0 = only when asked).
+# UPDATE_CHECK_HOURS=6
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300
