@@ -15,6 +15,8 @@ export type Config = {
   publicHost: string | null;
   /** Audit log entries older than this are deleted daily; 0 keeps them forever. */
   auditRetentionDays: number;
+  /** Hours between automatic checks for newer container images; 0 = only when asked. */
+  updateCheckHours: number;
   /** API requests one client IP may make per minute. */
   rateLimitPerMinute: number;
   dockerSocket: string;
@@ -54,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicHost: env.PUBLIC_HOST?.trim() || null,
     auditRetentionDays: int(env.AUDIT_RETENTION_DAYS, 365),
     rateLimitPerMinute: int(env.RATE_LIMIT_PER_MINUTE, 300),
+    updateCheckHours: Math.max(0, int(env.UPDATE_CHECK_HOURS, 6)),
     dockerSocket:
       env.DOCKER_SOCKET ||
       (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),

@@ -831,6 +831,55 @@ describe('docker-web-ui integration', () => {
         } catch {
           // already gone
         }
+    it('shows which containers run an older image than their registry has', { timeout: 180000 }, async () => {
+      if (!netOk) return;
+      const docker = (...args: string[]) => execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 120000 });
+      const fresh = `uitest-upd-fresh-${process.pid}`;
+      const stale = `uitest-upd-stale-${process.pid}`;
+      const local = `uitest-upd-local-${process.pid}`;
+      const cleanup = () => {
+        for (const c of [fresh, stale, local]) dockerRm(c);
+        for (const i of ['alpine:3.20', `uitest-local-img:${process.pid}`]) {
+          try {
+            docker('rmi', '-f', i);
+          } catch {
+            // not there
+          }
+        }
+      };
+      cleanup();
+      try {
+        docker('pull', '-q', 'alpine:3.18');
+        docker('pull', '-q', 'alpine:3.20');
+        docker('create', '--name', fresh, 'alpine:3.20', 'true');
+        // Pulled but not recreated: the container was made when alpine:3.20 still was an older image.
+        docker('tag', 'alpine:3.18', 'alpine:3.20');
+        docker('create', '--name', stale, 'alpine:3.20', 'true');
+        docker('pull', '-q', 'alpine:3.20');
+        // Built locally: no registry to compare with.
+        execFileSync(dockerPath(), ['build', '-q', '-t', `uitest-local-img:${process.pid}`, '-'], {
+          input: 'FROM alpine:3.18\nLABEL uitest=1\n',
+          timeout: 120000
+        });
+        docker('create', '--name', local, `uitest-local-img:${process.pid}`, 'true');
+
+        const before = await operator.get('/api/updates');
+        expect(before.status).toBe(200);
+        const res = await operator.post('/api/updates/check');
+        expect(res.status).toBe(200);
+        expect(res.json.checkedAt).toBeTruthy();
+        const byName = (n: string) => res.json.containers.find((c: any) => c.name === n);
+        expect(byName(fresh)).toMatchObject({ status: 'up_to_date', image: 'alpine:3.20' });
+        expect(byName(stale)).toMatchObject({ status: 'update_available', image: 'alpine:3.20' });
+        expect(byName(local)).toMatchObject({ status: 'unknown' });
+        expect(byName(local).reason).toContain('built locally');
+
+        // Members only see containers of stacks they have a grant on.
+        const mine = await member.get('/api/updates');
+        expect(mine.status).toBe(200);
+        expect(mine.json.containers.some((c: any) => c.name === stale)).toBe(false);
+      } finally {
+        cleanup();
       }
     });
 

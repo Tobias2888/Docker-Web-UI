@@ -17,6 +17,7 @@ import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
 import dockerRoutes from './routes/docker';
 import volumeFileRoutes from './routes/volumeFiles';
+import updateRoutes from './routes/updates';
 import bandwidthRoutes from './routes/bandwidth';
 import environmentRoutes from './routes/environments';
 import stackRoutes from './routes/stacks';
@@ -156,6 +157,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(environmentRoutes);
   await app.register(dockerRoutes);
   await app.register(volumeFileRoutes);
+  await app.register(updateRoutes);
   await app.register(bandwidthRoutes);
   await app.register(stackRoutes);
   await app.register(externalStackRoutes);
