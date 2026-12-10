@@ -189,18 +189,21 @@ export default function VolumeExplorer() {
 
       <Card
         title={
-          <nav className="flex flex-wrap items-center gap-1 font-mono text-xs font-normal" aria-label="Path">
-            <button className="text-cyan-300 hover:underline" onClick={() => go('')}>
+          <nav
+            className="flex min-w-0 flex-wrap items-center gap-x-1 font-mono text-xs font-normal break-all"
+            aria-label="Path"
+          >
+            <button className="py-1 text-left text-cyan-300 hover:underline" onClick={() => go('')}>
               {volume}
             </button>
             {crumbs.map((c, i) => (
-              <span key={i} className="flex items-center gap-1">
+              <span key={i} className="flex min-w-0 items-center gap-1">
                 <span className="text-slate-600">/</span>
                 {i === crumbs.length - 1 ? (
-                  <span className="text-slate-200">{c}</span>
+                  <span className="py-1 text-slate-200">{c}</span>
                 ) : (
                   <button
-                    className="text-cyan-300 hover:underline"
+                    className="py-1 text-left text-cyan-300 hover:underline"
                     onClick={() => go(crumbs.slice(0, i + 1).join('/'))}
                   >
                     {c}
@@ -211,7 +214,7 @@ export default function VolumeExplorer() {
           </nav>
         }
         action={
-          <div className="flex flex-wrap gap-2">
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
             <Button variant="ghost" className="text-xs" onClick={() => void load()} disabled={loading}>
               Refresh
             </Button>
@@ -270,7 +273,7 @@ export default function VolumeExplorer() {
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                   <th className="pb-2">Name</th>
-                  <th className="pb-2">Size</th>
+                  <th className="hidden pb-2 sm:table-cell">Size</th>
                   <th className="hidden pb-2 md:table-cell">Modified</th>
                   <th className="hidden pb-2 lg:table-cell">Permissions</th>
                   <th className="pb-2 text-right">Actions</th>
@@ -280,7 +283,10 @@ export default function VolumeExplorer() {
                 {dir && (
                   <tr className="border-t border-slate-800">
                     <td className="py-2" colSpan={5}>
-                      <button className="font-mono text-cyan-300 hover:underline" onClick={() => go(parentOf(dir))}>
+                      <button
+                        className="w-full py-1 text-left font-mono text-cyan-300 hover:underline"
+                        onClick={() => go(parentOf(dir))}
+                      >
                         ..
                       </button>
                     </td>
@@ -289,31 +295,41 @@ export default function VolumeExplorer() {
                 {entries.length === 0 && (
                   <tr className="border-t border-slate-800">
                     <td className="py-4 text-slate-500" colSpan={5}>
-                      This folder is empty. Drop files here to upload them.
+                      This folder is empty. Upload files, or drop them here.
                     </td>
                   </tr>
                 )}
                 {entries.map((e) => (
                   <tr key={e.name} className="border-t border-slate-800">
-                    <td className="max-w-0 truncate py-2 font-mono sm:max-w-md" title={e.name}>
+                    <td className="w-full max-w-0 py-2 font-mono" title={e.name}>
                       {e.type === 'dir' ? (
-                        <button className="text-cyan-300 hover:underline" onClick={() => go(join(dir, e.name))}>
+                        <button
+                          className="block w-full truncate py-0.5 text-left text-cyan-300 hover:underline"
+                          onClick={() => go(join(dir, e.name))}
+                        >
                           📁 {e.name}/
                         </button>
                       ) : e.type === 'file' ? (
-                        <button className="text-slate-200 hover:underline" onClick={() => setEditing(e)}>
+                        <button
+                          className="block w-full truncate py-0.5 text-left text-slate-200 hover:underline"
+                          onClick={() => setEditing(e)}
+                        >
                           📄 {e.name}
                         </button>
                       ) : (
                         <span
-                          className="text-slate-400"
+                          className="block truncate py-0.5 text-slate-400"
                           title={e.type === 'symlink' ? 'Symbolic link' : 'Special file'}
                         >
                           {e.type === 'symlink' ? '🔗' : '⚙️'} {e.name}
                         </span>
                       )}
+                      <div className="truncate font-sans text-xs text-slate-500 sm:hidden">
+                        {e.type === 'file' ? `${fmtSize(e.size)} · ` : ''}
+                        {fmtMtime(e.mtime)}
+                      </div>
                     </td>
-                    <td className="whitespace-nowrap py-2 text-slate-500">
+                    <td className="hidden whitespace-nowrap py-2 text-slate-500 sm:table-cell">
                       {e.type === 'file' ? fmtSize(e.size) : '—'}
                     </td>
                     <td className="hidden whitespace-nowrap py-2 text-slate-500 md:table-cell">{fmtMtime(e.mtime)}</td>
@@ -325,7 +341,7 @@ export default function VolumeExplorer() {
                         <a
                           href={envUrl(filesUrl(volume, '/content', { path: join(dir, e.name), download: 1 }))}
                           download
-                          className="whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:px-2 sm:py-1"
+                          className="hidden whitespace-nowrap rounded px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:inline"
                         >
                           Download
                         </a>
@@ -560,7 +576,7 @@ function FileEditor({
               void save();
             }
           }}
-          className="h-[60vh] resize-y whitespace-pre"
+          className="h-[60dvh] resize-y whitespace-pre"
           wrap="off"
         />
       )}
