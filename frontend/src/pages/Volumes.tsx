@@ -212,7 +212,19 @@ export default function Volumes() {
                           disabled={bulkBusy}
                         />
                       )}
-                      <td className="py-2 font-medium text-slate-200">{v.Name}</td>
+                      <td className="py-2 font-medium text-slate-200">
+                        {canManage ? (
+                          <Link
+                            to={`/volumes/${encodeURIComponent(v.Name)}/files`}
+                            title="Browse and edit the volume's files"
+                            className="text-cyan-300 hover:underline"
+                          >
+                            {v.Name}
+                          </Link>
+                        ) : (
+                          v.Name
+                        )}
+                      </td>
                       <td className="py-2 text-slate-400">{v.Driver}</td>
                       <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
                       <td className="py-2">
@@ -230,13 +242,6 @@ export default function Volumes() {
                       </td>
                       {canManage && (
                         <td className="whitespace-nowrap py-2 text-right">
-                          <Link
-                            to={`/volumes/${encodeURIComponent(v.Name)}/files`}
-                            title="Browse and edit the volume's files"
-                            className="inline-flex items-center rounded-md px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 sm:py-1.5"
-                          >
-                            Files
-                          </Link>
                           <VolumeBackupActions
                             name={v.Name}
                             activeUsers={runningUsers(v.Name)}
