@@ -1,13 +1,14 @@
 /**
  * Applies bandwidth limits to containers. tc settings live in the container's network namespace and are lost
  * whenever it stops, so limits are stored in the database and applied again on every start (see the monitor).
- * The work is done by a short-lived helper container that joins the target's network namespace with
- * NET_ADMIN; it goes through the host's Engine API, so local and SSH environments behave the same.
+ * The work is done by short-lived helper containers with NET_ADMIN, one in the target's network namespace
+ * (upload) and one in the host's (download, on the host end of the target's veth pairs; see script.ts). They
+ * go through the host's Engine API, so local and SSH environments behave the same.
  */
 import type Docker from 'dockerode';
 import type { EnvironmentDriver } from '../environments/types';
 import { getLimit, listForEnv, type Rates } from '../db/repos/bandwidth';
-import { buildTcScript } from './script';
+import { buildContainerScript, buildHostScript, buildPoliceScript, parseIfaces, unshaped } from './script';
 import { tarFiles } from './tar';
 
 export const HELPER_IMAGE = 'dwui-nettools:1';
@@ -97,17 +98,29 @@ async function ensureHelperImage(driver: EnvironmentDriver): Promise<void> {
   await build;
 }
 
-/** Runs the tc script in the container's network namespace; resolves with the helper's output. */
-async function runHelper(driver: EnvironmentDriver, containerId: string, script: string): Promise<string> {
+/**
+ * Runs a tc script in the container's network namespace, or with `host` in the host's; resolves with the
+ * helper's output.
+ */
+async function runHelper(
+  driver: EnvironmentDriver,
+  containerId: string,
+  script: string,
+  where: 'container' | 'host' = 'container'
+): Promise<string> {
   await ensureHelperImage(driver);
   const docker = driver.docker();
   const helper = await docker.createContainer({
     Image: HELPER_IMAGE,
-    name: `dwui-nettools-${containerId.slice(0, 12)}-${Date.now().toString(36)}`,
+    name: `dwui-nettools-${containerId.slice(0, 12)}-${where}-${Date.now().toString(36)}`,
     Cmd: ['sh', '-c', script],
     Tty: true,
     Labels: { [HELPER_LABEL]: 'nettools' },
-    HostConfig: { NetworkMode: `container:${containerId}`, CapAdd: ['NET_ADMIN'], AutoRemove: false }
+    HostConfig: {
+      NetworkMode: where === 'host' ? 'host' : `container:${containerId}`,
+      CapAdd: ['NET_ADMIN'],
+      AutoRemove: false
+    }
   });
   try {
     await helper.start();
@@ -122,6 +135,30 @@ async function runHelper(driver: EnvironmentDriver, containerId: string, script:
   } finally {
     await helper.remove({ force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Upload in the container's namespace; download on the host's end of its veth pairs, falling back to policing
+ * in the container for interfaces without one (or when the host's namespace cannot be changed, e.g. rootless).
+ */
+async function applyRates(driver: EnvironmentDriver, containerId: string, rates: Rates): Promise<string> {
+  const ifaces = parseIfaces(await runHelper(driver, containerId, buildContainerScript(rates.upKbit)));
+  if (ifaces.length === 0) return 'the container has no network interfaces to limit';
+  let fallback = new Set(ifaces.map((i) => i.ifindex));
+  let hostNote = '';
+  try {
+    fallback = unshaped(await runHelper(driver, containerId, buildHostScript(rates.downKbit, ifaces), 'host'));
+  } catch (err) {
+    hostNote = ` (could not shape on the host: ${(err as Error).message})`;
+  }
+  const names = ifaces.map((i) => i.name);
+  if (rates.downKbit === null && rates.upKbit === null) return 'bandwidth limit removed';
+  const policed = ifaces.filter((i) => fallback.has(i.ifindex)).map((i) => i.name);
+  if (rates.downKbit !== null && policed.length > 0) {
+    await runHelper(driver, containerId, buildPoliceScript(rates.downKbit, policed));
+  }
+  const how = policed.length > 0 && rates.downKbit !== null ? `; download policed on ${policed.join(', ')}` : '';
+  return `bandwidth limit applied on: ${names.join(', ')}${how}${hostNote}`;
 }
 
 function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -171,7 +208,7 @@ export function applyToContainer(
       return limit ? set('skipped', 'not running: the limit is applied when it starts') : null;
     }
     try {
-      const out = await runHelper(driver, info.Id, buildTcScript(limit ?? { downKbit: null, upKbit: null }));
+      const out = await applyRates(driver, info.Id, limit ?? { downKbit: null, upKbit: null });
       if (!limit) {
         statuses.delete(key);
         return { state: 'removed', message: out, at: new Date().toISOString() };

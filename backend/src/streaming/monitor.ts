@@ -118,17 +118,20 @@ async function reconcile(driver: EnvironmentDriver) {
 interface DockerEvent {
   Type?: string;
   Action?: string;
+  Actor?: { ID?: string };
+  /** Removed from the API in Docker 29; older engines still send it. */
   id?: string;
 }
 
 function handleEvent(driver: EnvironmentDriver, e: DockerEvent): void {
   if (e.Type !== 'container') return;
-  if (e.Action === 'start' && e.id) {
-    onContainerStart(driver, e.id).catch((err) => console.error('[bandwidth] apply failed', err));
+  const id = e.Actor?.ID ?? e.id;
+  if (e.Action === 'start' && id) {
+    onContainerStart(driver, id).catch((err) => console.error('[bandwidth] apply failed', err));
   }
   hub.broadcast({
     type: 'event',
-    data: { kind: e.Type, action: e.Action, id: e.id ? e.id.slice(0, 12) : '', env: driver.id }
+    data: { kind: e.Type, action: e.Action, id: id ? id.slice(0, 12) : '', env: driver.id }
   });
 }
 
