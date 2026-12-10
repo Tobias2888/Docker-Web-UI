@@ -17,7 +17,60 @@ function parseField(v: string): number | null | 'invalid' {
   return Number.isFinite(n) && n > 0 ? n : 'invalid';
 }
 
-/** Download / upload inputs with Save and Remove. Empty means unlimited. */
+/** The download / upload inputs; empty means unlimited. */
+function RatesFields({
+  down,
+  up,
+  onDown,
+  onUp,
+  disabled
+}: {
+  down: string;
+  up: string;
+  onDown: (v: string) => void;
+  onUp: (v: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <>
+      <Field label="Download (Mbit/s)">
+        <Input
+          inputMode="decimal"
+          value={down}
+          onChange={(e) => onDown(e.target.value)}
+          placeholder="unlimited"
+          disabled={disabled}
+          className="w-36"
+        />
+      </Field>
+      <Field label="Upload (Mbit/s)">
+        <Input
+          inputMode="decimal"
+          value={up}
+          onChange={(e) => onUp(e.target.value)}
+          placeholder="unlimited"
+          disabled={disabled}
+          className="w-36"
+        />
+      </Field>
+    </>
+  );
+}
+
+const INVALID_MESSAGE = 'Enter a positive number of Mbit/s, or leave the field empty for unlimited';
+
+/** The fields as rates, or null (after saying why) if one is not a number. */
+function parseRates(down: string, up: string): BandwidthRates | null {
+  const d = parseField(down);
+  const u = parseField(up);
+  if (d === 'invalid' || u === 'invalid') {
+    toast(INVALID_MESSAGE, 'error');
+    return null;
+  }
+  return { downMbit: d, upMbit: u };
+}
+
+/** Download / upload inputs with Save and Remove, for a page with no other save button. */
 function RatesForm({
   initial,
   canManage,
@@ -49,37 +102,13 @@ function RatesForm({
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const d = parseField(down);
-    const u = parseField(up);
-    if (d === 'invalid' || u === 'invalid') {
-      toast('Enter a positive number of Mbit/s, or leave the field empty for unlimited', 'error');
-      return;
-    }
-    void save({ downMbit: d, upMbit: u });
+    const rates = parseRates(down, up);
+    if (rates) void save(rates);
   }
 
   return (
     <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
-      <Field label="Download (Mbit/s)">
-        <Input
-          inputMode="decimal"
-          value={down}
-          onChange={(e) => setDown(e.target.value)}
-          placeholder="unlimited"
-          disabled={!canManage}
-          className="w-36"
-        />
-      </Field>
-      <Field label="Upload (Mbit/s)">
-        <Input
-          inputMode="decimal"
-          value={up}
-          onChange={(e) => setUp(e.target.value)}
-          placeholder="unlimited"
-          disabled={!canManage}
-          className="w-36"
-        />
-      </Field>
+      <RatesFields down={down} up={up} onDown={setDown} onUp={setUp} disabled={!canManage} />
       {canManage && (
         <div className="flex gap-2">
           <Button type="submit" loading={busy}>
@@ -153,33 +182,71 @@ export function ContainerBandwidthCard({ id, canManage }: { id: string; canManag
   );
 }
 
-export function StackBandwidthCard({ name, canManage }: { name: string; canManage: boolean }) {
+/**
+ * A stack's default limit, edited as part of its "Compose & env" page: the page's one Save button saves it
+ * along with the compose file and .env (see `save`).
+ */
+export function useStackBandwidth(name: string) {
   const [info, setInfo] = useState<StackBandwidth | null>(null);
+  const [down, setDown] = useState('');
+  const [up, setUp] = useState('');
 
   useEffect(() => {
     api
       .get<StackBandwidth>(`/api/stacks/${name}/bandwidth`)
-      .then(setInfo)
+      .then((next) => {
+        setInfo(next);
+        setDown(toField(next.limit?.downMbit));
+        setUp(toField(next.limit?.upMbit));
+      })
       .catch((e) => toast(errorMessage(e), 'error'));
   }, [name]);
 
-  async function save(rates: BandwidthRates) {
-    setInfo(await api.put<StackBandwidth>(`/api/stacks/${name}/bandwidth`, rates));
-    toast(
-      rates.downMbit === null && rates.upMbit === null ? 'Default limit removed' : 'Default limit saved and applied',
-      'success'
-    );
-  }
+  const dirty = !!info && (down.trim() !== toField(info.limit?.downMbit) || up.trim() !== toField(info.limit?.upMbit));
 
+  return {
+    info,
+    down,
+    up,
+    setDown,
+    setUp,
+    dirty,
+    /** Whether the fields hold valid numbers (says why not). */
+    validate: () => !dirty || parseRates(down, up) !== null,
+    /** Saves the limit if it changed; throws if that fails. */
+    async save(): Promise<void> {
+      if (!dirty) return;
+      const rates = parseRates(down, up);
+      if (!rates) throw new Error(INVALID_MESSAGE);
+      const next = await api.put<StackBandwidth>(`/api/stacks/${name}/bandwidth`, rates);
+      setInfo(next);
+      setDown(toField(next.limit?.downMbit));
+      setUp(toField(next.limit?.upMbit));
+    }
+  };
+}
+
+export type StackBandwidthState = ReturnType<typeof useStackBandwidth>;
+
+export function StackBandwidthCard({ state, canManage }: { state: StackBandwidthState; canManage: boolean }) {
   return (
     <Card title="Default bandwidth limit (per container)">
-      {!info ? (
+      {!state.info ? (
         <Spinner />
       ) : (
         <div className="space-y-3 text-sm">
-          <RatesForm initial={info.limit} canManage={canManage} onSave={save} />
+          <div className="flex flex-wrap items-end gap-3">
+            <RatesFields
+              down={state.down}
+              up={state.up}
+              onDown={state.setDown}
+              onUp={state.setUp}
+              disabled={!canManage}
+            />
+          </div>
           <p className="text-xs text-slate-500">
-            Applies to each container of this stack that has no limit of its own. {HINT}
+            Applies to each container of this stack that has no limit of its own. Leave both fields empty for no limit.{' '}
+            {HINT}
           </p>
         </div>
       )}
