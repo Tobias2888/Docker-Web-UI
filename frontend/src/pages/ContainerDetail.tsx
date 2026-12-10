@@ -9,12 +9,14 @@ import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import type { ContainerInspect } from '../types';
 import { ContainerBandwidthCard } from '../bandwidth';
+import { UpdatesNotice, useUpdates } from '../updates';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
   const { canManage, isAdmin } = usePermissions();
   const [insp, setInsp] = useState<ContainerInspect | null>(null);
   const { lines, connected } = useContainerLogs(id);
+  const updates = useUpdates();
 
   async function load() {
     try {
@@ -89,6 +91,20 @@ export default function ContainerDetail() {
           <OpInline op={op} />
         </Card>
       )}
+
+      {(() => {
+        const update = updates.forContainer(id);
+        if (update?.status !== 'update_available') return null;
+        return (
+          <UpdatesNotice updates={[update]}>
+            <p className="text-xs sm:max-w-xs">
+              {update.project
+                ? `Pull & redeploy its stack ${update.project} to update it.`
+                : 'Pull the image and recreate the container with it.'}
+            </p>
+          </UpdatesNotice>
+        );
+      })()}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">

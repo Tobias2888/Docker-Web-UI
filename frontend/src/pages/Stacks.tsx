@@ -4,6 +4,7 @@ import { api, errorMessage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
 import type { ExternalStack, StackSummary } from '../types';
+import { StackUpdatesBadge, UpdatesBar, useUpdates } from '../updates';
 import {
   Badge,
   Button,
@@ -26,6 +27,7 @@ export default function Stacks() {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const ops = useOps();
+  const updates = useUpdates();
 
   async function load() {
     try {
@@ -71,7 +73,12 @@ export default function Stacks() {
       <PageHeader
         title="Stacks"
         desc="Compose-based application stacks"
-        action={canCreate ? <Button onClick={() => setCreateOpen(true)}>Create stack</Button> : undefined}
+        action={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+            <UpdatesBar updates={updates} />
+            {canCreate && <Button onClick={() => setCreateOpen(true)}>Create stack</Button>}
+          </div>
+        }
       />
       {loading ? (
         <Spinner label="Loading…" />
@@ -100,7 +107,10 @@ export default function Stacks() {
                 >
                   {s.name}
                 </Link>
-                <RunningBadge running={s.running} total={s.containers} />
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  <StackUpdatesBadge updates={updates.forProject(s.name)} />
+                  <RunningBadge running={s.running} total={s.containers} />
+                </div>
               </div>
               <div className="mb-3 flex flex-wrap gap-1.5 text-xs text-slate-500">
                 {s.trusted && <Badge tone="violet">trusted</Badge>}
@@ -132,6 +142,29 @@ export default function Stacks() {
                     Deploy
                   </Button>
                 )}
+                {(s.level === 'deploy' || s.level === 'manage') &&
+                  s.has_manifest &&
+                  updates.forProject(s.name).length > 0 && (
+                    <Button
+                      variant="secondary"
+                      className="text-xs"
+                      title="Pull the newest version of every image, then redeploy"
+                      disabled={isActive(ops.get(stackKey(s.name)))}
+                      onClick={() =>
+                        void ops.run(
+                          stackDeployOp(s.name, 'up', {
+                            pullAll: true,
+                            onSettled: () => {
+                              void load();
+                              void updates.reload();
+                            }
+                          })
+                        )
+                      }
+                    >
+                      Update
+                    </Button>
+                  )}
                 <OpInline op={ops.get(stackKey(s.name))} className="ml-auto max-w-[12rem]" />
               </div>
             </Card>
@@ -158,6 +191,7 @@ export default function Stacks() {
                     {s.name}
                   </Link>
                   <div className="flex flex-wrap gap-1.5">
+                    <StackUpdatesBadge updates={updates.forProject(s.name)} />
                     {s.self && <Badge tone="violet">this app</Badge>}
                     <Badge tone="amber">limited</Badge>
                     <Badge tone={s.running === 0 ? 'rose' : s.running === s.containers ? 'green' : 'amber'}>

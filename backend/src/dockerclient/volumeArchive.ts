@@ -60,7 +60,8 @@ export async function activeVolumeUsers(docker: Docker, volume: string): Promise
     filters: JSON.stringify({ volume: [volume], status: ACTIVE_STATES })
   });
   // The `volume` filter also matches a mount *destination* of that name: keep real uses of the volume.
-  return containers.filter((c) => usesVolume(c, volume)).map(containerLabel);
+  // The volume explorer's own helper does not count: it only acts when asked to.
+  return containers.filter((c) => usesVolume(c, volume) && !c.Labels?.['dwui.volume-explorer']).map(containerLabel);
 }
 
 const removeQuietly = (c: Docker.Container) => c.remove({ force: true, v: false }).catch(() => undefined);

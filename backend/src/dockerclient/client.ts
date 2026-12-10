@@ -77,6 +77,8 @@ export async function registryAuthFor(
 }
 
 export function hostOfImage(imageRef: string): string {
+  // Without a `/` there is no registry part: in `nginx:1.25` the colon starts the tag.
+  if (!imageRef.includes('/')) return 'docker.io';
   const first = imageRef.split('/')[0];
   if (first.includes('.') || first.includes(':') || first === 'localhost') return first;
   return 'docker.io';

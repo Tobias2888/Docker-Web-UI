@@ -4,10 +4,12 @@ import { buildApp } from './app';
 import { initScheduler } from './scheduler';
 import { failInterruptedJobs } from './db/repos/jobs';
 import { startMonitor } from './streaming/monitor';
+import { startUpdateChecks } from './updates/checker';
 import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
 import { pruneAudit } from './audit';
+import { releaseAllExplorers } from './dockerclient/volumeExplorer';
 
 const RETRY_MS = 2000;
 const MAX_ATTEMPTS = 60;
@@ -41,6 +43,7 @@ async function main(): Promise<void> {
   if (interrupted) console.warn(`[server] marked ${interrupted} interrupted deploy(s) as failed`);
   await initScheduler();
   startMonitor();
+  startUpdateChecks();
   setInterval(
     () => {
       void pruneExpiredSessions().catch(() => {});
@@ -57,6 +60,7 @@ async function main(): Promise<void> {
   console.log(`[server] listening on :${config.port} (${config.nodeEnv})`);
 
   const shutdown = async () => {
+    await releaseAllExplorers().catch(() => {});
     await app.close().catch(() => {});
     process.exit(0);
   };

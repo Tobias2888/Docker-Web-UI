@@ -4,7 +4,8 @@ import { confirmDialog } from '../confirm';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
-import { StackBandwidthCard } from '../bandwidth';
+import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
+import { StackBandwidthCard, useStackBandwidth } from '../bandwidth';
 import { ActivityFeed } from './Activity';
 import {
   api,
@@ -78,6 +79,9 @@ export default function StackDetail() {
   const tab = (searchParams.get('tab') as Tab | null) ?? 'overview';
   const setTab = (t: Tab) => setSearchParams(t === 'overview' ? {} : { tab: t }, { replace: true });
   // Reloads (e.g. after a deploy) must not overwrite edits that are not saved yet.
+  const bandwidth = useStackBandwidth(name);
+  /** Unsaved changes anywhere on the "Compose & env" tab. */
+  const configDirty = dirty || bandwidth.dirty;
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
 
@@ -135,13 +139,18 @@ export default function StackDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload everything when the stack changes
   }, [name]);
 
+  /** Saves everything changed on the "Compose & env" tab: compose file, .env and bandwidth limit. */
   async function saveManifest(): Promise<boolean> {
+    if (!bandwidth.validate()) return false;
     setSaving(true);
     try {
-      await api.put(`/api/stacks/${name}/manifest`, { yaml });
-      await api.put(`/api/stacks/${name}/env`, { env });
+      if (dirty) {
+        await api.put(`/api/stacks/${name}/manifest`, { yaml });
+        await api.put(`/api/stacks/${name}/env`, { env });
+      }
+      await bandwidth.save();
       toast('Saved', 'success');
-      await loadStack();
+      if (dirty) await loadStack();
       return true;
     } catch (e) {
       toast(errorMessage(e), 'error');
@@ -152,11 +161,12 @@ export default function StackDetail() {
   }
 
   async function saveAndDeploy() {
-    if (dirty && !(await saveManifest())) return;
+    if (configDirty && !(await saveManifest())) return;
     run('up');
   }
 
   const ops = useOps();
+  const updates = useUpdates();
   const deployOp = ops.get(stackKey(name));
   const acting = isActive(deployOp);
   const anyBusy = acting || containers.some((c) => isActive(ops.get(containerKey(c.id))));
@@ -173,6 +183,7 @@ export default function StackDetail() {
         pullAll,
         onJobStarted: followDeploy,
         onSettled: () => {
+          void updates.reload();
           void loadJobs();
           void loadContainers();
           loadStack({ keepEdits: true }).catch(() => {});
@@ -325,7 +336,7 @@ export default function StackDetail() {
   const tabs: Array<{ id: Tab; label: string; show: boolean; dot?: boolean }> = [
     { id: 'overview', label: 'Overview', show: true },
     { id: 'logs', label: 'Logs', show: true },
-    { id: 'config', label: 'Compose & env', show: canManage, dot: dirty },
+    { id: 'config', label: 'Compose & env', show: canManage, dot: configDirty },
     { id: 'settings', label: 'Settings & access', show: isAdmin }
   ];
   const activityFilter = { resource: 'stack', resourceId: stack.name };
@@ -412,6 +423,19 @@ export default function StackDetail() {
               <TerminalBox lines={deployLines} />
             </Card>
           )}
+          <UpdatesNotice updates={updates.forProject(stack.name)}>
+            {canDeploy ? (
+              <Button
+                onClick={() => run('up', true)}
+                disabled={acting}
+                title="Pull the newest version of every image, then redeploy"
+              >
+                Pull & redeploy
+              </Button>
+            ) : (
+              <span className="text-xs">Someone who may deploy this stack can update it.</span>
+            )}
+          </UpdatesNotice>
           <Card title="Containers">
             {containers.length === 0 ? (
               <p className="text-sm text-slate-500">No containers for this stack.</p>
@@ -430,9 +454,12 @@ export default function StackDetail() {
                   {containers.map((c) => (
                     <tr key={c.id} className="border-b border-slate-800 last:border-0">
                       <td className="py-1.5">
-                        <Link to={`/containers/${c.id}`} className="text-cyan-300 hover:underline">
-                          {c.name}
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link to={`/containers/${c.id}`} className="text-cyan-300 hover:underline">
+                            {c.name}
+                          </Link>
+                          <UpdateBadge update={updates.forContainer(c.id)} />
+                        </div>
                       </td>
                       <td className="py-1.5">
                         {ops.get(containerKey(c.id)) ? (
@@ -546,12 +573,12 @@ export default function StackDetail() {
               />
             </Card>
           </div>
-          <StackBandwidthCard name={stack.name} canManage={canManage} />
+          <StackBandwidthCard state={bandwidth} canManage={canManage} />
           <div className="sticky bottom-0 flex items-center justify-end gap-3 rounded-lg border border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
-            <span className={`mr-auto text-xs ${dirty ? 'text-amber-300' : 'text-slate-500'}`}>
-              {dirty ? 'Unsaved changes' : 'All changes saved'}
+            <span className={`mr-auto text-xs ${configDirty ? 'text-amber-300' : 'text-slate-500'}`}>
+              {configDirty ? 'Unsaved changes' : 'All changes saved'}
             </span>
-            <Button variant="secondary" onClick={() => void saveManifest()} loading={saving} disabled={!dirty}>
+            <Button variant="secondary" onClick={() => void saveManifest()} loading={saving} disabled={!configDirty}>
               Save
             </Button>
             {canDeploy && (

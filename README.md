@@ -3,7 +3,8 @@
 Self-hosted web UI and API to manage Docker stacks, containers, images, volumes and networks, delivered as its own Docker container.
 
 - **Compose stacks**: validated manifests, env, scheduled auto-redeploy, live deploy output and logs
-- **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`)
+- **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`) and a volume file explorer (browse, edit, upload, download, rename and delete files)
+- **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, or on demand), with one-click Pull & redeploy
 - **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants
 - **Registries**, **webhooks** (GitHub, Docker Hub, notifications), an **external API** and **MCP for AI agents**
 - Encrypted secrets, revocable sessions, login throttling and a full **activity log**
@@ -70,6 +71,7 @@ services:
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
       WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+      UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
@@ -148,6 +150,9 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 
 # Only send outgoing webhooks to public addresses (by default LAN targets like ntfy are allowed).
 # WEBHOOK_BLOCK_PRIVATE=false
+
+# Hours between checks for newer container images in their registries (0 = only when asked).
+# UPDATE_CHECK_HOURS=6
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300
