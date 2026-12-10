@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, fmtSize } from '../api';
 import { activeUsers, RestoreModal, VolumeBackupActions } from '../volumeBackup';
 import { confirmDialog } from '../confirm';
@@ -230,6 +230,13 @@ export default function Volumes() {
                       </td>
                       {canManage && (
                         <td className="whitespace-nowrap py-2 text-right">
+                          <Link
+                            to={`/volumes/${encodeURIComponent(v.Name)}/files`}
+                            title="Browse and edit the volume's files"
+                            className="inline-flex items-center rounded-md px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 sm:py-1.5"
+                          >
+                            Files
+                          </Link>
                           <VolumeBackupActions
                             name={v.Name}
                             activeUsers={runningUsers(v.Name)}

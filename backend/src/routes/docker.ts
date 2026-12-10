@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/client';
 import { dockerFor, driverFor } from '../environments/registry';
 import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
+import { releaseExplorer } from '../dockerclient/volumeExplorer';
 import { normalizeOneShotStats, type NormalizedStats, type RawStats } from '../dockerclient/stream';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
@@ -507,6 +508,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     } catch {
       throw notFound('Volume not found');
     }
+    await releaseExplorer(driverFor(req), name);
     const users = await activeVolumeUsers(docker, name);
     if (users.length > 0) {
       throw conflict(`Stop the containers using this volume before exporting it: ${users.join(', ')}`, 'VOLUME_IN_USE');
@@ -558,6 +560,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
       if (!create && !exists) throw notFound('Volume not found');
       // Replacing files under a running container (e.g. a database) can damage its live data.
       if (!create) {
+        await releaseExplorer(driverFor(req), name);
         const users = await activeVolumeUsers(docker, name);
         if (users.length > 0) {
           throw conflict(
@@ -599,6 +602,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const docker = dockerFor(req);
     const u = requireGlobalManage(req);
     const { name } = nameParam.parse(req.params);
+    await releaseExplorer(driverFor(req), name);
     try {
       await docker.getVolume(name).remove({ force: true });
     } catch {

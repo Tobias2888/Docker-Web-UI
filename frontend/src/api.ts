@@ -80,13 +80,18 @@ export const api = {
 };
 
 /**
- * Sends a file as the raw request body (POST), reporting upload progress (0–1). XHR rather than fetch:
+ * Sends a file as the raw request body (POST, or PUT), reporting upload progress (0–1). XHR rather than fetch:
  * fetch cannot report how much of the body has been sent.
  */
-export function uploadFile<T>(url: string, file: Blob, onProgress?: (fraction: number) => void): Promise<T> {
+export function uploadFile<T>(
+  url: string,
+  file: Blob,
+  onProgress?: (fraction: number) => void,
+  method: 'POST' | 'PUT' = 'POST'
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', envUrl(url));
+    xhr.open(method, envUrl(url));
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = (e) => {
