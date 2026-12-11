@@ -7,15 +7,34 @@ import { useContainerStats, type StatsSample } from './ws';
 
 /**
  * Live CPU, memory, network and disk use of one container: a stat tile per measure with the current value and a
- * two-minute sparkline. Hovering (or touching) a sparkline shows the value at that moment in the tile.
+ * two-minute sparkline. Hovering (or touching) a sparkline shows the value at that moment in the tile. The charts
+ * open with the server's stats history (a reading every 2 s) and go on with the live stream (one a second).
  */
 
 const rate = (bytesPerSec: number) => `${fmtSize(bytesPerSec)}/s`;
 
 export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimit: number }) {
   const { samples: all, connected } = useContainerStats(id);
-  // The first sample after connecting has no previous one, so its CPU and rates read 0: leave it out.
-  const samples = all.slice(1);
+  const [history, setHistory] = useState<StatsSample[]>([]);
+  useEffect(() => {
+    let stale = false;
+    api
+      .get<{ snapshots: StatsSnapshot[] }>('/api/containers/stats/history')
+      .then(({ snapshots }) => {
+        // The first reading has none before it to work out throughput from: leave it out.
+        if (!stale) setHistory(groupSeries(snapshots, (key) => key.startsWith(id)).slice(1));
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [id]);
+  // Likewise the first live sample after connecting.
+  const live = all.slice(1);
+  const liveStart = live[0]?.time ?? Infinity;
+  const end = (live[live.length - 1] ?? history[history.length - 1])?.time ?? 0;
+  // History up to where the live samples take over (half a second apart at least, so the two do not overlap).
+  const samples = [...history.filter((h) => h.time < liveStart - 500 && end - h.time < KEEP_MS), ...live];
   const last = samples[samples.length - 1];
 
   return (
@@ -389,6 +408,8 @@ export function groupSeries(snapshots: StatsSnapshot[], match: (id: string) => b
       sum.blkReadRate += rate(st.blkRead, before?.blkRead);
       sum.blkWriteRate += rate(st.blkWrite, before?.blkWrite);
     }
+    // Meaningful for one container (of its limit, or of the host's memory); a group's figure is not shown.
+    sum.memPct = sum.memLimit > 0 ? (sum.memUsage / sum.memLimit) * 100 : 0;
     return sum;
   });
 }
