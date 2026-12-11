@@ -15,6 +15,7 @@ import { LOCAL_ENV_ID } from './environments/types';
 import { pullImage, registryAuthFor } from './dockerclient/client';
 import { updateReport, type UpdateStatus } from './updates/checker';
 import { badRequest, conflict } from './lib/errors';
+import { audit } from './audit';
 
 export const SELF_UPDATE_LABEL = 'dwui.self-update';
 const PROJECT_LABEL = 'com.docker.compose.project';
@@ -208,6 +209,12 @@ async function watchHelper(helper: Docker.Container): Promise<void> {
     if (StatusCode !== 0) {
       const out = (await helper.logs({ stdout: true, stderr: true, tail: 40 })) as unknown as Buffer;
       lastError = out.toString('utf8').trim() || `The update helper exited with code ${StatusCode}`;
+      await audit({
+        actorType: 'system',
+        action: 'system.self_update.failed',
+        resource: 'system',
+        detail: { exitCode: StatusCode, output: lastError.slice(-2000) }
+      });
     }
     await helper.remove({ force: true }).catch(() => {});
   } catch (err) {
