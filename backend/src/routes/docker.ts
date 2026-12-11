@@ -7,7 +7,7 @@ import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/cl
 import { dockerFor, driverFor } from '../environments/registry';
 import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
 import { releaseExplorer } from '../dockerclient/volumeExplorer';
-import { sampleStats } from '../dockerclient/statsSampler';
+import { latestSnapshot, snapshotsSince } from '../dockerclient/statsHistory';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
 import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
@@ -121,14 +121,9 @@ const systemUsage = cached(3000, async (docker) => {
   };
 });
 
-// Kept for 1.5 s: pages poll every 2 s, so each poll gets a fresh answer while open tabs share one.
-const containerStats = cached(1500, async (docker) => {
-  const containers = await docker.listContainers({ all: true });
-  return sampleStats(
-    docker,
-    containers.filter((c) => c.State === 'running').map((c) => c.Id)
-  );
-});
+function visibleStats<T>(stats: Record<string, T>, visible: Set<string>): Record<string, T> {
+  return Object.fromEntries(Object.entries(stats).filter(([id]) => visible.has(id)));
+}
 
 function buildCreateOptions(body: z.infer<typeof createContainerSchema>): Docker.ContainerCreateOptions {
   const exposedPorts: Record<string, object> = {};
@@ -215,10 +210,26 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.get('/api/containers/stats', async (req) => {
-    const docker = dockerFor(req);
-    const refs = await visibleRefs(docker, await hostScope(req));
-    const stats = await containerStats(docker);
-    return refs ? Object.fromEntries(Object.entries(stats).filter(([id]) => refs.containers.has(id))) : stats;
+    const driver = driverFor(req);
+    const refs = await visibleRefs(driver.docker(), await hostScope(req));
+    const { stats } = await latestSnapshot(driver);
+    return refs ? visibleStats(stats, refs.containers) : stats;
+  });
+
+  /**
+   * The last two minutes of stats, for the usage charts: every reading after `since` (milliseconds since the
+   * epoch, the `time` of the newest reading the page has), or all of them without it.
+   */
+  app.get('/api/containers/stats/history', async (req) => {
+    const driver = driverFor(req);
+    const { since } = z.object({ since: z.coerce.number().int().nonnegative().optional() }).parse(req.query);
+    const refs = await visibleRefs(driver.docker(), await hostScope(req));
+    const snapshots = await snapshotsSince(driver, since);
+    return {
+      snapshots: refs
+        ? snapshots.map((s) => ({ time: s.time, stats: visibleStats(s.stats, refs.containers) }))
+        : snapshots
+    };
   });
 
   app.get('/api/containers/:id', async (req) => {

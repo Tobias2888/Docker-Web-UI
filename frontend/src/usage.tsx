@@ -33,7 +33,7 @@ export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimi
       ) : (
         <UsageTiles
           samples={samples}
-          slots={120}
+          windowMs={120_000}
           memoryFloor={memoryLimit > 0 ? memoryLimit : undefined}
           memoryDetail={(s) =>
             memoryLimit > 0
@@ -47,17 +47,18 @@ export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimi
   );
 }
 
-/** The four stat tiles: CPU, memory, network and disk, each with a sparkline over `slots` samples. */
+/** The four stat tiles: CPU, memory, network and disk, each with a sparkline over the last `windowMs`. */
 function UsageTiles({
   samples,
-  slots,
+  windowMs,
   memoryFloor,
   memoryDetail,
   memoryExtra,
   cpuCores
 }: {
   samples: StatsSample[];
-  slots: number;
+  /** How much time the chart's full width spans. */
+  windowMs: number;
   /** Show CPU as a share of the whole host with this many cores, instead of 100% per core. */
   cpuCores?: number;
   memoryFloor?: number;
@@ -70,7 +71,7 @@ function UsageTiles({
         <Tile
           label="CPU"
           samples={samples}
-          slots={slots}
+          windowMs={windowMs}
           pick={(s) => s.cpuPct / cpuCores}
           // Keep light loads low on the chart without flattening them to nothing.
           floor={10}
@@ -84,7 +85,7 @@ function UsageTiles({
         <Tile
           label="CPU"
           samples={samples}
-          slots={slots}
+          windowMs={windowMs}
           pick={(s) => s.cpuPct}
           // 100% is one full core; keep that as the scale's floor so small loads look small.
           floor={100}
@@ -96,7 +97,7 @@ function UsageTiles({
       <Tile
         label="Memory"
         samples={samples}
-        slots={slots}
+        windowMs={windowMs}
         pick={(s) => s.memUsage}
         floor={memoryFloor}
         value={(s) => fmtSize(s.memUsage)}
@@ -106,7 +107,7 @@ function UsageTiles({
       <Tile
         label="Network"
         samples={samples}
-        slots={slots}
+        windowMs={windowMs}
         pick={(s) => s.netInRate + s.netOutRate}
         value={(s) => [`↓ ${rate(s.netInRate)}`, `↑ ${rate(s.netOutRate)}`]}
         detail={(s) => `${fmtSize(s.netIn)} in · ${fmtSize(s.netOut)} out in total`}
@@ -115,7 +116,7 @@ function UsageTiles({
       <Tile
         label="Disk I/O"
         samples={samples}
-        slots={slots}
+        windowMs={windowMs}
         pick={(s) => s.blkReadRate + s.blkWriteRate}
         value={(s) => [`R ${rate(s.blkReadRate)}`, `W ${rate(s.blkWriteRate)}`]}
         detail={(s) => `${fmtSize(s.blkRead)} read · ${fmtSize(s.blkWrite)} written in total`}
@@ -128,7 +129,7 @@ function UsageTiles({
 function Tile({
   label,
   samples,
-  slots,
+  windowMs,
   pick,
   floor,
   value,
@@ -138,7 +139,8 @@ function Tile({
 }: {
   label: string;
   samples: StatsSample[];
-  slots: number;
+  /** How much time the chart's full width spans. */
+  windowMs: number;
   pick: (s: StatsSample) => number;
   /** Lowest top of the scale, so a flat line near zero does not fill the chart. */
   floor?: number;
@@ -170,7 +172,8 @@ function Tile({
       {extra?.(shown)}
       <Sparkline
         values={samples.map(pick)}
-        slots={slots}
+        times={samples.map((s) => s.time)}
+        windowMs={windowMs}
         floor={floor}
         hover={hover}
         onHover={setHover}
@@ -185,12 +188,14 @@ const H = 48;
 const PAD = 2;
 
 /**
- * A single-series line on a zero baseline, with a hairline and dot at the hovered sample. `slots` is how many
- * samples the full width holds, so the line grows in from the right while history fills up.
+ * A single-series line on a zero baseline, with a hairline and dot at the hovered sample. Points sit by their
+ * time, the newest at the right edge, so the line grows in from the right while history fills up and a gap
+ * between readings shows as one.
  */
 function Sparkline({
   values,
-  slots,
+  times,
+  windowMs,
   floor = 0,
   hover = null,
   onHover,
@@ -198,7 +203,10 @@ function Sparkline({
   compact = false
 }: {
   values: number[];
-  slots: number;
+  /** When each value was read, in milliseconds. */
+  times: number[];
+  /** How much time the chart's full width spans. */
+  windowMs: number;
   floor?: number;
   hover?: number | null;
   /** Without it the line does not react to the pointer. */
@@ -211,7 +219,8 @@ function Sparkline({
   if (values.length < 2) return <div className={compact ? height : `mt-auto pt-2 ${height}`} />;
   // A little headroom, so a steady value (memory, mostly) reads as a line, not as a full chart.
   const top = Math.max(floor, Math.max(...values) * 1.25) || 1;
-  const x = (i: number) => W - PAD - ((values.length - 1 - i) / (slots - 1)) * (W - 2 * PAD);
+  const end = times[times.length - 1];
+  const x = (i: number) => W - PAD - Math.min(1, (end - times[i]) / windowMs) * (W - 2 * PAD);
   const y = (v: number) => H - PAD - (Math.max(0, v) / top) * (H - 2 * PAD);
   const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const area = `${line}L${x(values.length - 1).toFixed(1)},${H - PAD}L${x(0).toFixed(1)},${H - PAD}Z`;
@@ -219,8 +228,14 @@ function Sparkline({
   function pointAt(clientX: number, rect: DOMRect) {
     if (!onHover) return;
     const px = ((clientX - rect.left) / rect.width) * W;
-    const i = Math.round(values.length - 1 - ((W - PAD - px) / (W - 2 * PAD)) * (slots - 1));
-    onHover(i < 0 || i >= values.length ? null : i);
+    const t = end - ((W - PAD - px) / (W - 2 * PAD)) * windowMs;
+    // Left of the first reading there is nothing to show.
+    if (t < times[0] - 1000) return onHover(null);
+    let best = 0;
+    times.forEach((ti, i) => {
+      if (Math.abs(ti - t) < Math.abs(times[best] - t)) best = i;
+    });
+    onHover(best);
   }
 
   const dot = hover !== null && values[hover] !== undefined ? { left: x(hover) / W, top: y(values[hover]) / H } : null;
@@ -271,31 +286,44 @@ function Sparkline({
   );
 }
 
-// ---- Usage of several containers together (a stack), from the polled `/api/containers/stats` ----
+// ---- Usage of several containers together (a stack, the host), from the server's stats history ----
 
-/** One poll of `/api/containers/stats`. */
+/** One reading of every visible running container's stats, as the server keeps them. */
 export interface StatsSnapshot {
-  /** Milliseconds since the epoch, when the answer came in. */
+  /** Milliseconds since the epoch, when the server took the reading. */
   time: number;
   stats: StatsMap;
 }
 
 const POLL_MS = 2000;
 const HISTORY_MS = 120_000;
-const POLL_SLOTS = HISTORY_MS / POLL_MS;
 
-/** Polls the stats of every visible running container, keeping the last two minutes of answers. */
+/**
+ * The last two minutes of stats of every visible running container. The server keeps that history, so the first
+ * answer fills the charts at once; after that only newer readings are fetched, every two seconds.
+ */
 export function useStatsHistory(enabled = true): StatsSnapshot[] {
   const [snapshots, setSnapshots] = useState<StatsSnapshot[]>([]);
   useEffect(() => {
     if (!enabled) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let newest: number | undefined;
     const poll = async () => {
       try {
-        const stats = await api.get<StatsMap>('/api/containers/stats');
-        const time = Date.now();
-        if (!stopped) setSnapshots((prev) => [...prev.filter((p) => time - p.time < HISTORY_MS), { time, stats }]);
+        const query = newest ? `?since=${newest}` : '';
+        const { snapshots: fresh } = await api.get<{ snapshots: StatsSnapshot[] }>(
+          `/api/containers/stats/history${query}`
+        );
+        if (!stopped && fresh.length) {
+          const end = fresh[fresh.length - 1].time;
+          newest = end;
+          setSnapshots((prev) =>
+            [...prev, ...fresh.filter((f) => !prev.some((p) => p.time === f.time))].filter(
+              (p) => end - p.time < HISTORY_MS
+            )
+          );
+        }
       } catch (e) {
         console.error('Failed to load container stats:', e);
       }
@@ -379,7 +407,7 @@ export function StackUsageCard({ containers }: { containers: StackContainer[] })
         <div className="space-y-4">
           <UsageTiles
             samples={samples}
-            slots={POLL_SLOTS}
+            windowMs={HISTORY_MS}
             memoryDetail={() => `in ${running.length} running container${running.length === 1 ? '' : 's'}`}
           />
           <div>
@@ -411,8 +439,19 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
         <span className="col-span-2 text-right text-xs text-slate-500 sm:col-span-3 sm:text-left">{c.state}</span>
       ) : (
         <>
-          <UsageCell value={`${last.cpuPct.toFixed(1)}%`} line={samples.map((s) => s.cpuPct)} floor={100} label="CPU" />
-          <UsageCell value={fmtSize(last.memUsage)} line={samples.map((s) => s.memUsage)} label="Memory" />
+          <UsageCell
+            value={`${last.cpuPct.toFixed(1)}%`}
+            line={samples.map((s) => s.cpuPct)}
+            times={samples.map((s) => s.time)}
+            floor={100}
+            label="CPU"
+          />
+          <UsageCell
+            value={fmtSize(last.memUsage)}
+            line={samples.map((s) => s.memUsage)}
+            times={samples.map((s) => s.time)}
+            label="Memory"
+          />
           <span className="hidden whitespace-nowrap font-mono text-xs text-slate-400 sm:block">
             ↓ {rate(last.netInRate)} ↑ {rate(last.netOutRate)}
           </span>
@@ -423,12 +462,24 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
 }
 
 /** A value, with a small line of its last two minutes beside it where there is room. */
-function UsageCell({ value, line, floor, label }: { value: string; line: number[]; floor?: number; label: string }) {
+function UsageCell({
+  value,
+  line,
+  times,
+  floor,
+  label
+}: {
+  value: string;
+  line: number[];
+  times: number[];
+  floor?: number;
+  label: string;
+}) {
   return (
     <span className="flex items-center justify-end gap-2 sm:justify-start">
       <span className="whitespace-nowrap font-mono text-xs text-slate-200 sm:w-16">{value}</span>
       <span className="hidden flex-1 sm:block">
-        <Sparkline values={line} slots={POLL_SLOTS} floor={floor} label={label} compact />
+        <Sparkline values={line} times={times} windowMs={HISTORY_MS} floor={floor} label={label} compact />
       </span>
     </span>
   );
@@ -458,7 +509,7 @@ export function HostUsageCard({
       ) : (
         <UsageTiles
           samples={samples}
-          slots={POLL_SLOTS}
+          windowMs={HISTORY_MS}
           cpuCores={cpuCores || undefined}
           memoryFloor={memTotal || undefined}
           memoryDetail={(s) => (memTotal > 0 ? `of ${fmtSize(memTotal)} (${memPct(s).toFixed(1)}%)` : '')}

@@ -19,6 +19,7 @@ import {
   type Environment
 } from '../db/repos/environments';
 import { dropDriver, getDriver, readSecrets, refreshDriver } from '../environments/registry';
+import { backgroundSettingsChanged, forgetHost } from '../dockerclient/statsHistory';
 import { installKeyWithPassword, probeSsh, type SshConfig } from '../environments/ssh';
 import { LOCAL_ENV_ID, type DriverStatus } from '../environments/types';
 
@@ -72,7 +73,9 @@ const updateSchema = z.object({
     .nullable()
     .optional(),
   privateKey: z.string().min(1).max(20000).optional(),
-  enabled: z.boolean().optional()
+  enabled: z.boolean().optional(),
+  /** Read the server's container stats in the background, so its usage charts open with history. */
+  backgroundStats: z.boolean().optional()
 });
 
 /** Connection state without letting one broken host fail the whole list. */
@@ -112,6 +115,8 @@ async function adminView(env: Environment) {
     name: env.name,
     kind: env.kind,
     enabled: env.enabled,
+    // The local server is always read in the background (unless STATS_INTERVAL_SECONDS is 0, see the list).
+    backgroundStats: env.kind === 'local' || env.background_stats,
     config: env.config,
     status: statusOf(env),
     stacks: await countStacksIn(env.id),
@@ -147,7 +152,11 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
 
   app.get('/api/admin/environments', async (req) => {
     requireAdmin(req);
-    return { environments: await Promise.all((await listEnvironments()).map(adminView)) };
+    return {
+      environments: await Promise.all((await listEnvironments()).map(adminView)),
+      /** 0: nothing is read in the background, whatever a server's setting says. */
+      statsIntervalSeconds: config.statsIntervalSeconds
+    };
   });
 
   app.post('/api/admin/environments', async (req) => {
@@ -229,10 +238,17 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
     const { id } = idParam.parse(req.params);
     const parsed = updateSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid server update', parsed.error);
-    const { name, enabled, privateKey, hostKey, ...conn } = parsed.data;
+    const { name, enabled, privateKey, hostKey, backgroundStats, ...conn } = parsed.data;
     const env = await findEnvironmentById(id);
     if (!env) throw notFound('Environment not found');
-    if (env.kind === 'local' && (Object.keys(conn).length || privateKey || hostKey !== undefined || enabled === false))
+    if (
+      env.kind === 'local' &&
+      (Object.keys(conn).length ||
+        privateKey ||
+        hostKey !== undefined ||
+        enabled === false ||
+        backgroundStats !== undefined)
+    )
       throw badRequest('Only the name of this server can be changed');
 
     let cfg = env.config as unknown as SshConfig;
@@ -255,10 +271,14 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
     const updated = await updateEnvironment(id, {
       name,
       enabled,
+      backgroundStats,
       ...(env.kind === 'ssh' ? { config: cfg as unknown as Record<string, unknown> } : {}),
       ...(secretsEnc ? { secretsEnc } : {})
     });
-    if (env.kind === 'ssh') await refreshDriver(updated);
+    // Only the connection settings need a new connection; the background setting applies without one.
+    const reconnect = Object.keys(conn).length || privateKey || hostKey !== undefined || enabled !== undefined;
+    if (env.kind === 'ssh' && (reconnect || name !== undefined)) await refreshDriver(updated);
+    if (backgroundStats !== undefined || enabled !== undefined) backgroundSettingsChanged();
     await auditUser(req, admin, {
       action: 'environment.update',
       resource: 'environment',
@@ -282,6 +302,8 @@ export default async function environmentRoutes(app: FastifyInstance): Promise<v
     if (stacks) throw badRequest(`'${env.name}' still has ${stacks} stack(s); delete or move them first`);
     await dropDriver(id);
     await deleteEnvironment(id);
+    forgetHost(id);
+    backgroundSettingsChanged();
     await auditUser(req, admin, { action: 'environment.delete', resource: 'environment', resourceId: env.slug });
     return { ok: true };
   });

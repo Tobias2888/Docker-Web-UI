@@ -5,6 +5,7 @@ import { initScheduler } from './scheduler';
 import { failInterruptedJobs } from './db/repos/jobs';
 import { startMonitor } from './streaming/monitor';
 import { startUpdateChecks } from './updates/checker';
+import { startStatsHistory } from './dockerclient/statsHistory';
 import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
   await initScheduler();
   startMonitor();
   startUpdateChecks();
+  startStatsHistory();
   setInterval(
     () => {
       void pruneExpiredSessions().catch(() => {});

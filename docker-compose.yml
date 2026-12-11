@@ -40,6 +40,7 @@ services:
       WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
       UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
+      STATS_INTERVAL_SECONDS: ${STATS_INTERVAL_SECONDS:-2}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
