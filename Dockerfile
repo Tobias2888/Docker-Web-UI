@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 
+# The build stages run on the build machine's own platform ($BUILDPLATFORM), also when the image is for another
+# one: what they make (the frontend bundle, the compiled backend, JavaScript-only node_modules) is the same on
+# every platform. So npm never runs under CPU emulation, where it is slow and sometimes hangs.
+
 # --- Frontend build ---
-FROM node:22-alpine AS frontend-build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-build
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -9,13 +13,21 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- Backend build ---
-FROM node:22-alpine AS backend-build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS backend-build
 WORKDIR /build/backend
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci
 COPY backend/tsconfig.json backend/tsconfig.build.json backend/.env.example ./
 COPY backend/src ./src
 RUN npm run build
+
+# --- Backend runtime dependencies ---
+# Without the build and test tools, and without install scripts: those only try to compile ssh2's optional
+# native speed-ups, which need build tools this image does not have (ssh2 uses its JavaScript code instead).
+FROM --platform=$BUILDPLATFORM node:22-alpine AS backend-deps
+WORKDIR /build/backend
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
 
 # --- Runtime ---
 FROM node:22-alpine AS runtime
@@ -42,7 +54,7 @@ RUN addgroup -S dwui && adduser -S -G dwui dwui \
     && chown -R dwui:dwui /data /app
 
 WORKDIR /app/backend
-COPY --from=backend-build --chown=dwui:dwui /build/backend/node_modules ./node_modules
+COPY --from=backend-deps --chown=dwui:dwui /build/backend/node_modules ./node_modules
 COPY --from=backend-build --chown=dwui:dwui /build/backend/dist ./dist
 COPY --from=backend-build --chown=dwui:dwui /build/backend/package.json ./package.json
 COPY --from=frontend-build --chown=dwui:dwui /build/frontend/dist /app/frontend/dist
