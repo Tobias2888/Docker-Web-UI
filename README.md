@@ -75,6 +75,7 @@ services:
       WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
       UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
+      STATS_INTERVAL_SECONDS: ${STATS_INTERVAL_SECONDS:-2}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
@@ -156,6 +157,11 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 
 # Hours between checks for newer container images in their registries (0 = only when asked).
 # UPDATE_CHECK_HOURS=6
+
+# Seconds between background readings of container CPU, memory and I/O, so the usage charts open with the last
+# two minutes filled in (0 = only while a page shows them). Other servers are read in the background only if
+# that is switched on for them under Servers.
+# STATS_INTERVAL_SECONDS=2
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300

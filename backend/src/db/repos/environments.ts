@@ -14,6 +14,8 @@ export interface Environment {
   /** Encrypted driver secrets (SSH: the private key). */
   secrets_enc: string | null;
   enabled: boolean;
+  /** Read the server's container stats in the background (SSH servers; the local one always is). */
+  background_stats: boolean;
   created_by: number | null;
   created_at: Date;
   updated_at: Date;
@@ -55,7 +57,13 @@ export async function createEnvironment(input: {
 
 export async function updateEnvironment(
   id: number,
-  patch: { name?: string; config?: Record<string, unknown>; secretsEnc?: string | null; enabled?: boolean }
+  patch: {
+    name?: string;
+    config?: Record<string, unknown>;
+    secretsEnc?: string | null;
+    enabled?: boolean;
+    backgroundStats?: boolean;
+  }
 ): Promise<Environment> {
   const sets: string[] = [];
   const params: unknown[] = [];
@@ -67,6 +75,7 @@ export async function updateEnvironment(
   if (patch.config !== undefined) add('config', JSON.stringify(patch.config));
   if (patch.secretsEnc !== undefined) add('secrets_enc', patch.secretsEnc);
   if (patch.enabled !== undefined) add('enabled', patch.enabled);
+  if (patch.backgroundStats !== undefined) add('background_stats', patch.backgroundStats);
   sets.push('updated_at = now()');
   params.push(id);
   const rows = await query<Environment>(

@@ -27,6 +27,8 @@ interface AdminEnvironment {
   name: string;
   kind: 'local' | 'ssh';
   enabled: boolean;
+  /** Its container stats are read in the background (always for the local server). */
+  backgroundStats: boolean;
   config: {
     host?: string;
     port?: number;
@@ -95,6 +97,8 @@ function Copyable({ text }: { text: string }) {
 export default function Environments() {
   const { isAdmin } = usePermissions();
   const [envs, setEnvs] = useState<AdminEnvironment[] | null>(null);
+  /** STATS_INTERVAL_SECONDS; 0: nothing is read in the background. */
+  const [statsInterval, setStatsInterval] = useState(2);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [slugTouched, setSlugTouched] = useState(false);
@@ -109,7 +113,11 @@ export default function Environments() {
 
   async function load() {
     try {
-      setEnvs((await api.get<{ environments: AdminEnvironment[] }>('/api/admin/environments')).environments);
+      const r = await api.get<{ environments: AdminEnvironment[]; statsIntervalSeconds: number }>(
+        '/api/admin/environments'
+      );
+      setEnvs(r.environments);
+      setStatsInterval(r.statsIntervalSeconds);
     } catch (e) {
       toast(errorMessage(e), 'error');
     }
@@ -352,6 +360,29 @@ export default function Environments() {
                         )}
                       </div>
                     </div>
+                    <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 accent-cyan-500"
+                        checked={env.backgroundStats}
+                        disabled={busy === `update${env.id}` || statsInterval === 0}
+                        onChange={(e) =>
+                          void update(
+                            env,
+                            { backgroundStats: e.target.checked },
+                            e.target.checked ? 'Usage is now read in the background' : 'Usage is read only while shown'
+                          )
+                        }
+                      />
+                      <span>
+                        Read resource usage in the background
+                        <span className="block text-slate-500">
+                          {statsInterval === 0
+                            ? 'Off for every server: STATS_INTERVAL_SECONDS is 0.'
+                            : `So its usage charts open with the last 2 minutes filled in. Asks this server's Docker for the stats of every running container every ${statsInterval} s, also while nobody looks. Otherwise only while a page shows them.`}
+                        </span>
+                      </span>
+                    </label>
                     {env.enabled && env.status.state === 'error' && env.status.error && (
                       <p className="text-xs text-rose-400">{env.status.error}</p>
                     )}
@@ -440,7 +471,10 @@ export default function Environments() {
                 )}
                 {env.kind === 'local' && (
                   <p className="text-xs text-slate-500">
-                    The server Docker Web UI runs on · {env.stacks} stack{env.stacks === 1 ? '' : 's'}
+                    The server Docker Web UI runs on · {env.stacks} stack{env.stacks === 1 ? '' : 's'} ·{' '}
+                    {statsInterval > 0
+                      ? `resource usage read in the background every ${statsInterval} s`
+                      : 'resource usage read only while shown (STATS_INTERVAL_SECONDS=0)'}
                   </p>
                 )}
               </Card>

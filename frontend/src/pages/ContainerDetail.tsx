@@ -11,6 +11,7 @@ import type { ContainerInspect } from '../types';
 import type { ContainerUpdate } from '../updates';
 import { ContainerBandwidthCard } from '../bandwidth';
 import { tagOf, UpdatesNotice, useUpdates } from '../updates';
+import { ContainerUsageCard } from '../usage';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
@@ -106,6 +107,8 @@ export default function ContainerDetail() {
           </UpdatesNotice>
         );
       })()}
+
+      {insp.State?.Status === 'running' && <ContainerUsageCard id={id} memoryLimit={insp.HostConfig?.Memory ?? 0} />}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">

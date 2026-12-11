@@ -14,6 +14,7 @@ import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
+import { StackUsageCard } from '../usage';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
 import type { ExternalStack, StackContainer } from '../types';
 import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
@@ -235,6 +236,7 @@ export default function ExternalStackDetail() {
           folder on the host.
         </p>
       </UpdatesNotice>
+      <StackUsageCard containers={containers} />
       <Card title="Containers">
         {containers.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>
