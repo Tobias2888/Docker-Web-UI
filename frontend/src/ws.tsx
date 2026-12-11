@@ -110,8 +110,11 @@ export interface StatsSample {
 
 type RawSample = Omit<StatsSample, 'netInRate' | 'netOutRate' | 'blkReadRate' | 'blkWriteRate'>;
 
-/** Docker sends one sample a second: two minutes of history. */
-const MAX_STATS_SAMPLES = 120;
+/**
+ * Docker sends one sample a second: a few more than two minutes of history, so the chart's line runs to its left
+ * edge after the first sample is left out.
+ */
+const MAX_STATS_SAMPLES = 125;
 
 /** Streams a running container's CPU, memory, network and disk use, keeping the last two minutes. */
 export function useContainerStats(

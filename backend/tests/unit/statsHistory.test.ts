@@ -4,7 +4,7 @@ import type { EnvironmentDriver } from '../../src/environments/types';
 
 vi.mock('../../src/db/repos/environments', () => ({ listEnvironments: async () => [] }));
 
-const { latestSnapshot, resetStatsHistory, snapshotsSince, takeSnapshot, HISTORY_MS } =
+const { latestSnapshot, resetStatsHistory, snapshotsSince, takeSnapshot, KEEP_MS } =
   await import('../../src/dockerclient/statsHistory');
 const { resetStatsBaselines } = await import('../../src/dockerclient/statsSampler');
 
@@ -70,7 +70,7 @@ describe('stats history', () => {
     expect((await snapshotsSince(driver, undefined, now)).map((s) => s.time)).toEqual(times);
     expect((await snapshotsSince(driver, times[2], now)).map((s) => s.time)).toEqual(times.slice(3));
 
-    t += HISTORY_MS; // everything is too old now; one new reading is taken
+    t += KEEP_MS; // everything is too old now; one new reading is taken
     const after = await snapshotsSince(driver, undefined, now);
     expect(after).toHaveLength(1);
     expect(after[0].stats.c1).toMatchObject({ memUsage: 100 });

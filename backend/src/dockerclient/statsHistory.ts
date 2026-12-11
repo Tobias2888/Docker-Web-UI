@@ -19,6 +19,8 @@ export interface StatsSnapshot {
 }
 
 export const HISTORY_MS = 120_000;
+/** Kept a little longer than the charts show, so their line runs to the left edge. */
+export const KEEP_MS = HISTORY_MS + 10_000;
 /** A reading younger than this is handed out again instead of taking a new one (pages poll every 2 s). */
 export const FRESH_MS = 1500;
 /** How often the list of servers with background readings is reloaded from the database. */
@@ -54,7 +56,7 @@ export function takeSnapshot(driver: EnvironmentDriver, now = Date.now): Promise
         containers.filter((c) => c.State === 'running').map((c) => c.Id)
       );
       const snapshot = { time: now(), stats };
-      host.snapshots = [...host.snapshots.filter((s) => snapshot.time - s.time < HISTORY_MS), snapshot];
+      host.snapshots = [...host.snapshots.filter((s) => snapshot.time - s.time < KEEP_MS), snapshot];
       return snapshot;
     } finally {
       host.pending = null;
@@ -80,7 +82,7 @@ export async function snapshotsSince(
   now = Date.now
 ): Promise<StatsSnapshot[]> {
   await latestSnapshot(driver, now);
-  const cutoff = now() - HISTORY_MS;
+  const cutoff = now() - KEEP_MS;
   return hostFor(driver.id).snapshots.filter((s) => s.time > (since ?? cutoff) && s.time > cutoff);
 }
 

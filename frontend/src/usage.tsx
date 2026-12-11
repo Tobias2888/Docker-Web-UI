@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api, fmtSize } from './api';
 import type { StackContainer, StatsMap } from './types';
@@ -65,6 +65,9 @@ function UsageTiles({
   memoryDetail: (s: StatsSample) => string;
   memoryExtra?: (s: StatsSample) => ReactNode;
 }) {
+  // Only what the chart shows: a few older readings are kept so its line reaches the left edge.
+  const end = samples[samples.length - 1]?.time ?? 0;
+  const peakCpu = Math.max(0, ...samples.filter((x) => end - x.time <= windowMs).map((x) => x.cpuPct));
   return (
     <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
       {cpuCores ? (
@@ -76,9 +79,7 @@ function UsageTiles({
           // Keep light loads low on the chart without flattening them to nothing.
           floor={10}
           value={(s) => `${(s.cpuPct / cpuCores).toFixed(1)}%`}
-          detail={() =>
-            `of ${cpuCores} cores · peak ${(Math.max(...samples.map((x) => x.cpuPct)) / cpuCores).toFixed(1)}%`
-          }
+          detail={() => `of ${cpuCores} cores · peak ${(peakCpu / cpuCores).toFixed(1)}%`}
           hint="Share of all the host's CPU cores"
         />
       ) : (
@@ -90,7 +91,7 @@ function UsageTiles({
           // 100% is one full core; keep that as the scale's floor so small loads look small.
           floor={100}
           value={(s) => `${s.cpuPct.toFixed(1)}%`}
-          detail={() => `peak ${Math.max(...samples.map((x) => x.cpuPct)).toFixed(1)}%`}
+          detail={() => `peak ${peakCpu.toFixed(1)}%`}
           hint="100% = one full CPU core"
         />
       )}
@@ -215,12 +216,14 @@ function Sparkline({
   /** A small inline line, for a row in a list. */
   compact?: boolean;
 }) {
+  const clipId = useId();
   const height = compact ? 'h-6' : 'h-10 sm:h-12';
   if (values.length < 2) return <div className={compact ? height : `mt-auto pt-2 ${height}`} />;
   // A little headroom, so a steady value (memory, mostly) reads as a line, not as a full chart.
   const top = Math.max(floor, Math.max(...values) * 1.25) || 1;
   const end = times[times.length - 1];
-  const x = (i: number) => W - PAD - Math.min(1, (end - times[i]) / windowMs) * (W - 2 * PAD);
+  // Readings older than the window lie left of the chart and are clipped, so the line runs to the edge.
+  const x = (i: number) => W - PAD - ((end - times[i]) / windowMs) * (W - 2 * PAD);
   const y = (v: number) => H - PAD - (Math.max(0, v) / top) * (H - 2 * PAD);
   const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const area = `${line}L${x(values.length - 1).toFixed(1)},${H - PAD}L${x(0).toFixed(1)},${H - PAD}Z`;
@@ -252,9 +255,15 @@ function Sparkline({
         onPointerDown={(e) => pointAt(e.clientX, e.currentTarget.getBoundingClientRect())}
         onPointerLeave={() => onHover?.(null)}
       >
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={PAD} y={0} width={W - 2 * PAD} height={H} />
+          </clipPath>
+        </defs>
         <line x1={PAD} x2={W - PAD} y1={H - PAD} y2={H - PAD} className="stroke-slate-800" strokeWidth={1} />
-        <path d={area} className="fill-cyan-400/10" />
+        <path d={area} className="fill-cyan-400/10" clipPath={`url(#${clipId})`} />
         <path
+          clipPath={`url(#${clipId})`}
           d={line}
           className="fill-none stroke-cyan-400"
           strokeWidth={2}
@@ -297,6 +306,8 @@ export interface StatsSnapshot {
 
 const POLL_MS = 2000;
 const HISTORY_MS = 120_000;
+/** Readings kept a little longer than the charts show, so their line runs to the left edge. */
+const KEEP_MS = HISTORY_MS + 10_000;
 
 /**
  * The last two minutes of stats of every visible running container. The server keeps that history, so the first
@@ -320,7 +331,7 @@ export function useStatsHistory(enabled = true): StatsSnapshot[] {
           newest = end;
           setSnapshots((prev) =>
             [...prev, ...fresh.filter((f) => !prev.some((p) => p.time === f.time))].filter(
-              (p) => end - p.time < HISTORY_MS
+              (p) => end - p.time < KEEP_MS
             )
           );
         }
