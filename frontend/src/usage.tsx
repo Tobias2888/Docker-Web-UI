@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from 'react';
-import { fmtSize } from './api';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { api, fmtSize } from './api';
+import type { StackContainer, StatsMap } from './types';
 import { Card, Progress } from './ui';
 import { useContainerStats, type StatsSample } from './ws';
 
@@ -29,55 +31,85 @@ export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimi
       {!last ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>
       ) : (
-        <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
-          <Tile
-            label="CPU"
-            samples={samples}
-            pick={(s) => s.cpuPct}
-            // 100% is one full core; keep that as the scale's floor so small loads look small.
-            floor={100}
-            value={(s) => `${s.cpuPct.toFixed(1)}%`}
-            detail={() => `peak ${Math.max(...samples.map((x) => x.cpuPct)).toFixed(1)}%`}
-            hint="100% = one full CPU core"
-          />
-          <Tile
-            label="Memory"
-            samples={samples}
-            pick={(s) => s.memUsage}
-            floor={memoryLimit > 0 ? memoryLimit : undefined}
-            value={(s) => fmtSize(s.memUsage)}
-            detail={(s) =>
-              memoryLimit > 0
-                ? `of ${fmtSize(s.memLimit)} limit (${s.memPct.toFixed(1)}%)`
-                : `no limit · ${s.memPct.toFixed(1)}% of the host's ${fmtSize(s.memLimit)}`
-            }
-            extra={(s) => (memoryLimit > 0 ? <Progress value={s.memPct} className="mt-2" /> : null)}
-          />
-          <Tile
-            label="Network"
-            samples={samples}
-            pick={(s) => s.netInRate + s.netOutRate}
-            value={(s) => [`↓ ${rate(s.netInRate)}`, `↑ ${rate(s.netOutRate)}`]}
-            detail={(s) => `${fmtSize(s.netIn)} in · ${fmtSize(s.netOut)} out in total`}
-            hint="Received and sent per second; the line shows both together"
-          />
-          <Tile
-            label="Disk I/O"
-            samples={samples}
-            pick={(s) => s.blkReadRate + s.blkWriteRate}
-            value={(s) => [`R ${rate(s.blkReadRate)}`, `W ${rate(s.blkWriteRate)}`]}
-            detail={(s) => `${fmtSize(s.blkRead)} read · ${fmtSize(s.blkWrite)} written in total`}
-            hint="Read and written per second; the line shows both together"
-          />
-        </div>
+        <UsageTiles
+          samples={samples}
+          slots={120}
+          memoryFloor={memoryLimit > 0 ? memoryLimit : undefined}
+          memoryDetail={(s) =>
+            memoryLimit > 0
+              ? `of ${fmtSize(s.memLimit)} limit (${s.memPct.toFixed(1)}%)`
+              : `no limit · ${s.memPct.toFixed(1)}% of the host's ${fmtSize(s.memLimit)}`
+          }
+          memoryExtra={(s) => (memoryLimit > 0 ? <Progress value={s.memPct} className="mt-2" /> : null)}
+        />
       )}
     </Card>
+  );
+}
+
+/** The four stat tiles: CPU, memory, network and disk, each with a sparkline over `slots` samples. */
+function UsageTiles({
+  samples,
+  slots,
+  memoryFloor,
+  memoryDetail,
+  memoryExtra
+}: {
+  samples: StatsSample[];
+  slots: number;
+  memoryFloor?: number;
+  memoryDetail: (s: StatsSample) => string;
+  memoryExtra?: (s: StatsSample) => ReactNode;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
+      <Tile
+        label="CPU"
+        samples={samples}
+        slots={slots}
+        pick={(s) => s.cpuPct}
+        // 100% is one full core; keep that as the scale's floor so small loads look small.
+        floor={100}
+        value={(s) => `${s.cpuPct.toFixed(1)}%`}
+        detail={() => `peak ${Math.max(...samples.map((x) => x.cpuPct)).toFixed(1)}%`}
+        hint="100% = one full CPU core"
+      />
+      <Tile
+        label="Memory"
+        samples={samples}
+        slots={slots}
+        pick={(s) => s.memUsage}
+        floor={memoryFloor}
+        value={(s) => fmtSize(s.memUsage)}
+        detail={memoryDetail}
+        extra={memoryExtra}
+      />
+      <Tile
+        label="Network"
+        samples={samples}
+        slots={slots}
+        pick={(s) => s.netInRate + s.netOutRate}
+        value={(s) => [`↓ ${rate(s.netInRate)}`, `↑ ${rate(s.netOutRate)}`]}
+        detail={(s) => `${fmtSize(s.netIn)} in · ${fmtSize(s.netOut)} out in total`}
+        hint="Received and sent per second; the line shows both together"
+      />
+      <Tile
+        label="Disk I/O"
+        samples={samples}
+        slots={slots}
+        pick={(s) => s.blkReadRate + s.blkWriteRate}
+        value={(s) => [`R ${rate(s.blkReadRate)}`, `W ${rate(s.blkWriteRate)}`]}
+        detail={(s) => `${fmtSize(s.blkRead)} read · ${fmtSize(s.blkWrite)} written in total`}
+        hint="Read and written per second; the line shows both together"
+      />
+    </div>
   );
 }
 
 function Tile({
   label,
   samples,
+  slots,
   pick,
   floor,
   value,
@@ -87,6 +119,7 @@ function Tile({
 }: {
   label: string;
   samples: StatsSample[];
+  slots: number;
   pick: (s: StatsSample) => number;
   /** Lowest top of the scale, so a flat line near zero does not fill the chart. */
   floor?: number;
@@ -116,7 +149,14 @@ function Tile({
       </div>
       <div className="min-h-[1rem] break-words text-xs text-slate-500">{detail(shown)}</div>
       {extra?.(shown)}
-      <Sparkline values={samples.map(pick)} floor={floor} hover={hover} onHover={setHover} label={label} />
+      <Sparkline
+        values={samples.map(pick)}
+        slots={slots}
+        floor={floor}
+        hover={hover}
+        onHover={setHover}
+        label={label}
+      />
     </div>
   );
 }
@@ -125,30 +165,40 @@ const W = 240;
 const H = 48;
 const PAD = 2;
 
-/** A single-series line on a zero baseline, with a hairline and dot at the hovered sample. */
+/**
+ * A single-series line on a zero baseline, with a hairline and dot at the hovered sample. `slots` is how many
+ * samples the full width holds, so the line grows in from the right while history fills up.
+ */
 function Sparkline({
   values,
+  slots,
   floor = 0,
-  hover,
+  hover = null,
   onHover,
-  label
+  label,
+  compact = false
 }: {
   values: number[];
+  slots: number;
   floor?: number;
-  hover: number | null;
-  onHover: (i: number | null) => void;
+  hover?: number | null;
+  /** Without it the line does not react to the pointer. */
+  onHover?: (i: number | null) => void;
   label: string;
+  /** A small inline line, for a row in a list. */
+  compact?: boolean;
 }) {
-  if (values.length < 2) return <div className="mt-auto h-10 pt-2 sm:h-12" />;
-  // Spread over the full two minutes, so the line grows in from the right while history fills up.
-  const slots = 120;
-  const top = Math.max(floor, ...values) || 1;
+  const height = compact ? 'h-6' : 'h-10 sm:h-12';
+  if (values.length < 2) return <div className={compact ? height : `mt-auto pt-2 ${height}`} />;
+  // A little headroom, so a steady value (memory, mostly) reads as a line, not as a full chart.
+  const top = Math.max(floor, Math.max(...values) * 1.25) || 1;
   const x = (i: number) => W - PAD - ((values.length - 1 - i) / (slots - 1)) * (W - 2 * PAD);
   const y = (v: number) => H - PAD - (Math.max(0, v) / top) * (H - 2 * PAD);
   const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const area = `${line}L${x(values.length - 1).toFixed(1)},${H - PAD}L${x(0).toFixed(1)},${H - PAD}Z`;
 
   function pointAt(clientX: number, rect: DOMRect) {
+    if (!onHover) return;
     const px = ((clientX - rect.left) / rect.width) * W;
     const i = Math.round(values.length - 1 - ((W - PAD - px) / (W - 2 * PAD)) * (slots - 1));
     onHover(i < 0 || i >= values.length ? null : i);
@@ -157,16 +207,16 @@ function Sparkline({
   const dot = hover !== null && values[hover] !== undefined ? { left: x(hover) / W, top: y(values[hover]) / H } : null;
 
   return (
-    <div className="relative mt-auto pt-2">
+    <div className={compact ? 'relative' : 'relative mt-auto pt-2'}>
       <svg
         viewBox={`0 0 ${W} ${H}`}
         preserveAspectRatio="none"
-        className="block h-10 w-full touch-none sm:h-12"
+        className={`block w-full ${height} ${onHover ? 'touch-none' : ''}`}
         role="img"
         aria-label={`${label}, last two minutes`}
         onPointerMove={(e) => pointAt(e.clientX, e.currentTarget.getBoundingClientRect())}
         onPointerDown={(e) => pointAt(e.clientX, e.currentTarget.getBoundingClientRect())}
-        onPointerLeave={() => onHover(null)}
+        onPointerLeave={() => onHover?.(null)}
       >
         <line x1={PAD} x2={W - PAD} y1={H - PAD} y2={H - PAD} className="stroke-slate-800" strokeWidth={1} />
         <path d={area} className="fill-cyan-400/10" />
@@ -199,5 +249,168 @@ function Sparkline({
         />
       )}
     </div>
+  );
+}
+
+// ---- Usage of several containers together (a stack), from the polled `/api/containers/stats` ----
+
+/** One poll of `/api/containers/stats`. */
+export interface StatsSnapshot {
+  /** Milliseconds since the epoch, when the answer came in. */
+  time: number;
+  stats: StatsMap;
+}
+
+const POLL_MS = 5000;
+const HISTORY_MS = 120_000;
+const POLL_SLOTS = HISTORY_MS / POLL_MS;
+
+/** Polls the stats of every visible running container, keeping the last two minutes of answers. */
+export function useStatsHistory(enabled = true): StatsSnapshot[] {
+  const [snapshots, setSnapshots] = useState<StatsSnapshot[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const stats = await api.get<StatsMap>('/api/containers/stats');
+        const time = Date.now();
+        if (!stopped) setSnapshots((prev) => [...prev.filter((p) => time - p.time < HISTORY_MS), { time, stats }]);
+      } catch (e) {
+        console.error('Failed to load container stats:', e);
+      }
+      if (!stopped) timer = setTimeout(() => void poll(), POLL_MS);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [enabled]);
+  return snapshots;
+}
+
+/**
+ * The summed use of the containers `match` picks, one sample per snapshot. Throughput is worked out per container
+ * and then added up, so a container that starts or stops does not read as a burst of traffic.
+ */
+export function groupSeries(snapshots: StatsSnapshot[], match: (id: string) => boolean): StatsSample[] {
+  return snapshots.map((snap, i) => {
+    const prev = snapshots[i - 1];
+    const secs = prev ? (snap.time - prev.time) / 1000 : 0;
+    const rate = (now: number, before: number | undefined) =>
+      secs > 0 && before !== undefined && now >= before ? (now - before) / secs : 0;
+    const sum: StatsSample = {
+      time: snap.time,
+      cpuPct: 0,
+      memUsage: 0,
+      memLimit: 0,
+      memPct: 0,
+      netIn: 0,
+      netOut: 0,
+      blkRead: 0,
+      blkWrite: 0,
+      netInRate: 0,
+      netOutRate: 0,
+      blkReadRate: 0,
+      blkWriteRate: 0
+    };
+    for (const [id, st] of Object.entries(snap.stats)) {
+      if (!st || !match(id)) continue;
+      const before = prev?.stats[id] ?? undefined;
+      sum.cpuPct += st.cpuPct;
+      sum.memUsage += st.memUsage;
+      sum.memLimit += st.memLimit;
+      sum.netIn += st.netIn;
+      sum.netOut += st.netOut;
+      sum.blkRead += st.blkRead;
+      sum.blkWrite += st.blkWrite;
+      sum.netInRate += rate(st.netIn, before?.netIn);
+      sum.netOutRate += rate(st.netOut, before?.netOut);
+      sum.blkReadRate += rate(st.blkRead, before?.blkRead);
+      sum.blkWriteRate += rate(st.blkWrite, before?.blkWrite);
+    }
+    return sum;
+  });
+}
+
+/** Stack pages list containers by their short id, the stats by the full one. */
+const isContainer = (shortId: string) => (id: string) => id.startsWith(shortId);
+
+/** Live use of a whole stack, and of each of its containers. */
+export function StackUsageCard({ containers }: { containers: StackContainer[] }) {
+  const running = containers.filter((c) => c.state === 'running');
+  const snapshots = useStatsHistory(running.length > 0);
+  if (running.length === 0) return null;
+
+  const ids = running.map((c) => c.id);
+  // The first poll has no earlier one, so its throughput reads 0: leave it out of the charts.
+  const samples = groupSeries(snapshots, (id) => ids.some((short) => id.startsWith(short))).slice(1);
+  const last = samples[samples.length - 1];
+
+  return (
+    <Card
+      title="Resource usage"
+      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 5 s</span>}
+    >
+      {!last ? (
+        <p className="text-sm text-slate-500">Waiting for the first samples…</p>
+      ) : (
+        <div className="space-y-4">
+          <UsageTiles
+            samples={samples}
+            slots={POLL_SLOTS}
+            memoryDetail={() => `in ${running.length} running container${running.length === 1 ? '' : 's'}`}
+          />
+          <div>
+            <div className="mb-1 grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-x-3 text-xs uppercase tracking-wide text-slate-500 sm:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem]">
+              <span>Container</span>
+              <span className="text-right sm:text-left">CPU</span>
+              <span className="text-right sm:text-left">Memory</span>
+              <span className="hidden sm:block">Network</span>
+            </div>
+            {containers.map((c) => (
+              <ContainerUsageRow key={c.id} container={c} snapshots={snapshots} />
+            ))}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ContainerUsageRow({ container: c, snapshots }: { container: StackContainer; snapshots: StatsSnapshot[] }) {
+  const samples = groupSeries(snapshots, isContainer(c.id)).slice(1);
+  const last = c.state === 'running' ? samples[samples.length - 1] : undefined;
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_5rem_5rem] items-center gap-x-3 border-t border-slate-800 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem]">
+      <Link to={`/containers/${c.id}`} className="truncate text-cyan-300 hover:underline" title={c.name}>
+        {c.name}
+      </Link>
+      {!last ? (
+        <span className="col-span-2 text-right text-xs text-slate-500 sm:col-span-3 sm:text-left">{c.state}</span>
+      ) : (
+        <>
+          <UsageCell value={`${last.cpuPct.toFixed(1)}%`} line={samples.map((s) => s.cpuPct)} floor={100} label="CPU" />
+          <UsageCell value={fmtSize(last.memUsage)} line={samples.map((s) => s.memUsage)} label="Memory" />
+          <span className="hidden whitespace-nowrap font-mono text-xs text-slate-400 sm:block">
+            ↓ {rate(last.netInRate)} ↑ {rate(last.netOutRate)}
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A value, with a small line of its last two minutes beside it where there is room. */
+function UsageCell({ value, line, floor, label }: { value: string; line: number[]; floor?: number; label: string }) {
+  return (
+    <span className="flex items-center justify-end gap-2 sm:justify-start">
+      <span className="whitespace-nowrap font-mono text-xs text-slate-200 sm:w-16">{value}</span>
+      <span className="hidden flex-1 sm:block">
+        <Sparkline values={line} slots={POLL_SLOTS} floor={floor} label={label} compact />
+      </span>
+    </span>
   );
 }
