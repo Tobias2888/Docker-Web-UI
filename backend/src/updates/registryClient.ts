@@ -76,8 +76,16 @@ async function bearerToken(
   return token;
 }
 
-/** The digest the tag points to now (the multi-platform index for multi-platform images, as Docker stores it). */
-export async function remoteDigest(imageRef: string): Promise<string> {
+/**
+ * A request to the registry for the image's repository at `path` (after `/v2/<repository>/`), answering the auth
+ * challenge with the saved credentials. Throws a readable error for refused, missing and rate-limited requests.
+ */
+async function registryRequest(
+  imageRef: string,
+  pathFor: (ref: ImageRef) => string,
+  init: { method: 'GET' | 'HEAD'; accept?: string },
+  notFound = 'tag not found in the registry'
+): Promise<Response> {
   const ref = parseImageRef(imageRef);
   if (!ref) throw new Error('pinned to a digest');
   const creds = await registryAuthFor(imageRef);
@@ -86,23 +94,27 @@ export async function remoteDigest(imageRef: string): Promise<string> {
       ? Buffer.from(`${creds.username ?? ''}:${creds.password ?? ''}`).toString('base64')
       : null;
   const scheme = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(ref.host) ? 'http' : 'https';
-  const url = `${scheme}://${ref.host}/v2/${ref.repository}/manifests/${encodeURIComponent(ref.tag)}`;
+  const base = `${scheme}://${ref.host}`;
+  const url = `${base}/v2/${ref.repository}/${pathFor(ref)}`;
 
-  const head = (authorization?: string) =>
+  const send = (authorization?: string) =>
     fetch(url, {
-      method: 'HEAD',
-      headers: { accept: MANIFEST_TYPES, ...(authorization ? { authorization } : {}) },
+      method: init.method,
+      headers: {
+        ...(init.accept ? { accept: init.accept } : {}),
+        ...(authorization ? { authorization } : {})
+      },
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
 
-  let res = await head();
+  let res = await send();
   if (res.status === 401) {
     const { scheme: authScheme, params } = parseChallenge(res.headers.get('www-authenticate') ?? '');
     if (authScheme === 'bearer') {
       const token = await bearerToken(params, ref.repository, basic);
-      if (token) res = await head(`Bearer ${token}`);
+      if (token) res = await send(`Bearer ${token}`);
     } else if (authScheme === 'basic' && basic) {
-      res = await head(`Basic ${basic}`);
+      res = await send(`Basic ${basic}`);
     }
   }
   if (res.status === 401 || res.status === 403) {
@@ -113,10 +125,44 @@ export async function remoteDigest(imageRef: string): Promise<string> {
         : 'not found in the registry, or it needs credentials (add them under Registries)'
     );
   }
-  if (res.status === 404) throw new Error('tag not found in the registry');
+  if (res.status === 404) throw new Error(notFound);
   if (res.status === 429) throw new Error('the registry limits requests right now; try again later');
   if (!res.ok) throw new Error(`the registry answered ${res.status}`);
+  return res;
+}
+
+/** The digest a tag points to now (the multi-platform index for multi-platform images, as Docker stores it). */
+export async function remoteDigest(imageRef: string): Promise<string> {
+  const res = await registryRequest(imageRef, (ref) => `manifests/${encodeURIComponent(ref.tag)}`, {
+    method: 'HEAD',
+    accept: MANIFEST_TYPES
+  });
   const digest = res.headers.get('docker-content-digest');
   if (!digest) throw new Error('the registry did not say which digest the tag has');
   return digest;
+}
+
+const TAG_PAGE = 1000;
+const MAX_TAG_PAGES = 20;
+
+/** Every tag of the image's repository (up to 20 000), following the registry's `Link: <…>; rel="next"` pages. */
+export async function listTags(imageRef: string): Promise<string[]> {
+  const tags: string[] = [];
+  let next: string | null = `tags/list?n=${TAG_PAGE}`;
+  for (let page = 0; next && page < MAX_TAG_PAGES; page++) {
+    const path: string = next;
+    const res = await registryRequest(imageRef, () => path, { method: 'GET' }, 'repository not found');
+    const body = (await res.json()) as { tags?: string[] | null };
+    tags.push(...(body.tags ?? []));
+    next = nextTagPage(res.headers.get('link'));
+  }
+  return tags;
+}
+
+/** `</v2/library/nginx/tags/list?last=x&n=1000>; rel="next"` → `tags/list?last=x&n=1000`. */
+export function nextTagPage(link: string | null): string | null {
+  const m = link?.match(/<([^>]+)>\s*;\s*rel="?next"?/);
+  if (!m) return null;
+  const q = m[1].indexOf('tags/list');
+  return q < 0 ? null : m[1].slice(q);
 }
