@@ -92,6 +92,9 @@ export function unsupportedReason(own: OwnContainer | null): string | null {
   return null;
 }
 
+/** Waits for the app to answer the update request, then runs compose with a clean environment. */
+export const HELPER_SCRIPT = 'sleep 3 && exec env -i PATH="$PATH" HOME=/root docker compose "$@"';
+
 /** The helper container that recreates the app service with compose. Values go in as argv, never as shell code. */
 export function helperOptions(own: OwnContainer): Docker.ContainerCreateOptions {
   const l = own.labels;
@@ -113,7 +116,9 @@ export function helperOptions(own: OwnContainer): Docker.ContainerCreateOptions 
   return {
     name: `dwui-self-update-${Date.now()}`,
     Image: own.image,
-    Entrypoint: ['sh', '-c', 'sleep 3 && exec docker compose "$@"', 'dwui-self-update'],
+    // `env -i`: compose takes variables from its environment over the project's .env, and this image sets some
+    // of its own (PORT=3000, …). Without them compose sees what it sees on the host: the .env alone.
+    Entrypoint: ['sh', '-c', HELPER_SCRIPT, 'dwui-self-update'],
     Cmd: args,
     WorkingDir: workingDir,
     // A TTY gives plain-text logs (no stream multiplexing) for `lastError`.
