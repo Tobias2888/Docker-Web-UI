@@ -96,7 +96,12 @@ export default function Layout() {
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-600 text-sm font-black text-white">
             D
           </span>
-          <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
+          <span className="flex flex-col leading-tight">
+            <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
+            <span className="font-mono text-[11px] text-slate-500" title="Docker Web UI version">
+              v{__APP_VERSION__}
+            </span>
+          </span>
         </Link>
         <button
           type="button"
