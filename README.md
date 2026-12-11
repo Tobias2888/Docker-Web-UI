@@ -26,7 +26,10 @@ You need Docker with the Compose plugin. Nothing has to be cloned or built: the 
 4. Open `http://<host>:3000` and complete the first-run wizard, which creates the admin user.
    Signing in over plain HTTP from another machine needs `COOKIE_SECURE=false` (see `.env`).
 
-Update later with `docker compose pull && docker compose up -d`.
+Update later from the UI as an admin (**Admin → Updates → Update Docker Web UI**), or on the host with
+`docker compose pull && docker compose up -d`. The in-app update pulls the new image and starts a short-lived
+helper container that runs `docker compose up -d --no-deps app` with your compose files, so the database keeps
+running; the page reloads by itself once the new version is up.
 
 <details>
 <summary><code>docker-compose.yml</code></summary>

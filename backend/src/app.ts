@@ -17,6 +17,8 @@ import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
 import dockerRoutes from './routes/docker';
 import volumeFileRoutes from './routes/volumeFiles';
+import selfUpdateRoutes from './routes/selfUpdate';
+import { appVersion } from './selfupdate';
 import updateRoutes from './routes/updates';
 import bandwidthRoutes from './routes/bandwidth';
 import environmentRoutes from './routes/environments';
@@ -147,7 +149,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.get('/healthz', async (req, reply) => {
     try {
       await pingDb();
-      return { status: 'ok', db: 'up' };
+      return { status: 'ok', db: 'up', version: appVersion };
     } catch {
       return reply.code(503).send({ status: 'degraded', db: 'down' });
     }
@@ -158,6 +160,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(dockerRoutes);
   await app.register(volumeFileRoutes);
   await app.register(updateRoutes);
+  await app.register(selfUpdateRoutes);
   await app.register(bandwidthRoutes);
   await app.register(stackRoutes);
   await app.register(externalStackRoutes);

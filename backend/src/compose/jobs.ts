@@ -191,7 +191,7 @@ export async function startJob(
     if (own)
       throw badRequest(
         'This stack runs Docker Web UI itself: deploying it from here would stop Docker Web UI in the middle of ' +
-          'the deploy. Update it on the host instead: docker compose pull && docker compose up -d'
+          'the deploy. Update it under Admin → Updates, or on the host: docker compose pull && docker compose up -d'
       );
     if (activeJobs.has(stack.id)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
