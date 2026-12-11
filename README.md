@@ -12,7 +12,8 @@ Self-hosted web UI and API to manage Docker stacks, containers, images, volumes 
 ## Quick start
 
 You need Docker with the Compose plugin. Nothing has to be cloned or built: the image is published at
-`ghcr.io/tobias2888/docker-web-ui`.
+`ghcr.io/tobias2888/docker-web-ui`, as `latest` and for every release by version (`1.2.3`, or `1.2` / `1` for the
+newest of a series), if you would rather pin one.
 
 1. Create a folder with the two files below: `docker-compose.yml` and `.env`.
 2. In `.env`, set `APP_SECRET` (`openssl rand -hex 32`), `POSTGRES_PASSWORD` and `STACKS_DIR`.

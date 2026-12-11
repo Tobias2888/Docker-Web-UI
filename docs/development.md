@@ -51,5 +51,6 @@ npm run format:check   # verify formatting (for CI)
 
 ## Container image
 
-`.github/workflows/docker-image.yml` builds the image for amd64 and arm64 on every push to `main` and pushes it
-to `ghcr.io/<owner>/<repo>:latest`. Pull requests only build it.
+`.github/workflows/docker-image.yml` builds the image for amd64 and arm64 when a release tag `vX.Y.Z` is pushed
+and publishes it to `ghcr.io/<owner>/<repo>` as `X.Y.Z`, `X.Y`, `X` and `latest` (a pre-release such as
+`v1.3.0-rc.1` gets only its own tag). Pull requests only build it. A merge into `main` alone publishes nothing.

@@ -1,14 +1,23 @@
 name: Docker image
 
-# Builds the app image and publishes it to GitHub Container Registry as ghcr.io/<owner>/<repo>:latest.
-# - push to main / manual run -> :latest (overwritten each time)
-# - pull request              -> build only (checks that the image still builds), nothing is pushed
+# Builds the app image and publishes it to GitHub Container Registry as ghcr.io/<owner>/<repo>.
+# - release tag vX.Y.Z (pushed, or a manual run on the tag) -> :X.Y.Z, :X.Y, :X and :latest
+#   (a pre-release such as v1.3.0-rc.1 gets only its own tag)
+# - pull request -> build only (checks that the image still builds), nothing is pushed
+# - manual run with `tag_latest_as` (e.g. 1.2.3) -> tags the image now at :latest as :1.2.3, :1.2 and :1, without
+#   building (for releases made before images were tagged by version)
+# A merge into main alone publishes nothing: every release is merged and then tagged (see AGENTS.md).
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tag_latest_as:
+        description: 'Only tag the current :latest image as this version (X.Y.Z), without building'
+        required: false
+        default: ''
 
 concurrency:
   group: docker-image-${{ github.ref }}
@@ -16,6 +25,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.tag_latest_as == ''
     runs-on: ubuntu-latest
     # A normal build takes a few minutes; one that hangs fails here instead of running for hours.
     timeout-minutes: 30
@@ -30,7 +40,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -43,15 +53,55 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: type=raw,value=latest
+          # `latest` comes with every release that is not a pre-release (flavor latest=auto).
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
 
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          # Without provenance records, which showed up as extra untagged versions in the registry.
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  tag-latest:
+    if: github.event_name == 'workflow_dispatch' && inputs.tag_latest_as != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The same image under more names, so its digest matches the version tags (Docker Web UI reads its own
+      # version from that).
+      - name: Tag :latest with the version
+        env:
+          VERSION: ${{ inputs.tag_latest_as }}
+        run: |
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "tag_latest_as must look like 1.2.3, got '$VERSION'" >&2
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create \
+            -t "$image:$VERSION" \
+            -t "$image:${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" \
+            -t "$image:${BASH_REMATCH[1]}" \
+            "$image:latest"
+          docker buildx imagetools inspect "$image:$VERSION"
