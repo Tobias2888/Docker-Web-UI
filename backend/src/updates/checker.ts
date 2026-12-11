@@ -9,7 +9,7 @@ import { connectedDrivers } from '../environments/registry';
 import type { EnvironmentDriver } from '../environments/types';
 import { PROJECT_LABEL } from '../auth/scope';
 import { remoteDigest } from './registryClient';
-import { cachedVersion, resolveVersions } from './versions';
+import { cachedVersion, knownTag, resolveVersions } from './versions';
 
 const SERVICE_LABEL = 'com.docker.compose.service';
 const CONCURRENCY = 4;
@@ -42,6 +42,8 @@ interface EnvState {
   checkedAt: Date | null;
   remote: Map<string, Remote>;
   running: Promise<void> | null;
+  /** Looking up the versions behind moving tags, after a check. */
+  resolving: Promise<void> | null;
   lastError: string | null;
 }
 
@@ -50,7 +52,7 @@ const states = new Map<number, EnvState>();
 function stateFor(envId: number): EnvState {
   let s = states.get(envId);
   if (!s) {
-    s = { checkedAt: null, remote: new Map(), running: null, lastError: null };
+    s = { checkedAt: null, remote: new Map(), running: null, resolving: null, lastError: null };
     states.set(envId, s);
   }
   return s;
@@ -110,13 +112,17 @@ async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<voi
   state.remote = remote;
   state.checkedAt = new Date();
 
-  // Versions behind moving tags are extra information: shown once found, never an error.
+  // Versions behind moving tags are extra information: looked up after the check has answered, shown once
+  // found, never an error.
+  if (state.resolving) return;
   const localDigests = new Map(images.map((i) => [i.Id, (i.RepoDigests ?? []).map(digestOf)]));
-  await eachLimited(refs, async (ref) => {
+  state.resolving = eachLimited(refs, async (ref) => {
     const now = remote.get(ref)?.digest;
     if (!now) return;
     const running = withRefs.filter((x) => x.ref === ref).flatMap((x) => localDigests.get(x.c.ImageID) ?? []);
     await resolveVersions(ref, [now, ...new Set(running)]).catch(() => {});
+  }).finally(() => {
+    state.resolving = null;
   });
 }
 
@@ -151,7 +157,7 @@ const OCI_VERSION = 'org.opencontainers.image.version';
 
 /**
  * The version a container runs: the version tag found for one of its image's digests, else the image's own
- * `org.opencontainers.image.version` label when that looks like a version.
+ * `org.opencontainers.image.version` label when it looks like a version and the repository has a tag of that name.
  */
 function runningVersion(ref: string, digests: Set<string>, labels: Record<string, string> | undefined) {
   for (const d of digests) {
@@ -159,7 +165,7 @@ function runningVersion(ref: string, digests: Set<string>, labels: Record<string
     if (v) return v;
   }
   const label = labels?.[OCI_VERSION];
-  return label && /^v?\d+(\.\d+)+/.test(label) ? label : undefined;
+  return label && /^v?\d+(\.\d+)+/.test(label) ? knownTag(ref, label) : undefined;
 }
 
 /** The containers' update status from the last check, against what the host runs right now. */

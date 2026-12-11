@@ -85,6 +85,22 @@ export function cachedVersion(ref: string, digest: string): string | undefined {
   return found.get(`${repoKey(ref)}@${digest}`);
 }
 
+/** Digests whose version was looked for and not found: not looked for again until this time. */
+const misses = new Map<string, number>();
+const MISS_TTL_MS = 24 * 60 * 60_000;
+/** The tags each repository had when last listed. */
+const repoTags = new Map<string, Set<string>>();
+
+/**
+ * `version` as a tag of the image's repository (as is or with a `v`), if the repository has such a tag. An image's
+ * version label is only trusted this way: it often names the base image's version instead (an Ubuntu `22.04`).
+ */
+export function knownTag(ref: string, version: string): string | undefined {
+  const tags = repoTags.get(repoKey(ref));
+  if (!tags) return undefined;
+  return [version, `v${version}`, version.replace(/^v/, '')].find((t) => tags.has(t));
+}
+
 /**
  * Finds the version tags for the given digests of `ref` (the current one in the registry and the ones containers
  * run). Digests already known are skipped; ones not found within `MAX_LOOKUPS` lookups stay unknown.
@@ -92,9 +108,14 @@ export function cachedVersion(ref: string, digest: string): string | undefined {
 export async function resolveVersions(ref: string, digests: string[]): Promise<void> {
   const parsed = parseImageRef(ref);
   if (!parsed || isExactVersion(parsed.tag)) return;
-  const wanted = new Set(digests.filter((d) => !cachedVersion(ref, d)));
+  const key = repoKey(ref);
+  const wanted = new Set(
+    digests.filter((d) => !cachedVersion(ref, d) && (misses.get(`${key}@${d}`) ?? 0) < Date.now())
+  );
   if (wanted.size === 0) return;
-  const candidates = versionCandidates(parsed.tag, await listTags(ref)).slice(0, MAX_LOOKUPS);
+  const tags = await listTags(ref);
+  repoTags.set(key, new Set(tags));
+  const candidates = versionCandidates(parsed.tag, tags).slice(0, MAX_LOOKUPS);
   const base = ref.slice(0, ref.length - (ref.endsWith(`:${parsed.tag}`) ? parsed.tag.length + 1 : 0));
   for (const tag of candidates) {
     if (wanted.size === 0) break;
@@ -105,8 +126,9 @@ export async function resolveVersions(ref: string, digests: string[]): Promise<v
       continue;
     }
     if (wanted.has(digest)) {
-      found.set(`${repoKey(ref)}@${digest}`, tag);
+      found.set(`${key}@${digest}`, tag);
       wanted.delete(digest);
     }
   }
+  for (const d of wanted) misses.set(`${key}@${d}`, Date.now() + MISS_TTL_MS);
 }

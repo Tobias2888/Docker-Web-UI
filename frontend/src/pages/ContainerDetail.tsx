@@ -193,7 +193,7 @@ function VersionValue({ image, update }: { image: string | undefined; update: Co
       <span className="font-mono">{current}</span>
       {update?.status === 'update_available' && (
         <span className="font-mono text-cyan-300" title="Newer in the registry">
-          → {next && next !== current ? next : 'newer build'}
+          → {!next ? 'newer' : next === current ? 'rebuilt' : next}
         </span>
       )}
     </span>
