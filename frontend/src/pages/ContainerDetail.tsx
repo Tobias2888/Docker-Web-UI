@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { api, errorMessage, short, wsUrl } from '../api';
 import { usePermissions } from '../auth';
@@ -8,8 +8,10 @@ import { inspectPortMappings, PortLinks } from '../ports';
 import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import type { ContainerInspect } from '../types';
+import type { ContainerUpdate } from '../updates';
 import { ContainerBandwidthCard } from '../bandwidth';
-import { UpdatesNotice, useUpdates } from '../updates';
+import { tagOf, UpdatesNotice, useUpdates } from '../updates';
+import { ContainerUsageCard } from '../usage';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
@@ -106,10 +108,16 @@ export default function ContainerDetail() {
         );
       })()}
 
+      {insp.State?.Status === 'running' && <ContainerUsageCard id={id} memoryLimit={insp.HostConfig?.Memory ?? 0} />}
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">
           <dl className="space-y-1.5 text-sm">
             <InfoRow label="Image" value={insp.Config?.Image} />
+            <InfoRow
+              label="Version"
+              value={<VersionValue image={insp.Config?.Image} update={updates.forContainer(id)} />}
+            />
             <InfoRow label="Created" value={new Date(insp.Created).toLocaleString()} />
             <InfoRow label="Restart policy" value={insp.HostConfig?.RestartPolicy?.Name} />
             <InfoRow
@@ -169,12 +177,29 @@ export default function ContainerDetail() {
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string | undefined }) {
+function InfoRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex justify-between gap-4 border-b border-slate-800 pb-1.5">
-      <dt className="text-slate-500">{label}</dt>
-      <dd className="text-right font-medium text-slate-200">{value ?? '—'}</dd>
+      <dt className="shrink-0 text-slate-500">{label}</dt>
+      <dd className="min-w-0 break-all text-right font-medium text-slate-200">{value ?? '—'}</dd>
     </div>
+  );
+}
+
+/** The version the container runs (the tag, or what `latest` stands for), and the newer one when there is one. */
+function VersionValue({ image, update }: { image: string | undefined; update: ContainerUpdate | undefined }) {
+  if (!image) return <>—</>;
+  const current = update?.version ?? tagOf(image);
+  const next = update?.status === 'update_available' ? (update.latestVersion ?? null) : null;
+  return (
+    <span className="inline-flex flex-wrap items-center justify-end gap-x-1.5">
+      <span className="font-mono">{current}</span>
+      {update?.status === 'update_available' && (
+        <span className="font-mono text-cyan-300" title="Newer in the registry">
+          → {!next ? 'newer' : next === current ? 'rebuilt' : next}
+        </span>
+      )}
+    </span>
   );
 }
 

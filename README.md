@@ -26,7 +26,10 @@ You need Docker with the Compose plugin. Nothing has to be cloned or built: the 
 4. Open `http://<host>:3000` and complete the first-run wizard, which creates the admin user.
    Signing in over plain HTTP from another machine needs `COOKIE_SECURE=false` (see `.env`).
 
-Update later with `docker compose pull && docker compose up -d`.
+Update later from the UI as an admin (**Admin → Updates → Update Docker Web UI**), or on the host with
+`docker compose pull && docker compose up -d`. The in-app update pulls the new image and starts a short-lived
+helper container that runs `docker compose up -d --no-deps app` with your compose files, so the database keeps
+running; the page reloads by itself once the new version is up.
 
 <details>
 <summary><code>docker-compose.yml</code></summary>
@@ -72,6 +75,7 @@ services:
       WEBHOOK_BLOCK_PRIVATE: ${WEBHOOK_BLOCK_PRIVATE:-false}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
       UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
+      STATS_INTERVAL_SECONDS: ${STATS_INTERVAL_SECONDS:-2}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
@@ -153,6 +157,11 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 
 # Hours between checks for newer container images in their registries (0 = only when asked).
 # UPDATE_CHECK_HOURS=6
+
+# Seconds between background readings of container CPU, memory and I/O, so the usage charts open with the last
+# two minutes filled in (0 = only while a page shows them). Other servers are read in the background only if
+# that is switched on for them under Servers.
+# STATS_INTERVAL_SECONDS=2
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300

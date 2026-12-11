@@ -6,6 +6,7 @@ import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
 import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
 import { StackBandwidthCard, useStackBandwidth } from '../bandwidth';
+import { StackUsageCard } from '../usage';
 import { ActivityFeed } from './Activity';
 import {
   api,
@@ -436,6 +437,7 @@ export default function StackDetail() {
               <span className="text-xs">Someone who may deploy this stack can update it.</span>
             )}
           </UpdatesNotice>
+          <StackUsageCard containers={containers} />
           <Card title="Containers">
             {containers.length === 0 ? (
               <p className="text-sm text-slate-500">No containers for this stack.</p>

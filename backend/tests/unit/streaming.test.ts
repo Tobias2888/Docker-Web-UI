@@ -63,6 +63,28 @@ describe('streaming helpers', () => {
     expect(norm.memUsage).toBe(20 * 1024 * 1024);
     expect(norm.netIn).toBe(1000);
   });
+
+  it('normalizeStats reads cgroup v2 samples like docker stats does', () => {
+    const norm = normalizeStats(
+      {
+        read: '2026-12-11T14:00:00.5Z',
+        memory_stats: { usage: 300, limit: 1000, stats: { inactive_file: 100 } },
+        blkio_stats: {
+          io_service_bytes_recursive: [
+            { op: 'read', value: 7 },
+            { op: 'write', value: 5 }
+          ]
+        }
+      },
+      null,
+      0
+    );
+    expect(norm.time).toBe(Date.parse('2026-12-11T14:00:00.5Z'));
+    expect(norm.memUsage).toBe(200);
+    expect(norm.memPct).toBe(20);
+    expect(norm.blkRead).toBe(7);
+    expect(norm.blkWrite).toBe(5);
+  });
 });
 
 describe('deploy output lines', async () => {

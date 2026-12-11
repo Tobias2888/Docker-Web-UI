@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { useSelfInfo } from './selfUpdate';
 import { getCurrentEnv } from './api';
 import { EnvironmentSwitcher } from './environments';
 import { useAuth } from './auth';
@@ -36,6 +37,7 @@ export default function Layout() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const { info: self } = useSelfInfo(user?.role === 'admin');
   const location = useLocation();
   // The mobile menu closes once a page is chosen.
   useEffect(() => setMenuOpen(false), [location.pathname]);
@@ -88,6 +90,7 @@ export default function Layout() {
 
   if (!user) return null;
   const role = user.role;
+  const selfUpdate = self?.updateStatus === 'update_available';
 
   const sidebar = (
     <>
@@ -96,7 +99,12 @@ export default function Layout() {
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-600 text-sm font-black text-white">
             D
           </span>
-          <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
+          <span className="flex flex-col leading-tight">
+            <span className="text-sm font-bold tracking-tight text-slate-100">Docker Web UI</span>
+            <span className="font-mono text-[11px] text-slate-500" title="Docker Web UI version">
+              v{__APP_VERSION__}
+            </span>
+          </span>
         </Link>
         <button
           type="button"
@@ -124,6 +132,12 @@ export default function Layout() {
             >
               <span className="w-4 text-center">{n.icon}</span>
               {n.label}
+              {n.to === '/admin' && selfUpdate && (
+                <span
+                  className="h-2 w-2 rounded-full bg-cyan-400"
+                  title="A new version of Docker Web UI is available"
+                />
+              )}
               {n.shortcut && (
                 <span className="ml-auto hidden font-mono text-xs text-slate-500 md:inline">{n.shortcut}</span>
               )}

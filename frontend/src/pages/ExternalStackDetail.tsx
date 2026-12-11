@@ -14,6 +14,7 @@ import { usePermissions } from '../auth';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
+import { StackUsageCard } from '../usage';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
 import type { ExternalStack, StackContainer } from '../types';
 import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
@@ -222,11 +223,20 @@ export default function ExternalStackDetail() {
 
       <UpdatesNotice updates={updates.forProject(stack.name)}>
         <p className="text-xs sm:max-w-xs">
-          {isAdmin && !stack.self ? 'Import the stack to update it from here, or run' : 'Run'}{' '}
+          {isAdmin && stack.self && (
+            <>
+              <Link to="/admin?tab=updates" className="text-cyan-300 underline">
+                Update Docker Web UI
+              </Link>{' '}
+              under Admin, or run{' '}
+            </>
+          )}
+          {isAdmin && stack.self ? null : isAdmin ? 'Import the stack to update it from here, or run' : 'Run'}{' '}
           <code className="rounded bg-slate-900/60 px-1">docker compose pull && docker compose up -d</code> in its
           folder on the host.
         </p>
       </UpdatesNotice>
+      <StackUsageCard containers={containers} />
       <Card title="Containers">
         {containers.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>

@@ -33,7 +33,7 @@ export interface RawStats {
   read?: { MtimeNano?: number } | string;
   cpu_stats?: CpuStats;
   precpu_stats?: CpuStats;
-  memory_stats?: { usage?: number; limit?: number };
+  memory_stats?: { usage?: number; limit?: number; stats?: Record<string, number> };
   networks?: Record<string, { rx_bytes?: number; tx_bytes?: number }>;
   blkio_stats?: { io_service_bytes_recursive?: Array<{ op: string; value: number }> | null };
 }
@@ -58,28 +58,35 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
  * (0 when there is no previous sample).
  */
 export function normalizeStats(raw: RawStats, last: RawStats | null, lastTime: number): NormalizedStats {
-  const mtime = typeof raw.read === 'object' ? raw.read.MtimeNano : undefined;
+  const read = typeof raw.read === 'string' ? Date.parse(raw.read) : raw.read?.MtimeNano;
   const cpuPct = last?.cpu_stats ? cpuPercent(raw.cpu_stats, last.cpu_stats) : 0;
-  const memUsage = raw.memory_stats?.usage ?? 0;
+  const memUsage = memoryInUse(raw.memory_stats);
   const memLimit = raw.memory_stats?.limit ?? 0;
   const networks = Object.values(raw.networks ?? {});
   const blkio = raw.blkio_stats?.io_service_bytes_recursive ?? [];
+  // cgroup v1 names the operations Read/Write, cgroup v2 read/write.
+  const io = (op: string) => sum(blkio.filter((x) => x.op.toLowerCase() === op).map((x) => x.value));
   return {
-    time: Number(mtime || lastTime),
+    time: Number(read || lastTime),
     cpuPct: round2(cpuPct),
     memUsage,
     memLimit,
     memPct: memLimit > 0 ? round2((memUsage / memLimit) * 100) : 0,
     netIn: sum(networks.map((n) => n.rx_bytes ?? 0)),
     netOut: sum(networks.map((n) => n.tx_bytes ?? 0)),
-    blkRead: sum(blkio.filter((x) => x.op === 'Read').map((x) => x.value)),
-    blkWrite: sum(blkio.filter((x) => x.op === 'Write').map((x) => x.value))
+    blkRead: io('read'),
+    blkWrite: io('write')
   };
 }
 
-/** Normalizes a one-shot (`stream: false`) sample, using Docker's own `precpu_stats` as the previous sample. */
-export function normalizeOneShotStats(raw: RawStats): NormalizedStats {
-  return normalizeStats(raw, raw.precpu_stats ? { cpu_stats: raw.precpu_stats } : null, Date.now());
+/**
+ * Memory in use the way `docker stats` counts it: without the page cache the kernel can drop at any time
+ * (`inactive_file` on cgroup v2, `total_inactive_file` on cgroup v1).
+ */
+function memoryInUse(mem: RawStats['memory_stats']): number {
+  const usage = mem?.usage ?? 0;
+  const cache = mem?.stats?.inactive_file ?? mem?.stats?.total_inactive_file ?? 0;
+  return cache < usage ? usage - cache : usage;
 }
 
 function cpuPercent(now: CpuStats | undefined, prev: CpuStats): number {

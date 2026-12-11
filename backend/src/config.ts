@@ -17,6 +17,11 @@ export type Config = {
   auditRetentionDays: number;
   /** Hours between automatic checks for newer container images; 0 = only when asked. */
   updateCheckHours: number;
+  /**
+   * Seconds between background readings of container stats, which keep the last two minutes ready for the usage
+   * charts; 0 = only read them while a page asks.
+   */
+  statsIntervalSeconds: number;
   /** API requests one client IP may make per minute. */
   rateLimitPerMinute: number;
   dockerSocket: string;
@@ -57,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     auditRetentionDays: int(env.AUDIT_RETENTION_DAYS, 365),
     rateLimitPerMinute: int(env.RATE_LIMIT_PER_MINUTE, 300),
     updateCheckHours: Math.max(0, int(env.UPDATE_CHECK_HOURS, 6)),
+    statsIntervalSeconds: Math.max(0, int(env.STATS_INTERVAL_SECONDS, 2)),
     dockerSocket:
       env.DOCKER_SOCKET ||
       (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),
