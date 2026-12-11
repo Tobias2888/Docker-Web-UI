@@ -15,6 +15,10 @@ const SERVICE_LABEL = 'com.docker.compose.service';
 const CONCURRENCY = 4;
 /** A check asked for within this time of the last one returns that one's results. */
 const MIN_GAP_MS = 30_000;
+/** How often the background loop looks for servers whose next check is due. */
+const TICK_MS = 60_000;
+/** A background check that failed (host or network down) is tried again after this, not a whole interval later. */
+const RETRY_MS = 15 * 60_000;
 
 export type UpdateStatus = 'up_to_date' | 'update_available' | 'unknown';
 
@@ -36,10 +40,16 @@ export interface ContainerUpdate {
 interface Remote {
   digest?: string;
   error?: string;
+  /** The registry could not be reached at all, as opposed to it refusing or not knowing the image. */
+  unreachable?: boolean;
 }
 
 interface EnvState {
   checkedAt: Date | null;
+  /** When the last check ended, successful or not (ms). */
+  attemptedAt: number | null;
+  /** The last check learned nothing: the host failed, or no registry could be reached. */
+  failed: boolean;
   remote: Map<string, Remote>;
   running: Promise<void> | null;
   /** Looking up the versions behind moving tags, after a check. */
@@ -52,7 +62,15 @@ const states = new Map<number, EnvState>();
 function stateFor(envId: number): EnvState {
   let s = states.get(envId);
   if (!s) {
-    s = { checkedAt: null, remote: new Map(), running: null, resolving: null, lastError: null };
+    s = {
+      checkedAt: null,
+      attemptedAt: null,
+      failed: false,
+      remote: new Map(),
+      running: null,
+      resolving: null,
+      lastError: null
+    };
     states.set(envId, s);
   }
   return s;
@@ -106,11 +124,13 @@ async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<voi
           : e.cause?.code
             ? `could not reach the registry (${e.cause.code})`
             : e.message;
-      remote.set(ref, { error: message });
+      remote.set(ref, { error: message, unreachable: e.name === 'TimeoutError' || !!e.cause?.code });
     }
   });
   state.remote = remote;
   state.checkedAt = new Date();
+  const results = [...remote.values()];
+  state.failed = results.some((x) => x.unreachable) && !results.some((x) => x.digest);
 
   // Versions behind moving tags are extra information: looked up after the check has answered, shown once
   // found, never an error.
@@ -137,8 +157,10 @@ export async function checkEnvironment(driver: EnvironmentDriver, opts: { force?
     })
     .catch((err: Error) => {
       state.lastError = err.message;
+      state.failed = true;
     })
     .finally(() => {
+      state.attemptedAt = Date.now();
       state.running = null;
     });
   return state.running;
@@ -213,14 +235,26 @@ export async function updateReport(driver: EnvironmentDriver): Promise<UpdateRep
   };
 }
 
-/** Checks every connected environment now and then every `updateCheckHours` (unless that is 0). */
+/** Whether the background loop should check now: never checked, the interval has passed, or a retry is due. */
+export function checkDue(
+  state: Pick<EnvState, 'attemptedAt' | 'failed'>,
+  intervalMs: number,
+  now = Date.now()
+): boolean {
+  if (state.attemptedAt === null) return true;
+  return now - state.attemptedAt >= (state.failed ? Math.min(RETRY_MS, intervalMs) : intervalMs);
+}
+
+/**
+ * Keeps every environment checked in the background, each `updateCheckHours` after its own last check (0 = only
+ * when asked). A server that is offline when its check is due gets it as soon as it is connected again.
+ */
 export function startUpdateChecks(): void {
-  const hours = config.updateCheckHours;
-  if (hours <= 0) return;
-  const all = () => {
-    for (const driver of connectedDrivers()) void checkEnvironment(driver);
-  };
-  // Shortly after start, once environments have connected.
-  setTimeout(all, 2 * 60_000).unref();
-  setInterval(all, hours * 60 * 60_000).unref();
+  const intervalMs = config.updateCheckHours * 60 * 60_000;
+  if (intervalMs <= 0) return;
+  setInterval(() => {
+    for (const driver of connectedDrivers()) {
+      if (checkDue(stateFor(driver.id), intervalMs)) void checkEnvironment(driver);
+    }
+  }, TICK_MS).unref();
 }

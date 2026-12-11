@@ -136,6 +136,11 @@ export function UpdatesBar({ updates, className = '' }: { updates: Updates; clas
             <span>Images up to date</span>
           )}
           <span title={new Date(report.checkedAt).toLocaleString()}>· checked {timeAgo(report.checkedAt)}</span>
+          {report.intervalHours > 0 && (
+            <span title="Checks run in the background, also while this page is closed">
+              · every {report.intervalHours}h
+            </span>
+          )}
         </>
       ) : (
         <span>Not checked for image updates yet</span>
