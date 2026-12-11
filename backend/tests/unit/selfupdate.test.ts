@@ -7,6 +7,7 @@ vi.mock('../../src/dockerclient/client', () => ({
 }));
 
 import {
+  HELPER_SCRIPT,
   helperOptions,
   ownFromInspect,
   startSelfUpdate,
@@ -69,7 +70,9 @@ describe('helperOptions', () => {
   it('recreates only the app service with the host compose files, values as argv', () => {
     const opts = helperOptions(own());
     expect(opts.Image).toBe('ghcr.io/tobias2888/docker-web-ui:latest');
-    expect(opts.Entrypoint).toEqual(['sh', '-c', 'sleep 3 && exec docker compose "$@"', 'dwui-self-update']);
+    expect(opts.Entrypoint).toEqual(['sh', '-c', HELPER_SCRIPT, 'dwui-self-update']);
+    // The image's own variables (PORT=3000, …) must not win over the project's .env.
+    expect(HELPER_SCRIPT).toContain('env -i');
     expect(opts.Cmd).toEqual([
       '-p',
       'dwui',
