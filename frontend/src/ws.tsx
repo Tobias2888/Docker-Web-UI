@@ -88,3 +88,61 @@ export function useContainerLogs(
   );
   return { lines, connected };
 }
+
+/** One live stats sample, with network and disk throughput worked out from the sample before it. */
+export interface StatsSample {
+  /** Milliseconds since the epoch. */
+  time: number;
+  cpuPct: number;
+  memUsage: number;
+  memLimit: number;
+  memPct: number;
+  netIn: number;
+  netOut: number;
+  blkRead: number;
+  blkWrite: number;
+  /** Bytes per second since the previous sample (0 for the first). */
+  netInRate: number;
+  netOutRate: number;
+  blkReadRate: number;
+  blkWriteRate: number;
+}
+
+type RawSample = Omit<StatsSample, 'netInRate' | 'netOutRate' | 'blkReadRate' | 'blkWriteRate'>;
+
+/** Docker sends one sample a second: two minutes of history. */
+const MAX_STATS_SAMPLES = 120;
+
+/** Streams a running container's CPU, memory, network and disk use, keeping the last two minutes. */
+export function useContainerStats(
+  containerId: string | null,
+  enabled = true
+): { samples: StatsSample[]; connected: boolean } {
+  const [samples, setSamples] = useState<StatsSample[]>([]);
+  const path = containerId && enabled ? `/api/ws/stats?container=${encodeURIComponent(containerId)}` : null;
+  const { connected } = useReconnectingSocket<{ t: string; d?: RawSample }>(
+    path,
+    (msg) => {
+      if (msg.t !== 'stats' || !msg.d) return;
+      const d = { ...msg.d, time: msg.d.time > 0 ? msg.d.time : Date.now() };
+      setSamples((prev) => {
+        const last = prev[prev.length - 1];
+        const secs = last ? (d.time - last.time) / 1000 : 0;
+        // Counters restart with the container: a drop is not negative traffic.
+        const rate = (now: number, before: number | undefined) =>
+          secs > 0 && before !== undefined && now >= before ? (now - before) / secs : 0;
+        const sample: StatsSample = {
+          ...d,
+          netInRate: rate(d.netIn, last?.netIn),
+          netOutRate: rate(d.netOut, last?.netOut),
+          blkReadRate: rate(d.blkRead, last?.blkRead),
+          blkWriteRate: rate(d.blkWrite, last?.blkWrite)
+        };
+        return [...prev.slice(-(MAX_STATS_SAMPLES - 1)), sample];
+      });
+    },
+    // The first sample after a (re)connect has no CPU delta yet; start the history fresh.
+    { maxDelayMs: 8000, onOpen: () => setSamples([]) }
+  );
+  return { samples, connected };
+}

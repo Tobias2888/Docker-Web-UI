@@ -9,6 +9,7 @@ import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import type { ContainerInspect } from '../types';
 import { ContainerBandwidthCard } from '../bandwidth';
+import { ContainerUsageCard } from '../usage';
 import { UpdatesNotice, useUpdates } from '../updates';
 
 export default function ContainerDetail() {
@@ -105,6 +106,8 @@ export default function ContainerDetail() {
           </UpdatesNotice>
         );
       })()}
+
+      {insp.State?.Status === 'running' && <ContainerUsageCard id={id} memoryLimit={insp.HostConfig?.Memory ?? 0} />}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">
