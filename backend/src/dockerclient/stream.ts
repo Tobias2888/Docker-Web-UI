@@ -89,11 +89,6 @@ function memoryInUse(mem: RawStats['memory_stats']): number {
   return cache < usage ? usage - cache : usage;
 }
 
-/** Normalizes a one-shot (`stream: false`) sample, using Docker's own `precpu_stats` as the previous sample. */
-export function normalizeOneShotStats(raw: RawStats): NormalizedStats {
-  return normalizeStats(raw, raw.precpu_stats ? { cpu_stats: raw.precpu_stats } : null, Date.now());
-}
-
 function cpuPercent(now: CpuStats | undefined, prev: CpuStats): number {
   const cpuDelta = (now?.cpu_usage?.total_usage ?? 0) - (prev.cpu_usage?.total_usage ?? 0);
   const sysDelta = (now?.system_cpu_usage ?? 0) - (prev.system_cpu_usage ?? 0);

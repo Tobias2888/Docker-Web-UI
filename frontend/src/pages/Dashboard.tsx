@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { useEvents } from '../ws';
-import { useStatsHistory } from '../usage';
+import { HostUsageCard, useStatsHistory } from '../usage';
 import { Badge, Button, Card, JobStatusPill, PageHeader, RunningBadge, Spinner, Progress } from '../ui';
 import type {
   ContainerStats,
@@ -85,22 +85,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {status && (
-        <div className="mb-6 grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <Card title="CPU usage">
-            <Progress value={usage.cpuHostPct} className="h-3" />
-            <div className="mt-2 text-xs text-slate-500">
-              {usage.cpuHostPct.toFixed(1)}% of {usage.cpuCores} cores
-            </div>
-          </Card>
-          <Card title="Memory usage">
-            <Progress value={usage.memPct} className="h-3" />
-            <div className="mt-2 text-xs text-slate-500">
-              Host memory: {fmtSize(usage.memUsed)} / {fmtSize(usage.memTotal)} ({usage.memPct.toFixed(1)}%)
-            </div>
-          </Card>
-        </div>
-      )}
+      {status && <HostUsageCard snapshots={snapshots} cpuCores={usage.cpuCores} memTotal={usage.memTotal} />}
 
       {status && (
         <StackUsage

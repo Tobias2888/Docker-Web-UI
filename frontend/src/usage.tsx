@@ -53,27 +53,46 @@ function UsageTiles({
   slots,
   memoryFloor,
   memoryDetail,
-  memoryExtra
+  memoryExtra,
+  cpuCores
 }: {
   samples: StatsSample[];
   slots: number;
+  /** Show CPU as a share of the whole host with this many cores, instead of 100% per core. */
+  cpuCores?: number;
   memoryFloor?: number;
   memoryDetail: (s: StatsSample) => string;
   memoryExtra?: (s: StatsSample) => ReactNode;
 }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
-      <Tile
-        label="CPU"
-        samples={samples}
-        slots={slots}
-        pick={(s) => s.cpuPct}
-        // 100% is one full core; keep that as the scale's floor so small loads look small.
-        floor={100}
-        value={(s) => `${s.cpuPct.toFixed(1)}%`}
-        detail={() => `peak ${Math.max(...samples.map((x) => x.cpuPct)).toFixed(1)}%`}
-        hint="100% = one full CPU core"
-      />
+      {cpuCores ? (
+        <Tile
+          label="CPU"
+          samples={samples}
+          slots={slots}
+          pick={(s) => s.cpuPct / cpuCores}
+          // Keep light loads low on the chart without flattening them to nothing.
+          floor={10}
+          value={(s) => `${(s.cpuPct / cpuCores).toFixed(1)}%`}
+          detail={() =>
+            `of ${cpuCores} cores · peak ${(Math.max(...samples.map((x) => x.cpuPct)) / cpuCores).toFixed(1)}%`
+          }
+          hint="Share of all the host's CPU cores"
+        />
+      ) : (
+        <Tile
+          label="CPU"
+          samples={samples}
+          slots={slots}
+          pick={(s) => s.cpuPct}
+          // 100% is one full core; keep that as the scale's floor so small loads look small.
+          floor={100}
+          value={(s) => `${s.cpuPct.toFixed(1)}%`}
+          detail={() => `peak ${Math.max(...samples.map((x) => x.cpuPct)).toFixed(1)}%`}
+          hint="100% = one full CPU core"
+        />
+      )}
       <Tile
         label="Memory"
         samples={samples}
@@ -262,6 +281,11 @@ export interface StatsSnapshot {
 }
 
 const POLL_MS = 5000;
+/**
+ * The second poll comes sooner: throughput needs two answers, and the card waits for it. The server keeps an answer
+ * for two seconds, so asking earlier would get the same one back.
+ */
+const SECOND_POLL_MS = 2100;
 const HISTORY_MS = 120_000;
 const POLL_SLOTS = HISTORY_MS / POLL_MS;
 
@@ -272,7 +296,9 @@ export function useStatsHistory(enabled = true): StatsSnapshot[] {
     if (!enabled) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let polls = 0;
     const poll = async () => {
+      polls++;
       try {
         const stats = await api.get<StatsMap>('/api/containers/stats');
         const time = Date.now();
@@ -280,7 +306,7 @@ export function useStatsHistory(enabled = true): StatsSnapshot[] {
       } catch (e) {
         console.error('Failed to load container stats:', e);
       }
-      if (!stopped) timer = setTimeout(() => void poll(), POLL_MS);
+      if (!stopped) timer = setTimeout(() => void poll(), polls === 1 ? SECOND_POLL_MS : POLL_MS);
     };
     void poll();
     return () => {
@@ -412,5 +438,40 @@ function UsageCell({ value, line, floor, label }: { value: string; line: number[
         <Sparkline values={line} slots={POLL_SLOTS} floor={floor} label={label} compact />
       </span>
     </span>
+  );
+}
+
+/** Live use of every container on the host together, for the dashboard. */
+export function HostUsageCard({
+  snapshots,
+  cpuCores,
+  memTotal
+}: {
+  snapshots: StatsSnapshot[];
+  cpuCores: number;
+  memTotal: number;
+}) {
+  const samples = groupSeries(snapshots, () => true).slice(1);
+  const last = samples[samples.length - 1];
+  const memPct = (s: StatsSample) => (memTotal > 0 ? (s.memUsage / memTotal) * 100 : 0);
+  return (
+    <Card
+      title="Resource usage"
+      className="mb-6"
+      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 5 s</span>}
+    >
+      {!last ? (
+        <p className="text-sm text-slate-500">Waiting for the first samples…</p>
+      ) : (
+        <UsageTiles
+          samples={samples}
+          slots={POLL_SLOTS}
+          cpuCores={cpuCores || undefined}
+          memoryFloor={memTotal || undefined}
+          memoryDetail={(s) => (memTotal > 0 ? `of ${fmtSize(memTotal)} (${memPct(s).toFixed(1)}%)` : '')}
+          memoryExtra={(s) => (memTotal > 0 ? <Progress value={memPct(s)} className="mt-2" /> : null)}
+        />
+      )}
+    </Card>
   );
 }

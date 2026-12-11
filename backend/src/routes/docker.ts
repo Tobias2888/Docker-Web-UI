@@ -7,7 +7,7 @@ import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/cl
 import { dockerFor, driverFor } from '../environments/registry';
 import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
 import { releaseExplorer } from '../dockerclient/volumeExplorer';
-import { normalizeOneShotStats, type NormalizedStats, type RawStats } from '../dockerclient/stream';
+import { sampleStats } from '../dockerclient/statsSampler';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
 import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
@@ -123,18 +123,10 @@ const systemUsage = cached(3000, async (docker) => {
 
 const containerStats = cached(2000, async (docker) => {
   const containers = await docker.listContainers({ all: true });
-  const running = containers.filter((c) => c.State === 'running');
-  const entries = await Promise.all(
-    running.map(async (c): Promise<[string, NormalizedStats | null]> => {
-      try {
-        const raw = await docker.getContainer(c.Id).stats({ stream: false });
-        return [c.Id, normalizeOneShotStats(raw as RawStats)];
-      } catch {
-        return [c.Id, null];
-      }
-    })
+  return sampleStats(
+    docker,
+    containers.filter((c) => c.State === 'running').map((c) => c.Id)
   );
-  return Object.fromEntries(entries);
 });
 
 function buildCreateOptions(body: z.infer<typeof createContainerSchema>): Docker.ContainerCreateOptions {
