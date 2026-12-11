@@ -252,7 +252,7 @@ function StackUsage({
     <Card
       title="Usage by stack"
       className="mb-6"
-      action={<span className="text-xs text-slate-500">share of the host · every 5 s</span>}
+      action={<span className="text-xs text-slate-500">share of the host · every 2 s</span>}
     >
       <div className="grid grid-cols-2 gap-x-4 pb-1 text-xs uppercase tracking-wide text-slate-500 sm:grid-cols-[minmax(0,1.2fr)_1fr_1fr]">
         <span className="hidden sm:block">Stack</span>

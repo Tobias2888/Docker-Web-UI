@@ -280,12 +280,7 @@ export interface StatsSnapshot {
   stats: StatsMap;
 }
 
-const POLL_MS = 5000;
-/**
- * The second poll comes sooner: throughput needs two answers, and the card waits for it. The server keeps an answer
- * for two seconds, so asking earlier would get the same one back.
- */
-const SECOND_POLL_MS = 2100;
+const POLL_MS = 2000;
 const HISTORY_MS = 120_000;
 const POLL_SLOTS = HISTORY_MS / POLL_MS;
 
@@ -296,9 +291,7 @@ export function useStatsHistory(enabled = true): StatsSnapshot[] {
     if (!enabled) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
     const poll = async () => {
-      polls++;
       try {
         const stats = await api.get<StatsMap>('/api/containers/stats');
         const time = Date.now();
@@ -306,7 +299,7 @@ export function useStatsHistory(enabled = true): StatsSnapshot[] {
       } catch (e) {
         console.error('Failed to load container stats:', e);
       }
-      if (!stopped) timer = setTimeout(() => void poll(), polls === 1 ? SECOND_POLL_MS : POLL_MS);
+      if (!stopped) timer = setTimeout(() => void poll(), POLL_MS);
     };
     void poll();
     return () => {
@@ -378,7 +371,7 @@ export function StackUsageCard({ containers }: { containers: StackContainer[] })
   return (
     <Card
       title="Resource usage"
-      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 5 s</span>}
+      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 2 s</span>}
     >
       {!last ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>
@@ -458,7 +451,7 @@ export function HostUsageCard({
     <Card
       title="Resource usage"
       className="mb-6"
-      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 5 s</span>}
+      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 2 s</span>}
     >
       {!last ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>

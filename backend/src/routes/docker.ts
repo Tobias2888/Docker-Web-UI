@@ -121,7 +121,8 @@ const systemUsage = cached(3000, async (docker) => {
   };
 });
 
-const containerStats = cached(2000, async (docker) => {
+// Kept for 1.5 s: pages poll every 2 s, so each poll gets a fresh answer while open tabs share one.
+const containerStats = cached(1500, async (docker) => {
   const containers = await docker.listContainers({ all: true });
   return sampleStats(
     docker,
