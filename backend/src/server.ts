@@ -10,6 +10,7 @@ import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
 import { pruneAudit } from './audit';
 import { releaseAllExplorers } from './dockerclient/volumeExplorer';
+import { cleanupSelfUpdateHelpers } from './selfupdate';
 
 const RETRY_MS = 2000;
 const MAX_ATTEMPTS = 60;
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
   await initScheduler();
   startMonitor();
   startUpdateChecks();
+  void cleanupSelfUpdateHelpers().catch(() => {});
   setInterval(
     () => {
       void pruneExpiredSessions().catch(() => {});

@@ -5,6 +5,7 @@ import { useAuth } from '../auth';
 import UserEditModal from '../UserEdit';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
 import { isMcpToken } from './AiAgents';
+import { SelfUpdateCard } from '../selfUpdate';
 import type { ApiToken, PublicUser, Role, StackSummary } from '../types';
 
 const EMPTY_USER_FORM = { name: '', email: '', password: '', role: 'stack_member' as Role };
@@ -12,7 +13,9 @@ const TOKEN_SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'] as const;
 
 export default function Admin() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<'users' | 'tokens'>('users');
+  const [tab, setTab] = useState<'users' | 'tokens' | 'updates'>(
+    new URLSearchParams(window.location.search).get('tab') === 'updates' ? 'updates' : 'users'
+  );
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [stacks, setStacks] = useState<StackSummary[]>([]);
@@ -141,9 +144,9 @@ export default function Admin() {
 
   return (
     <div>
-      <PageHeader title="Administration" desc="Users and API tokens · who did what is under Activity" />
+      <PageHeader title="Administration" desc="Users, API tokens and updates · who did what is under Activity" />
       <div className="mb-4 flex gap-2">
-        {(['users', 'tokens'] as const).map((t) => (
+        {(['users', 'tokens', 'updates'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -153,6 +156,8 @@ export default function Admin() {
           </button>
         ))}
       </div>
+
+      {tab === 'updates' && <SelfUpdateCard />}
 
       {tab === 'users' && (
         <Card title={`Users (${users.length})`} action={<Button onClick={() => setUserOpen(true)}>Create user</Button>}>
