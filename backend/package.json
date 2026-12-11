@@ -1,6 +1,6 @@
 {
   "name": "docker-web-ui-backend",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "private": true,
   "description": "Backend for the Docker Web UI",
   "main": "dist/server.js",
