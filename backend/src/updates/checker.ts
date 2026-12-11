@@ -9,6 +9,7 @@ import { connectedDrivers } from '../environments/registry';
 import type { EnvironmentDriver } from '../environments/types';
 import { PROJECT_LABEL } from '../auth/scope';
 import { remoteDigest } from './registryClient';
+import { cachedVersion, resolveVersions } from './versions';
 
 const SERVICE_LABEL = 'com.docker.compose.service';
 const CONCURRENCY = 4;
@@ -26,6 +27,10 @@ export interface ContainerUpdate {
   status: UpdateStatus;
   /** Why the status is unknown (local build, registry error, …). */
   reason?: string;
+  /** The version the container runs when its tag does not say (`latest` → `v2.12.1`), if it could be found. */
+  version?: string;
+  /** The version the tag points to in the registry now, if it could be found. */
+  latestVersion?: string;
 }
 
 interface Remote {
@@ -73,35 +78,46 @@ async function containersWithRefs(docker: Docker): Promise<Array<{ c: Docker.Con
   );
 }
 
-async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<void> {
-  const refs = [
-    ...new Set(
-      (await containersWithRefs(driver.docker())).map((x) => x.ref).filter((r) => !isImageId(r) && !r.includes('@'))
-    )
-  ];
-  const remote = new Map<string, Remote>();
+/** Runs `work` for every item, at most CONCURRENCY at a time. */
+async function eachLimited<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, refs.length) }, async () => {
-      while (next < refs.length) {
-        const ref = refs[next++];
-        try {
-          remote.set(ref, { digest: await remoteDigest(ref) });
-        } catch (err) {
-          const e = err as Error & { cause?: { code?: string } };
-          const message =
-            e.name === 'TimeoutError'
-              ? 'the registry did not answer in time'
-              : e.cause?.code
-                ? `could not reach the registry (${e.cause.code})`
-                : e.message;
-          remote.set(ref, { error: message });
-        }
-      }
+    Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
+      while (next < items.length) await work(items[next++]);
     })
   );
+}
+
+async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<void> {
+  const docker = driver.docker();
+  const [withRefs, images] = await Promise.all([containersWithRefs(docker), docker.listImages()]);
+  const refs = [...new Set(withRefs.map((x) => x.ref).filter((r) => !isImageId(r) && !r.includes('@')))];
+  const remote = new Map<string, Remote>();
+  await eachLimited(refs, async (ref) => {
+    try {
+      remote.set(ref, { digest: await remoteDigest(ref) });
+    } catch (err) {
+      const e = err as Error & { cause?: { code?: string } };
+      const message =
+        e.name === 'TimeoutError'
+          ? 'the registry did not answer in time'
+          : e.cause?.code
+            ? `could not reach the registry (${e.cause.code})`
+            : e.message;
+      remote.set(ref, { error: message });
+    }
+  });
   state.remote = remote;
   state.checkedAt = new Date();
+
+  // Versions behind moving tags are extra information: shown once found, never an error.
+  const localDigests = new Map(images.map((i) => [i.Id, (i.RepoDigests ?? []).map(digestOf)]));
+  await eachLimited(refs, async (ref) => {
+    const now = remote.get(ref)?.digest;
+    if (!now) return;
+    const running = withRefs.filter((x) => x.ref === ref).flatMap((x) => localDigests.get(x.c.ImageID) ?? []);
+    await resolveVersions(ref, [now, ...new Set(running)]).catch(() => {});
+  });
 }
 
 /** Looks up the registries now (or joins a check already running). */
@@ -131,12 +147,28 @@ export interface UpdateReport {
   containers: ContainerUpdate[];
 }
 
+const OCI_VERSION = 'org.opencontainers.image.version';
+
+/**
+ * The version a container runs: the version tag found for one of its image's digests, else the image's own
+ * `org.opencontainers.image.version` label when that looks like a version.
+ */
+function runningVersion(ref: string, digests: Set<string>, labels: Record<string, string> | undefined) {
+  for (const d of digests) {
+    const v = cachedVersion(ref, d);
+    if (v) return v;
+  }
+  const label = labels?.[OCI_VERSION];
+  return label && /^v?\d+(\.\d+)+/.test(label) ? label : undefined;
+}
+
 /** The containers' update status from the last check, against what the host runs right now. */
 export async function updateReport(driver: EnvironmentDriver): Promise<UpdateReport> {
   const state = stateFor(driver.id);
   const docker = driver.docker();
   const [containers, images] = await Promise.all([containersWithRefs(docker), docker.listImages()]);
   const digests = new Map(images.map((i) => [i.Id, new Set((i.RepoDigests ?? []).map(digestOf))]));
+  const labels = new Map(images.map((i) => [i.Id, i.Labels ?? {}]));
   return {
     checkedAt: state.checkedAt?.toISOString() ?? null,
     checking: !!state.running,
@@ -162,7 +194,15 @@ export async function updateReport(driver: EnvironmentDriver): Promise<UpdateRep
         const ownIdOnly = local.size === 1 && local.has(c.ImageID);
         return unknown(ownIdOnly ? 'built locally or not in a registry' : (remote.error ?? 'unknown'));
       }
-      return { ...base, status: local.has(remote.digest) ? 'up_to_date' : 'update_available' };
+      const upToDate = local.has(remote.digest);
+      const latestVersion = cachedVersion(ref, remote.digest);
+      const version = upToDate ? latestVersion : runningVersion(ref, local, labels.get(c.ImageID));
+      return {
+        ...base,
+        status: upToDate ? 'up_to_date' : 'update_available',
+        ...(version ? { version } : {}),
+        ...(latestVersion ? { latestVersion } : {})
+      };
     })
   };
 }

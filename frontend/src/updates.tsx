@@ -14,6 +14,25 @@ export interface ContainerUpdate {
   service: string | null;
   status: UpdateStatus;
   reason?: string;
+  /** Version the container runs when its tag does not say (`latest` → `v2.12.1`). */
+  version?: string;
+  /** Version the tag points to in the registry now. */
+  latestVersion?: string;
+}
+
+/** The tag in an image reference (`nginx:1.25` → `1.25`, `nginx` → `latest`). */
+export function tagOf(image: string): string {
+  const name = image.split('@')[0];
+  const colon = name.lastIndexOf(':');
+  return colon > name.lastIndexOf('/') ? name.slice(colon + 1) : 'latest';
+}
+
+/** "v2.12.0 → v2.12.1" for an update, from the versions found or else the tag; null when nothing is known. */
+export function versionChange(u: ContainerUpdate): string | null {
+  const from = u.version ?? tagOf(u.image);
+  const to = u.latestVersion ?? (u.version ? null : tagOf(u.image));
+  if (!to) return `${from} → newer`;
+  return from === to ? `${from} (rebuilt)` : `${from} → ${to}`;
 }
 
 export interface UpdateReport {
@@ -82,7 +101,7 @@ export function useUpdates(): Updates {
 export function UpdateBadge({ update }: { update: ContainerUpdate | undefined }) {
   if (update?.status !== 'update_available') return null;
   return (
-    <span title={`A newer ${update.image} is available in its registry`}>
+    <span title={`A newer ${update.image} is available in its registry: ${versionChange(update)}`}>
       <Badge tone="cyan">update</Badge>
     </span>
   );
@@ -144,12 +163,18 @@ export function UpdatesNotice({
   children: ReactNode;
 }) {
   if (updates.length === 0) return null;
-  const images = [...new Set(updates.map((u) => u.image))];
+  const lines = [...new Map(updates.map((u) => [`${u.image} ${versionChange(u)}`, u])).values()];
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <div className="font-medium">Newer images available</div>
-        <div className="break-words font-mono text-xs text-cyan-200/80">{images.join(', ')}</div>
+        <ul className="space-y-0.5 font-mono text-xs text-cyan-200/80">
+          {lines.map((u) => (
+            <li key={`${u.image} ${versionChange(u)}`} className="break-words">
+              {u.image} <span className="whitespace-nowrap text-cyan-100">{versionChange(u)}</span>
+            </li>
+          ))}
+        </ul>
       </div>
       <div className="shrink-0">{children}</div>
     </div>
