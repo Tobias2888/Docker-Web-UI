@@ -102,7 +102,9 @@ async function attachStats(socket: WebSocket, req: FastifyRequest): Promise<void
   stream.on('data', (buf: Buffer) => {
     try {
       const raw = JSON.parse(buf.toString()) as RawStats;
-      const norm = normalizeStats(raw, last, lastTime);
+      // Stamped with this server's clock, like the stats history the page combines it with: a remote host's
+      // clock can be off.
+      const norm = { ...normalizeStats(raw, last, lastTime), time: Date.now() };
       last = raw;
       lastTime = norm.time;
       send(socket, { t: 'stats', d: norm });

@@ -66,6 +66,8 @@ export interface ContainerStats {
 export type StatsMap = Record<string, ContainerStats | null>;
 
 export interface ContainerInspect {
+  /** The full container id. */
+  Id: string;
   Name: string;
   /** ISO timestamp */
   Created: string;
