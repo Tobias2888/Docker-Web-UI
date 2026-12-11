@@ -18,4 +18,5 @@ When releasing:
 
 1. Bump `version` in both `frontend/package.json` and `backend/package.json` to the same new version.
 2. Merge the branch into `main`.
-3. Tag the merge commit `vX.Y.Z` and push the tag along with `main`.
+3. Tag the merge commit `vX.Y.Z` and push the tag along with `main`. Pushing the tag builds and publishes the image
+   (`X.Y.Z`, `X.Y`, `X`, `latest`); a merge into `main` without a tag publishes nothing.
