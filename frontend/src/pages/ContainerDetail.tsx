@@ -108,7 +108,9 @@ export default function ContainerDetail() {
         );
       })()}
 
-      {insp.State?.Status === 'running' && <ContainerUsageCard id={id} memoryLimit={insp.HostConfig?.Memory ?? 0} />}
+      {insp.State?.Status === 'running' && (
+        <ContainerUsageCard id={insp.Id || id} memoryLimit={insp.HostConfig?.Memory ?? 0} />
+      )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title="Info">
