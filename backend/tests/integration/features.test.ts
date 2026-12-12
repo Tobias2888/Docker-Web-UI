@@ -276,8 +276,14 @@ describe('docker-web-ui integration', () => {
       const disId = disabled.json.user.id;
       await expectStatus(admin, 'PUT', `/api/admin/users/${disId}`, 200, { isActive: false });
       const c = new ApiClient(server.url);
-      await expectStatus(c, 'POST', '/api/auth/login', 401, { email: 'dis@example.com', password: PASSWORD });
+      const login = (password: string, status: number) =>
+        expectStatus(c, 'POST', '/api/auth/login', status, { email: 'dis@example.com', password });
+      expect((await login(PASSWORD, 403)).json.error.message).toBe('Your account was disabled by an admin');
+      expect(c.cookies.has('dwu_session')).toBe(false);
+      // Without the password, nothing tells that the account exists.
+      expect((await login('not-the-password', 401)).json.error.message).toBe('Invalid credentials');
       await expectStatus(admin, 'PUT', `/api/admin/users/${disId}`, 200, { isActive: true });
+      await login(PASSWORD, 200);
     });
 
     it('lets an admin edit name, email and password of other users', async () => {

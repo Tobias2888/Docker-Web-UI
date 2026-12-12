@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { badRequest, conflict, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
+import { badRequest, conflict, forbidden, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
 import { hashPassword, verifyPassword, hashToken } from '../lib/crypto';
 import * as usersRepo from '../db/repos/users';
 import * as sessionsRepo from '../db/repos/sessions';
@@ -103,18 +103,16 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const user = await usersRepo.findByEmail(email);
-    let ok = false;
-    if (user && user.is_active) {
-      ok = verifyPassword(password, user.password_hash);
-    }
-    if (!ok || !user) {
-      await loginFailed(
-        !user ? 'unknown user' : !user.is_active ? 'account disabled' : 'wrong password',
-        user?.id ?? null
-      );
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      await loginFailed(!user ? 'unknown user' : 'wrong password', user?.id ?? null);
       await sessionsRepo.recordLoginAttempt(`u:${email}`, 45, 10, 5);
       await sessionsRepo.recordLoginAttempt(`ip:${req.ip}`, 60, 15, 20);
       throw unauthorized('Invalid credentials');
+    }
+    // Only said to someone who knows the password, so strangers cannot find out which accounts exist.
+    if (!user.is_active) {
+      await loginFailed('account disabled', user.id);
+      throw forbidden('Your account was disabled by an admin', 'ACCOUNT_DISABLED');
     }
 
     await sessionsRepo.clearLoginAttempts(`u:${email}`);
