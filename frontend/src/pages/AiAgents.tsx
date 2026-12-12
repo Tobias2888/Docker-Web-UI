@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage, timeAgo } from '../api';
 import { useAuth } from '../auth';
 import { confirmDialog } from '../confirm';
-import { Badge, Button, Card, Field, Input, Modal, PageHeader, toast } from '../ui';
+import { Badge, Button, Card, Field, Input, MiniBtn, Modal, PageHeader, toast } from '../ui';
 import type { ApiToken } from '../types';
 
 export const isMcpToken = (t: ApiToken) => (t.scopes ?? []).includes('mcp:read');
@@ -106,23 +106,46 @@ export default function AiAgents() {
     }
   }
 
-  async function revoke(t: ApiToken) {
-    const ok = await confirmDialog({
-      title: `Revoke ${t.name}?`,
-      message: 'The AI agent using this token loses access immediately. This cannot be undone.',
-      confirmLabel: 'Revoke token'
-    });
-    if (!ok) return;
-    setBusy(`revoke:${t.id}`);
+  async function act(t: ApiToken, request: () => Promise<unknown>, done: string) {
+    setBusy(`token:${t.id}`);
     try {
-      await api.post(`/api/mcp-tokens/${t.id}/revoke`);
-      await load();
-      toast('Token revoked', 'success');
+      await request();
+      toast(done, 'success');
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
+      await load();
       setBusy('');
     }
+  }
+
+  async function revoke(t: ApiToken) {
+    const ok = await confirmDialog({
+      title: `Revoke ${t.name}?`,
+      message:
+        'The AI agent using this token loses access immediately. You can restore or delete the token afterwards.',
+      confirmLabel: 'Revoke token'
+    });
+    if (ok) await act(t, () => api.post(`/api/mcp-tokens/${t.id}/revoke`), 'Token revoked');
+  }
+
+  async function restore(t: ApiToken) {
+    const ok = await confirmDialog({
+      title: `Restore ${t.name}?`,
+      message: 'Any AI agent that still has this token gets its access back immediately.',
+      confirmLabel: 'Restore token',
+      danger: false
+    });
+    if (ok) await act(t, () => api.post(`/api/mcp-tokens/${t.id}/restore`), 'Token restored');
+  }
+
+  async function remove(t: ApiToken) {
+    const ok = await confirmDialog({
+      title: `Delete ${t.name}?`,
+      message: 'The token is removed for good and can no longer be restored. Its past calls stay in Activity.',
+      confirmLabel: 'Delete token'
+    });
+    if (ok) await act(t, () => api.del(`/api/mcp-tokens/${t.id}`), 'Token deleted');
   }
 
   const serverName = 'docker-web-ui';
@@ -160,49 +183,59 @@ export default function AiAgents() {
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                 <th className="pb-2">Name</th>
-                <th className="pb-2">Access</th>
-                {isAdmin && <th className="pb-2">Created by</th>}
-                <th className="pb-2">Last used</th>
-                <th className="pb-2">Expires</th>
+                <th className="hidden pb-2 sm:table-cell">Access</th>
+                {isAdmin && <th className="hidden pb-2 md:table-cell">Created by</th>}
+                <th className="hidden pb-2 sm:table-cell">Last used</th>
+                <th className="hidden pb-2 md:table-cell">Expires</th>
                 <th className="pb-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {tokens.map((t) => (
-                <tr key={t.id} className="border-t border-slate-800">
-                  <td className="py-2 font-medium text-slate-200">{t.name}</td>
-                  <td className="py-2">
-                    {t.scopes.includes('mcp:operate') ? (
-                      <Badge tone="amber">read & operate</Badge>
-                    ) : (
-                      <Badge tone="cyan">read-only</Badge>
-                    )}
-                  </td>
-                  {isAdmin && (
-                    <td className="py-2 text-xs text-slate-400">
-                      {t.mine ? 'you' : (t.created_by_email ?? 'deleted user')}
+              {tokens.map((t) => {
+                const creator = t.mine ? 'you' : (t.created_by_email ?? 'deleted user');
+                const lastUsed = t.last_used_at ? timeAgo(t.last_used_at) : 'never';
+                const expires = t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never';
+                const access = t.scopes.includes('mcp:operate') ? (
+                  <Badge tone="amber">read & operate</Badge>
+                ) : (
+                  <Badge tone="cyan">read-only</Badge>
+                );
+                return (
+                  <tr key={t.id} className="border-t border-slate-800">
+                    <td className="py-2 font-medium">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className={`break-all ${t.revoked_at ? 'text-slate-500' : 'text-slate-200'}`}>
+                          {t.name}
+                        </span>
+                        {t.revoked_at && <Badge tone="rose">revoked</Badge>}
+                        <span className="sm:hidden">{access}</span>
+                      </div>
+                      {/* Narrow screens: the hidden columns as a sub-line. */}
+                      <div className="mt-1 break-words text-xs font-normal text-slate-500 md:hidden">
+                        {isAdmin && <>by {creator} · </>}
+                        <span className="sm:hidden">used: {lastUsed} · </span>
+                        expires: {expires}
+                      </div>
                     </td>
-                  )}
-                  <td className="py-2 text-xs text-slate-500">{t.last_used_at ? timeAgo(t.last_used_at) : 'never'}</td>
-                  <td className="py-2 text-xs text-slate-500">
-                    {t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never'}
-                  </td>
-                  <td className="py-2 text-right">
-                    {t.revoked_at ? (
-                      <Badge tone="rose">revoked</Badge>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        className="text-xs text-rose-400"
-                        loading={busy === `revoke:${t.id}`}
-                        onClick={() => void revoke(t)}
-                      >
-                        Revoke
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                    <td className="hidden py-2 sm:table-cell">{access}</td>
+                    {isAdmin && <td className="hidden py-2 text-xs text-slate-400 md:table-cell">{creator}</td>}
+                    <td className="hidden py-2 text-xs text-slate-500 sm:table-cell">{lastUsed}</td>
+                    <td className="hidden py-2 text-xs text-slate-500 md:table-cell">{expires}</td>
+                    <td className="py-2">
+                      <div className="flex flex-col items-end justify-end gap-1 sm:flex-row sm:items-center">
+                        {t.revoked_at ? (
+                          <>
+                            <MiniBtn label="Restore" disabled={!!busy} onClick={() => void restore(t)} />
+                            <MiniBtn label="Delete" tone="danger" disabled={!!busy} onClick={() => void remove(t)} />
+                          </>
+                        ) : (
+                          <MiniBtn label="Revoke" tone="danger" disabled={!!busy} onClick={() => void revoke(t)} />
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
