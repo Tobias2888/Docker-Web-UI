@@ -1862,6 +1862,30 @@ describe('docker-web-ui integration', () => {
       expect(JSON.stringify(list.json)).not.toContain('token_hash');
     });
 
+    it('revokes, restores and deletes a token', async () => {
+      const { token } = (await admin.post('/api/mcp-tokens', { name: 'claude-temp', access: 'read' })).json;
+      const find = async () =>
+        (await admin.get('/api/mcp-tokens')).json.tokens.find((t: any) => t.name === 'claude-temp');
+      const { id } = await find();
+      const path = `/api/mcp-tokens/${id}`;
+      await expectStatus(admin, 'POST', `${path}/restore`, 404);
+      // Someone else's token cannot be touched by a non-admin.
+      await expectStatus(member, 'POST', `${path}/restore`, 404);
+      await expectStatus(member, 'DELETE', path, 404);
+
+      await expectStatus(admin, 'POST', `${path}/revoke`, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(401);
+      expect((await find()).revoked_at).toBeTruthy();
+
+      await expectStatus(admin, 'POST', `${path}/restore`, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(200);
+
+      await expectStatus(admin, 'DELETE', path, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(401);
+      expect(await find()).toBeUndefined();
+      await expectStatus(admin, 'DELETE', path, 404);
+    });
+
     it('rejects missing, wrong and non-MCP tokens', async () => {
       const anon = new ApiClient(server.url);
       expect((await anon.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401);
