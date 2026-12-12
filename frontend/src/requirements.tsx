@@ -60,6 +60,8 @@ export function RequirementsList({
 }) {
   const [data, setData] = useState<Requirements | null>(null);
   const [failed, setFailed] = useState('');
+  /** Opened or closed by hand; until then the list is open only if something in it needs attention. */
+  const [toggled, setToggled] = useState<boolean | null>(null);
 
   useEffect(() => {
     let stale = false;
@@ -83,16 +85,31 @@ export function RequirementsList({
   const blocks = (r: Requirement) => !r.met && (!trusted || r.always);
   const blocked = data?.requirements.some(blocks) ?? false;
 
+  const open = toggled ?? blocked;
+
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span className="text-xs font-medium text-slate-300">Requirements for untrusted stacks</span>
+      <button
+        type="button"
+        onClick={() => setToggled(!open)}
+        disabled={total === 0}
+        aria-expanded={open && total > 0}
+        className="-m-1 flex w-[calc(100%+0.5rem)] items-center justify-between gap-x-3 rounded p-1 py-1.5 text-left enabled:hover:bg-slate-800/50 sm:py-1"
+      >
+        <span className="flex items-center gap-2 text-xs font-medium text-slate-300">
+          {total > 0 && (
+            <span aria-hidden className={`text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`}>
+              ▶
+            </span>
+          )}
+          Requirements for untrusted stacks
+        </span>
         {total > 0 && (
-          <span className={`text-xs ${met === total ? 'text-emerald-400' : 'text-slate-400'}`}>
+          <span className={`whitespace-nowrap text-xs ${met === total ? 'text-emerald-400' : 'text-slate-400'}`}>
             {met} of {total} met
           </span>
         )}
-      </div>
+      </button>
       {problem ? (
         <p className="mt-1 text-xs text-amber-300">{problem}</p>
       ) : !data ? (
@@ -108,38 +125,43 @@ export function RequirementsList({
                   : 'The saved compose file meets all of them.'
                 : 'Not enforced, because the stack is trusted.'}
           </p>
-          <ul className="mt-2 space-y-1.5">
-            {data.requirements.map((r) => (
-              <li key={r.rule} className="flex gap-2 text-xs">
-                <span
-                  aria-label={r.met ? 'Met' : blocks(r) ? 'Not met' : 'Not met, not enforced'}
-                  className={`w-3 shrink-0 text-center font-bold ${
-                    r.met ? 'text-emerald-400' : blocks(r) ? 'text-rose-400' : 'text-amber-300'
-                  }`}
-                >
-                  {r.met ? '✓' : blocks(r) ? '✕' : '!'}
-                </span>
-                <div className="min-w-0">
-                  <span className={r.met ? 'text-slate-400' : 'text-slate-200'}>
-                    {label(r.rule, data)}
-                    {r.always && ' (also for trusted stacks)'}
+          {open && (
+            <ul className="mt-2 space-y-1.5">
+              {data.requirements.map((r) => (
+                <li key={r.rule} className="flex gap-2 text-xs">
+                  <span
+                    aria-label={r.met ? 'Met' : blocks(r) ? 'Not met' : 'Not met, not enforced'}
+                    className={`w-3 shrink-0 text-center font-bold ${
+                      r.met ? 'text-emerald-400' : blocks(r) ? 'text-rose-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {r.met ? '✓' : blocks(r) ? '✕' : '!'}
                   </span>
-                  {r.rule === 'images' && data.registries && (
-                    <details className="text-slate-500">
-                      <summary className="cursor-pointer">Allowed registries</summary>
-                      <span className="break-words">{data.registries.join(', ')}</span>
-                    </details>
-                  )}
-                  {r.problems.map((p) => (
-                    <div key={p.message} className={`break-words ${blocks(r) ? 'text-rose-300' : 'text-amber-300/80'}`}>
-                      {p.services.length > 0 && <span className="font-mono">{p.services.join(', ')}: </span>}
-                      {p.message}
-                    </div>
-                  ))}
-                </div>
-              </li>
-            ))}
-          </ul>
+                  <div className="min-w-0">
+                    <span className={r.met ? 'text-slate-400' : 'text-slate-200'}>
+                      {label(r.rule, data)}
+                      {r.always && ' (also for trusted stacks)'}
+                    </span>
+                    {r.rule === 'images' && data.registries && (
+                      <details className="text-slate-500">
+                        <summary className="cursor-pointer">Allowed registries</summary>
+                        <span className="break-words">{data.registries.join(', ')}</span>
+                      </details>
+                    )}
+                    {r.problems.map((p) => (
+                      <div
+                        key={p.message}
+                        className={`break-words ${blocks(r) ? 'text-rose-300' : 'text-amber-300/80'}`}
+                      >
+                        {p.services.length > 0 && <span className="font-mono">{p.services.join(', ')}: </span>}
+                        {p.message}
+                      </div>
+                    ))}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )}
     </div>
