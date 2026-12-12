@@ -1836,6 +1836,127 @@ describe('docker-web-ui integration', () => {
     });
   });
 
+  describe('usage history', () => {
+    const MIN = 60_000;
+    const HOUR = 60 * MIN;
+    const thisHour = Math.floor(Date.now() / HOUR) * HOUR;
+    let repo: typeof import('../../src/db/repos/usage');
+    let db: pg.Client;
+    let env = 0;
+    const row = (name: string, time: number, over: Record<string, unknown> = {}) => ({
+      environmentId: env,
+      project: 'blog',
+      name,
+      time,
+      samples: 30,
+      cpuAvg: 10,
+      cpuMax: 20,
+      memAvg: 1000,
+      memMax: 2000,
+      netIn: 5,
+      netOut: 1,
+      netMax: 9,
+      blkRead: 0,
+      blkWrite: 0,
+      blkMax: 0,
+      ...over
+    });
+
+    beforeAll(async () => {
+      process.env.DATABASE_URL = databaseUrl;
+      repo = await import('../../src/db/repos/usage');
+      db = new pg.Client({ connectionString: databaseUrl });
+      await db.connect();
+      // A server of its own, so the readings of this host do not mix in.
+      const r = await db.query(
+        `INSERT INTO environments (slug, name, kind, enabled) VALUES ('usage-it', 'Usage', 'ssh', false) RETURNING id`
+      );
+      env = Number(r.rows[0].id);
+    });
+
+    afterAll(async () => {
+      await db.query('DELETE FROM environments WHERE id = $1', [env]);
+      await db.end();
+      await (await import('../../src/db/pool')).pool.end();
+    });
+
+    it('condenses finished hours, once, and answers from them and the minutes not condensed yet', async () => {
+      const old = thisHour - 5 * HOUR;
+      await repo.insertMinutes([
+        row('web', old, { samples: 10, cpuAvg: 40, cpuMax: 90 }),
+        row('web', old + MIN, { samples: 30, cpuAvg: 20, cpuMax: 30 }),
+        row('web', thisHour, { cpuAvg: 7 }),
+        // A server that no longer exists does not fail the rest.
+        row('web', old, { environmentId: 999_999 })
+      ]);
+      const container = { project: 'blog', name: 'web' };
+      await repo.rollUpHours();
+      await repo.rollUpHours();
+      const hours = await db.query(
+        'SELECT h.* FROM usage_hours h JOIN usage_series s ON s.id = series_id WHERE environment_id = $1',
+        [env]
+      );
+      expect(hours.rows).toHaveLength(1);
+      expect(hours.rows[0]).toMatchObject({ samples: 40, cpu_avg: 25, cpu_max: 90 });
+
+      const points = await repo.usageHistory(env, '7d', { container });
+      expect(points.map((p) => [p.time, p.cpu, p.cpuMax])).toEqual([
+        [old, 25, 90],
+        [thisHour, 7, 20]
+      ]);
+      expect(await repo.usageHistory(env, '7d', { container: { ...container, project: 'other' } })).toEqual([]);
+    });
+
+    it('counts a container in a sum only for the time it ran', async () => {
+      const t = thisHour - 10 * HOUR;
+      await repo.insertMinutes([
+        row('web', t, { samples: 30, cpuAvg: 10 }),
+        row('job', t, { samples: 3, cpuAvg: 100 }),
+        row('db', t, { samples: 30, cpuAvg: 5, project: 'other' })
+      ]);
+      const at = (points: Array<{ time: number }>) => points.find((p) => p.time === t);
+      expect(at(await repo.usageHistory(env, '24h', { projects: ['blog'] }))).toMatchObject({ cpu: 20, cpuMax: null });
+      expect(at(await repo.usageHistory(env, '24h'))).toMatchObject({ cpu: 25 });
+      expect(at(await repo.usageHistory(env, '24h', { projects: [] }))).toBeUndefined();
+    });
+
+    it('deletes what is past its time', async () => {
+      await repo.insertMinutes([row('gone', Date.now() - 40 * 24 * HOUR), row('kept', Date.now() - 2 * 24 * HOUR)]);
+      await repo.rollUpHours();
+      await repo.pruneUsage(30);
+      const series = await db.query('SELECT name FROM usage_series WHERE environment_id = $1', [env]);
+      const names = series.rows.map((r) => r.name);
+      expect(names).toContain('kept');
+      expect(names).not.toContain('gone');
+      const minutes = await db.query(`SELECT 1 FROM usage_minutes WHERE time < now() - interval '25 hours'`);
+      expect(minutes.rows).toEqual([]);
+    });
+
+    it('shows users only what they may see', async () => {
+      const r = await admin.get('/api/usage/history?range=1h');
+      expect(r.status).toBe(200);
+      expect(r.json).toMatchObject({ recording: true, stepMs: MIN });
+      await expectStatus(admin, 'GET', '/api/usage/history?range=2y', 422);
+      await expectStatus(member, 'GET', '/api/usage/history?range=1h', 200);
+      await expectStatus(member, 'GET', '/api/usage/history?range=1h&project=someone-elses', 404);
+      const fixture = (globalThis as any).__fixtureName;
+      await expectStatus(admin, 'GET', `/api/usage/history?range=1h&container=${fixture}`, 200);
+      await expectStatus(member, 'GET', `/api/usage/history?range=1h&container=${fixture}`, 404);
+    });
+
+    it('records the containers of this host', { timeout: 100_000 }, async () => {
+      const fixture = (globalThis as any).__fixtureName;
+      await waitForCondition(
+        async () =>
+          (await admin.get(`/api/usage/history?range=1h&container=${fixture}`)).json.points.some(
+            (p: any) => p.mem > 0 && p.memMax >= p.mem
+          ),
+        90_000,
+        2000
+      );
+    });
+  });
+
   describe('MCP for AI agents', () => {
     let agent: ApiClient;
     let readToken = '';
@@ -1860,6 +1981,30 @@ describe('docker-web-ui integration', () => {
       const list = await admin.get('/api/mcp-tokens');
       expect(list.json.tokens.map((t: any) => t.name)).toEqual(expect.arrayContaining(['claude-read', 'claude-ops']));
       expect(JSON.stringify(list.json)).not.toContain('token_hash');
+    });
+
+    it('revokes, restores and deletes a token', async () => {
+      const { token } = (await admin.post('/api/mcp-tokens', { name: 'claude-temp', access: 'read' })).json;
+      const find = async () =>
+        (await admin.get('/api/mcp-tokens')).json.tokens.find((t: any) => t.name === 'claude-temp');
+      const { id } = await find();
+      const path = `/api/mcp-tokens/${id}`;
+      await expectStatus(admin, 'POST', `${path}/restore`, 404);
+      // Someone else's token cannot be touched by a non-admin.
+      await expectStatus(member, 'POST', `${path}/restore`, 404);
+      await expectStatus(member, 'DELETE', path, 404);
+
+      await expectStatus(admin, 'POST', `${path}/revoke`, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(401);
+      expect((await find()).revoked_at).toBeTruthy();
+
+      await expectStatus(admin, 'POST', `${path}/restore`, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(200);
+
+      await expectStatus(admin, 'DELETE', path, 200);
+      expect((await rpc(token, 'tools/list')).status).toBe(401);
+      expect(await find()).toBeUndefined();
+      await expectStatus(admin, 'DELETE', path, 404);
     });
 
     it('rejects missing, wrong and non-MCP tokens', async () => {

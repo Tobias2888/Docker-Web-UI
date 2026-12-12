@@ -61,6 +61,7 @@ const PHRASES: Record<string, string> = {
   'user.delete': 'deleted user',
   'token.create': 'created API token',
   'token.revoke': 'revoked API token',
+  'token.restore': 'restored API token',
   'token.delete': 'deleted API token',
   'v1.manifest.update': 'edited the compose file of',
   'mcp.call': 'used AI tool on'

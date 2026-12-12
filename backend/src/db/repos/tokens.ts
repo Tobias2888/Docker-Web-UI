@@ -62,6 +62,15 @@ export async function revokeToken(id: number): Promise<void> {
   if (!rows[0]) throw notFound('Token not found or already revoked');
 }
 
+/** Undoes a revocation: the same secret works again (unless it has expired). */
+export async function restoreToken(id: number): Promise<void> {
+  const rows = await query<ApiToken>(
+    'UPDATE api_tokens SET revoked_at = NULL WHERE id = $1 AND revoked_at IS NOT NULL RETURNING *',
+    [id]
+  );
+  if (!rows[0]) throw notFound('Token not found or not revoked');
+}
+
 export async function deleteToken(id: number): Promise<void> {
   const rows = await query('DELETE FROM api_tokens WHERE id = $1 RETURNING id', [id]);
   if (!rows[0]) throw notFound('Token not found');

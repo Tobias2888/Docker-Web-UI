@@ -4,13 +4,17 @@
  * The local host is read in the background every STATS_INTERVAL_SECONDS, other servers only when an admin switched
  * that on for them. Every host is also read when a page asks and the newest reading is older than `FRESH_MS`, so a
  * page that is open keeps its charts going on any host, and its readings join the history too.
+ *
+ * Readings of hosts that are read in the background also go to the usage recorder, which keeps them for longer.
  */
+import { PROJECT_LABEL } from '../auth/scope';
 import { config } from '../config';
 import { listEnvironments } from '../db/repos/environments';
 import { activeDrivers } from '../environments/registry';
 import { LOCAL_ENV_ID, type EnvironmentDriver } from '../environments/types';
 import { sampleStats } from './statsSampler';
 import type { NormalizedStats } from './stream';
+import { forgetUsage, recordUsage } from './usageRecorder';
 
 export interface StatsSnapshot {
   /** Milliseconds since the epoch, when the reading was taken. */
@@ -51,12 +55,25 @@ export function takeSnapshot(driver: EnvironmentDriver, now = Date.now): Promise
     try {
       const docker = driver.docker();
       const containers = await docker.listContainers({ all: false });
+      const running = containers.filter((c) => c.State === 'running');
       const stats = await sampleStats(
         docker,
-        containers.filter((c) => c.State === 'running').map((c) => c.Id)
+        running.map((c) => c.Id)
       );
       const snapshot = { time: now(), stats };
       host.snapshots = [...host.snapshots.filter((s) => snapshot.time - s.time < KEEP_MS), snapshot];
+      if (isRecorded(driver.id)) {
+        recordUsage(
+          driver.id,
+          snapshot.time,
+          running.map((c) => ({
+            id: c.Id,
+            name: c.Names?.[0]?.replace(/^\//, '') ?? c.Id,
+            project: c.Labels?.[PROJECT_LABEL] ?? ''
+          })),
+          stats
+        );
+      }
       return snapshot;
     } finally {
       host.pending = null;
@@ -89,9 +106,15 @@ export async function snapshotsSince(
 /** Drops the history of a server that was removed or disabled. */
 export function forgetHost(envId: number): void {
   hosts.delete(envId);
+  forgetUsage(envId);
 }
 
 let backgroundEnvs = new Set<number>([LOCAL_ENV_ID]);
+
+/** Whether the host's usage is kept beyond the last two minutes: only where it is read all the time. */
+export function isRecorded(envId: number): boolean {
+  return config.usageRetentionDays > 0 && config.statsIntervalSeconds > 0 && backgroundEnvs.has(envId);
+}
 
 async function reloadBackgroundSettings(): Promise<void> {
   const envs = await listEnvironments();

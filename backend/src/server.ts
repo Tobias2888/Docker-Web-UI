@@ -6,6 +6,7 @@ import { failInterruptedJobs } from './db/repos/jobs';
 import { startMonitor } from './streaming/monitor';
 import { startUpdateChecks } from './updates/checker';
 import { startStatsHistory } from './dockerclient/statsHistory';
+import { startUsageRecorder, writeUsage } from './dockerclient/usageRecorder';
 import { loadEnvironmentDrivers } from './environments/registry';
 import * as manager from './compose/manager';
 import { pruneExpiredSessions } from './db/repos/sessions';
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
   startMonitor();
   startUpdateChecks();
   startStatsHistory();
+  startUsageRecorder();
   void cleanupSelfUpdateHelpers().catch(() => {});
   setInterval(
     () => {
@@ -64,6 +66,7 @@ async function main(): Promise<void> {
   console.log(`[server] listening on :${config.port} (${config.nodeEnv})`);
 
   const shutdown = async () => {
+    await writeUsage({ all: true });
     await releaseAllExplorers().catch(() => {});
     await app.close().catch(() => {});
     process.exit(0);

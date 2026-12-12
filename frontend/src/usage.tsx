@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { api, fmtSize } from './api';
+import { api, errorMessage, fmtSize } from './api';
 import type { StackContainer, StatsMap } from './types';
 import { Card, Progress } from './ui';
 import { useContainerStats, type StatsSample } from './ws';
@@ -8,13 +8,15 @@ import { useContainerStats, type StatsSample } from './ws';
 /**
  * Live CPU, memory, network and disk use of one container: a stat tile per measure with the current value and a
  * two-minute sparkline. Hovering (or touching) a sparkline shows the value at that moment in the tile. The charts
- * open with the server's stats history (a reading every 2 s) and go on with the live stream (one a second).
+ * open with the server's stats history (a reading every 2 s) and go on with the live stream (one a second). The
+ * longer ranges come from the database, see `HistoryTiles`.
  */
 
 const rate = (bytesPerSec: number) => `${fmtSize(bytesPerSec)}/s`;
 
 export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimit: number }) {
   const { samples: all, connected } = useContainerStats(id);
+  const [range, setRange] = useState<Range>('live');
   const [history, setHistory] = useState<StatsSample[]>([]);
   useEffect(() => {
     let stale = false;
@@ -41,13 +43,19 @@ export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimi
     <Card
       title="Resource usage"
       action={
-        <span className="flex items-center gap-1.5 text-xs text-slate-500">
+        <RangePicker range={range} onChange={setRange}>
           <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-          {connected ? 'live · last 2 min' : 'connecting…'}
-        </span>
+          {connected ? 'last 2 min' : 'connecting…'}
+        </RangePicker>
       }
     >
-      {!last ? (
+      {range !== 'live' ? (
+        <HistoryTiles
+          range={range}
+          filter={`container=${encodeURIComponent(id)}`}
+          memoryFloor={memoryLimit > 0 ? memoryLimit : undefined}
+        />
+      ) : !last ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>
       ) : (
         <UsageTiles
@@ -146,54 +154,75 @@ function UsageTiles({
   );
 }
 
-function Tile({
+function Tile<T extends { time: number }>({
   label,
   samples,
   windowMs,
+  end,
+  gapMs,
+  span,
   pick,
   floor,
   value,
   detail,
   extra,
-  hint
+  hint,
+  summary,
+  when
 }: {
   label: string;
-  samples: StatsSample[];
+  samples: T[];
   /** How much time the chart's full width spans. */
   windowMs: number;
-  pick: (s: StatsSample) => number;
+  /** See `Sparkline`. */
+  end?: number;
+  gapMs?: number;
+  span?: string;
+  pick: (s: T) => number;
   /** Lowest top of the scale, so a flat line near zero does not fill the chart. */
   floor?: number;
   /** One value, or several shown side by side that wrap onto lines of their own where the tile is narrow. */
-  value: (s: StatsSample) => string | string[];
-  detail: (s: StatsSample) => string | null;
-  extra?: (s: StatsSample) => ReactNode;
+  value: (s: T) => string | string[];
+  detail: (s: T) => string | null;
+  extra?: (s: T) => ReactNode;
   hint?: string;
+  /** Shown while nothing is hovered, instead of the newest sample. */
+  summary?: { value: string | string[]; detail: string };
+  /** The time of the hovered sample in words, instead of how many seconds ago it was. */
+  when?: (time: number) => string;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const last = samples[samples.length - 1];
   const shown = hover !== null ? (samples[hover] ?? last) : last;
   const ago = Math.round((last.time - shown.time) / 1000);
+  const total = hover === null ? summary : undefined;
 
   return (
     <div className="flex min-w-0 flex-col rounded-lg border border-slate-800 bg-slate-950/40 p-2.5 sm:p-3" title={hint}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs text-slate-500">{label}</span>
-        {hover !== null && <span className="text-xs text-slate-500">{ago > 0 ? `${ago}s ago` : 'now'}</span>}
+        {hover !== null && (
+          <span className="whitespace-nowrap text-xs text-slate-500">
+            {when ? when(shown.time) : ago > 0 ? `${ago}s ago` : 'now'}
+          </span>
+        )}
       </div>
       <div className="mt-0.5 flex flex-wrap gap-x-3 font-mono text-sm font-semibold text-slate-100 sm:text-lg">
-        {[value(shown)].flat().map((v) => (
+        {[total?.value ?? value(shown)].flat().map((v) => (
           <span key={v.slice(0, 1)} className="whitespace-nowrap">
             {v}
           </span>
         ))}
       </div>
-      <div className="min-h-[1rem] break-words text-xs text-slate-500">{detail(shown)}</div>
+      <div className="min-h-[1rem] break-words text-xs text-slate-500">{total?.detail ?? detail(shown)}</div>
       {extra?.(shown)}
       <Sparkline
         values={samples.map(pick)}
         times={samples.map((s) => s.time)}
         windowMs={windowMs}
+        end={end}
+        gapMs={gapMs}
+        span={span}
         floor={floor}
         hover={hover}
         onHover={setHover}
@@ -216,6 +245,9 @@ function Sparkline({
   values,
   times,
   windowMs,
+  end = times[times.length - 1],
+  gapMs = Infinity,
+  span = 'last two minutes',
   floor = 0,
   hover = null,
   onHover,
@@ -227,6 +259,12 @@ function Sparkline({
   times: number[];
   /** How much time the chart's full width spans. */
   windowMs: number;
+  /** The time at the right edge; the newest value's without it. */
+  end?: number;
+  /** Values further apart than this are not joined: nothing is known about the time between them. */
+  gapMs?: number;
+  /** The time shown, in words, for screen readers. */
+  span?: string;
   floor?: number;
   hover?: number | null;
   /** Without it the line does not react to the pointer. */
@@ -237,15 +275,29 @@ function Sparkline({
 }) {
   const clipId = useId();
   const height = compact ? 'h-6' : 'h-10 sm:h-12';
-  if (values.length < 2) return <div className={compact ? height : `mt-auto pt-2 ${height}`} />;
+  if (values.length < (gapMs === Infinity ? 2 : 1))
+    return <div className={compact ? height : `mt-auto pt-2 ${height}`} />;
   // A little headroom, so a steady value (memory, mostly) reads as a line, not as a full chart.
   const top = Math.max(floor, Math.max(...values) * 1.25) || 1;
-  const end = times[times.length - 1];
   // Readings older than the window lie left of the chart and are clipped, so the line runs to the edge.
   const x = (i: number) => W - PAD - ((end - times[i]) / windowMs) * (W - 2 * PAD);
   const y = (v: number) => H - PAD - (Math.max(0, v) / top) * (H - 2 * PAD);
-  const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
-  const area = `${line}L${x(values.length - 1).toFixed(1)},${H - PAD}L${x(0).toFixed(1)},${H - PAD}Z`;
+  // One run of values after another, split at the gaps.
+  const runs: number[][] = [];
+  values.forEach((_, i) => {
+    if (i > 0 && times[i] - times[i - 1] <= gapMs) runs[runs.length - 1].push(i);
+    else runs.push([i]);
+  });
+  const path = (run: number[]) => {
+    const d = run.map((i, n) => `${n ? 'L' : 'M'}${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join('');
+    // A value on its own: a line of no length, which the round caps draw as a dot.
+    return run.length > 1 ? d : `${d}h0.01`;
+  };
+  const line = runs.map(path).join('');
+  const area = runs
+    .filter((run) => run.length > 1)
+    .map((run) => `${path(run)}L${x(run[run.length - 1]).toFixed(1)},${H - PAD}L${x(run[0]).toFixed(1)},${H - PAD}Z`)
+    .join('');
 
   function pointAt(clientX: number, rect: DOMRect) {
     if (!onHover) return;
@@ -257,7 +309,7 @@ function Sparkline({
     times.forEach((ti, i) => {
       if (Math.abs(ti - t) < Math.abs(times[best] - t)) best = i;
     });
-    onHover(best);
+    onHover(Math.abs(times[best] - t) > gapMs ? null : best);
   }
 
   const dot = hover !== null && values[hover] !== undefined ? { left: x(hover) / W, top: y(values[hover]) / H } : null;
@@ -269,7 +321,7 @@ function Sparkline({
         preserveAspectRatio="none"
         className={`block w-full ${height} ${onHover ? 'touch-none' : ''}`}
         role="img"
-        aria-label={`${label}, last two minutes`}
+        aria-label={`${label}, ${span}`}
         onPointerMove={(e) => pointAt(e.clientX, e.currentTarget.getBoundingClientRect())}
         onPointerDown={(e) => pointAt(e.clientX, e.currentTarget.getBoundingClientRect())}
         onPointerLeave={() => onHover?.(null)}
@@ -418,7 +470,8 @@ export function groupSeries(snapshots: StatsSnapshot[], match: (id: string) => b
 const isContainer = (shortId: string) => (id: string) => id.startsWith(shortId);
 
 /** Live use of a whole stack, and of each of its containers. */
-export function StackUsageCard({ containers }: { containers: StackContainer[] }) {
+export function StackUsageCard({ containers, project }: { containers: StackContainer[]; project: string }) {
+  const [range, setRange] = useState<Range>('live');
   const running = containers.filter((c) => c.state === 'running');
   const snapshots = useStatsHistory(running.length > 0);
   if (running.length === 0) return null;
@@ -431,18 +484,27 @@ export function StackUsageCard({ containers }: { containers: StackContainer[] })
   return (
     <Card
       title="Resource usage"
-      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 2 s</span>}
+      action={
+        <RangePicker range={range} onChange={setRange}>
+          all containers · last 2 min
+        </RangePicker>
+      }
     >
-      {!last ? (
+      {!last && range === 'live' ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>
       ) : (
         <div className="space-y-4">
-          <UsageTiles
-            samples={samples}
-            windowMs={HISTORY_MS}
-            memoryDetail={() => `in ${running.length} running container${running.length === 1 ? '' : 's'}`}
-          />
+          {range === 'live' ? (
+            <UsageTiles
+              samples={samples}
+              windowMs={HISTORY_MS}
+              memoryDetail={() => `in ${running.length} running container${running.length === 1 ? '' : 's'}`}
+            />
+          ) : (
+            <HistoryTiles range={range} filter={`project=${encodeURIComponent(project)}`} />
+          )}
           <div>
+            {range !== 'live' && <p className="mb-2 text-xs text-slate-500">Right now:</p>}
             <div className="mb-1 grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-x-3 text-xs uppercase tracking-wide text-slate-500 sm:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem]">
               <span>Container</span>
               <span className="text-right sm:text-left">CPU</span>
@@ -527,6 +589,7 @@ export function HostUsageCard({
   cpuCores: number;
   memTotal: number;
 }) {
+  const [range, setRange] = useState<Range>('live');
   const samples = groupSeries(snapshots, () => true).slice(1);
   const last = samples[samples.length - 1];
   const memPct = (s: StatsSample) => (memTotal > 0 ? (s.memUsage / memTotal) * 100 : 0);
@@ -534,9 +597,15 @@ export function HostUsageCard({
     <Card
       title="Resource usage"
       className="mb-6"
-      action={<span className="text-xs text-slate-500">all containers · last 2 min · every 2 s</span>}
+      action={
+        <RangePicker range={range} onChange={setRange}>
+          all containers · last 2 min
+        </RangePicker>
+      }
     >
-      {!last ? (
+      {range !== 'live' ? (
+        <HistoryTiles range={range} cpuCores={cpuCores || undefined} memoryFloor={memTotal || undefined} />
+      ) : !last ? (
         <p className="text-sm text-slate-500">Waiting for the first samples…</p>
       ) : (
         <UsageTiles
@@ -549,5 +618,225 @@ export function HostUsageCard({
         />
       )}
     </Card>
+  );
+}
+
+// ---- Usage over a longer time, from the database ----
+
+/** The stretch of time each button shows; `busiest` names one point of it, for the peak of a sum. */
+const RANGES = {
+  live: { label: 'Live', span: 'last two minutes', busiest: '' },
+  '1h': { label: '1h', span: 'last hour', busiest: 'busiest minute' },
+  '24h': { label: '24h', span: 'last 24 hours', busiest: 'busiest 5 min' },
+  '7d': { label: '7d', span: 'last 7 days', busiest: 'busiest hour' },
+  '30d': { label: '30d', span: 'last 30 days', busiest: 'busiest hour' }
+} as const;
+type Range = keyof typeof RANGES;
+
+/** Picks how far back the charts go. The children say what the live view shows, where there is room. */
+function RangePicker({
+  range,
+  onChange,
+  children
+}: {
+  range: Range;
+  onChange: (range: Range) => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      {range === 'live' && (
+        <span className="hidden items-center gap-1.5 text-xs text-slate-500 sm:flex">{children}</span>
+      )}
+      <div className="flex rounded-md bg-slate-950/60 p-0.5" role="group" aria-label="Time range">
+        {(Object.keys(RANGES) as Range[]).map((r) => (
+          <button
+            key={r}
+            type="button"
+            aria-pressed={r === range}
+            title={RANGES[r].span}
+            onClick={() => onChange(r)}
+            className={`rounded px-2.5 py-1.5 text-xs font-medium sm:px-2 sm:py-1 ${
+              r === range ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {RANGES[r].label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Average use over one step of the chart. The peaks are null for several containers: they do not peak at once. */
+interface UsagePoint {
+  /** Start of the step, in milliseconds since the epoch. */
+  time: number;
+  cpu: number;
+  cpuMax: number | null;
+  mem: number;
+  memMax: number | null;
+  netIn: number;
+  netOut: number;
+  netMax: number | null;
+  blkRead: number;
+  blkWrite: number;
+  blkMax: number | null;
+}
+
+interface UsageHistory {
+  /** Whether this server's usage is being stored at all. */
+  recording: boolean;
+  spanMs: number;
+  stepMs: number;
+  points: UsagePoint[];
+}
+
+const HISTORY_POLL_MS = 60_000;
+
+function useUsageHistory(query: string) {
+  const [state, setState] = useState<{ query: string; end: number; data?: UsageHistory; error?: string }>();
+  useEffect(() => {
+    let stale = false;
+    const load = () =>
+      api
+        .get<UsageHistory>(`/api/usage/history?${query}`)
+        .then((data) => {
+          if (!stale) setState({ query, end: Date.now(), data });
+        })
+        .catch((e: unknown) => {
+          // A failed refresh leaves the charts as they are; the next one is a minute away.
+          if (!stale)
+            setState((prev) => (prev?.query === query && prev.data ? prev : { query, end: 0, error: errorMessage(e) }));
+        });
+    void load();
+    const timer = setInterval(() => void load(), HISTORY_POLL_MS);
+    return () => {
+      stale = true;
+      clearInterval(timer);
+    };
+  }, [query]);
+  // What was loaded for another range must not be drawn on this one's scale.
+  return state?.query === query ? state : undefined;
+}
+
+/** The four stat tiles over a longer time: the average and peak, and on hover the figures of that moment. */
+function HistoryTiles({
+  range,
+  filter = '',
+  cpuCores = 1,
+  memoryFloor
+}: {
+  range: Exclude<Range, 'live'>;
+  /** Whose usage, as a query string (`container=…` or `project=…`); everything visible without it. */
+  filter?: string;
+  /** Show CPU as a share of the whole host with this many cores, instead of 100% per core. */
+  cpuCores?: number;
+  memoryFloor?: number;
+}) {
+  const loaded = useUsageHistory(`range=${range}${filter && `&${filter}`}`);
+  const data = loaded?.data;
+  if (loaded?.error) return <p className="text-sm text-rose-400">Could not load the history: {loaded.error}</p>;
+  // As tall as the tiles, so the page does not jump while switching.
+  if (!data) return <p className="min-h-[8rem] text-sm text-slate-500">Loading…</p>;
+  const { points, recording, stepMs, spanMs } = data;
+  const off = !recording && (
+    <p className="text-sm text-slate-500">
+      Usage history is not being recorded for this server. An admin can switch on background readings for it under
+      Servers, unless they are turned off for every server.
+    </p>
+  );
+  if (points.length === 0)
+    return off || <p className="text-sm text-slate-500">Nothing recorded in the {RANGES[range].span} yet.</p>;
+
+  const avg = (pick: (p: UsagePoint) => number) => points.reduce((sum, p) => sum + pick(p), 0) / points.length;
+  /** The peak over the range: the highest reading of one container, or the busiest step of a sum. */
+  const peak = (max: (p: UsagePoint) => number | null, pick: (p: UsagePoint) => number, fmt: (v: number) => string) => {
+    const exact = points.every((p) => max(p) !== null);
+    const top = Math.max(...points.map((p) => max(p) ?? pick(p)));
+    return `avg · ${exact ? 'peak' : RANGES[range].busiest} ${fmt(top)}`;
+  };
+  const peakAt = (v: number | null, fmt: (v: number) => string) => (v === null ? 'avg' : `avg · peak ${fmt(v)}`);
+  const cpu = (v: number) => `${(v / cpuCores).toFixed(1)}%`;
+  const net = (p: UsagePoint) => p.netIn + p.netOut;
+  const blk = (p: UsagePoint) => p.blkRead + p.blkWrite;
+  const common = {
+    samples: points,
+    windowMs: spanMs,
+    end: loaded.end,
+    // A step or two can be missing around a restart.
+    gapMs: stepMs * 2.5,
+    span: RANGES[range].span,
+    when: (time: number) =>
+      new Date(time).toLocaleString(undefined, {
+        ...(range === '1h' ? {} : { month: 'short', day: 'numeric' }),
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+  };
+
+  return (
+    <div className="space-y-3">
+      {off}
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
+        <Tile
+          {...common}
+          label="CPU"
+          pick={(p) => p.cpu / cpuCores}
+          floor={cpuCores > 1 ? 10 : 100}
+          value={(p) => cpu(p.cpu)}
+          detail={(p) => peakAt(p.cpuMax, cpu)}
+          summary={{
+            value: cpu(avg((p) => p.cpu)),
+            detail: peak(
+              (p) => p.cpuMax,
+              (p) => p.cpu,
+              cpu
+            )
+          }}
+          hint={cpuCores > 1 ? "Share of all the host's CPU cores" : '100% = one full CPU core'}
+        />
+        <Tile
+          {...common}
+          label="Memory"
+          pick={(p) => p.mem}
+          floor={memoryFloor}
+          value={(p) => fmtSize(p.mem)}
+          detail={(p) => peakAt(p.memMax, fmtSize)}
+          summary={{
+            value: fmtSize(avg((p) => p.mem)),
+            detail: peak(
+              (p) => p.memMax,
+              (p) => p.mem,
+              fmtSize
+            )
+          }}
+        />
+        <Tile
+          {...common}
+          label="Network"
+          pick={net}
+          value={(p) => [`↓ ${rate(p.netIn)}`, `↑ ${rate(p.netOut)}`]}
+          detail={(p) => peakAt(p.netMax, rate)}
+          summary={{
+            value: [`↓ ${rate(avg((p) => p.netIn))}`, `↑ ${rate(avg((p) => p.netOut))}`],
+            detail: peak((p) => p.netMax, net, rate)
+          }}
+          hint="Received and sent per second; the line and the peak are both together"
+        />
+        <Tile
+          {...common}
+          label="Disk I/O"
+          pick={blk}
+          value={(p) => [`R ${rate(p.blkRead)}`, `W ${rate(p.blkWrite)}`]}
+          detail={(p) => peakAt(p.blkMax, rate)}
+          summary={{
+            value: [`R ${rate(avg((p) => p.blkRead))}`, `W ${rate(avg((p) => p.blkWrite))}`],
+            detail: peak((p) => p.blkMax, blk, rate)
+          }}
+          hint="Read and written per second; the line and the peak are both together"
+        />
+      </div>
+    </div>
   );
 }

@@ -33,8 +33,12 @@ reaches more than its creator can in the web UI:
 | global_auditor | see the whole host; read-only tokens only |
 | stack_member | see only granted stacks and their containers, images, volumes and networks; with an operate token, deploy or take down stacks where they have `deploy` or `manage`, and edit compose files where they have `manage`. No single-container actions, no external stacks, no imports |
 
-If the creator is disabled or deleted, their tokens stop working. Users see and revoke their own tokens;
-admins see and can revoke everyone's.
+If the creator is disabled or deleted, their tokens stop working. Users see and manage their own tokens;
+admins see and can manage everyone's.
+
+Revoking a token cuts the agent off immediately. A revoked token stays in the list, where you can **restore** it (the
+agent's existing configuration works again) or **delete** it for good. If a token may have leaked, delete it: its
+creator can restore a token that is only revoked, even if an admin revoked it.
 
 ## Limits
 

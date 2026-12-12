@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireActiveUser } from '../auth/guard';
 import { forbidden, invalidInput, notFound } from '../lib/errors';
@@ -15,10 +15,20 @@ const createSchema = z.object({
 
 const isMcp = (t: tokensRepo.ApiToken) => (t.scopes ?? []).includes(MCP_SCOPES.read);
 
+/** The agent token named in the URL, if the user may manage it. */
+async function manageableToken(req: FastifyRequest) {
+  const user = requireActiveUser(req);
+  const { id } = idParam.parse(req.params);
+  const token = (await tokensRepo.listTokens()).find((t) => Number(t.id) === id && isMcp(t));
+  // Someone else's token looks the same as a missing one.
+  if (!token || (user.role !== 'admin' && Number(token.created_by) !== user.id)) throw notFound('Token not found');
+  return { user, id, token };
+}
+
 /**
  * AI-agent (MCP) tokens, for every user. A token acts with its creator's current rights (see mcp/server.ts),
  * so anyone may create one for themselves: it can never reach more than they can in the web UI.
- * Users see and revoke their own tokens; admins see and can revoke everyone's.
+ * Users see and manage (revoke, restore, delete) their own tokens; admins everyone's.
  */
 export default async function mcpTokenRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/mcp-tokens', async (req) => {
@@ -50,13 +60,23 @@ export default async function mcpTokenRoutes(app: FastifyInstance): Promise<void
   });
 
   app.post('/api/mcp-tokens/:id/revoke', async (req) => {
-    const user = requireActiveUser(req);
-    const { id } = idParam.parse(req.params);
-    const token = (await tokensRepo.listTokens()).find((t) => Number(t.id) === id && isMcp(t));
-    // Someone else's token looks the same as a missing one.
-    if (!token || (user.role !== 'admin' && Number(token.created_by) !== user.id)) throw notFound('Token not found');
+    const { user, id, token } = await manageableToken(req);
     await tokensRepo.revokeToken(id);
     await auditUser(req, user, { action: 'token.revoke', resource: 'token', resourceId: token.name });
+    return { ok: true };
+  });
+
+  app.post('/api/mcp-tokens/:id/restore', async (req) => {
+    const { user, id, token } = await manageableToken(req);
+    await tokensRepo.restoreToken(id);
+    await auditUser(req, user, { action: 'token.restore', resource: 'token', resourceId: token.name });
+    return { ok: true };
+  });
+
+  app.delete('/api/mcp-tokens/:id', async (req) => {
+    const { user, id, token } = await manageableToken(req);
+    await tokensRepo.deleteToken(id);
+    await auditUser(req, user, { action: 'token.delete', resource: 'token', resourceId: token.name });
     return { ok: true };
   });
 }
