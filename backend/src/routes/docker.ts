@@ -7,9 +7,10 @@ import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/cl
 import { dockerFor, driverFor } from '../environments/registry';
 import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
 import { releaseExplorer } from '../dockerclient/volumeExplorer';
-import { latestSnapshot, snapshotsSince } from '../dockerclient/statsHistory';
+import { isRecorded, latestSnapshot, snapshotsSince } from '../dockerclient/statsHistory';
+import { USAGE_RANGES, usageHistory, type UsageFilter, type UsageRange } from '../db/repos/usage';
 import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
-import { hostScope, inScope, visibleContainers, visibleRefs } from '../auth/scope';
+import { hostScope, inScope, PROJECT_LABEL, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
 import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
@@ -39,6 +40,11 @@ const createContainerSchema = z.object({
   privileged: z.boolean().optional()
 });
 
+const usageQuery = z.object({
+  range: z.enum(Object.keys(USAGE_RANGES) as [UsageRange, ...UsageRange[]]),
+  container: z.string().min(1).optional(),
+  project: z.string().min(1).optional()
+});
 const idParam = z.object({ id: z.string().min(1) });
 const nameParam = z.object({ name: z.string().min(1) });
 /** Docker's rule for volume names; it also keeps the name from changing the meaning of a bind (`name:/path`). */
@@ -162,6 +168,18 @@ function buildCreateOptions(body: z.infer<typeof createContainerSchema>): Docker
   return create;
 }
 
+async function inspectVisible(docker: Docker, scope: HostScope, id: string): Promise<Docker.ContainerInspectInfo> {
+  let info: Docker.ContainerInspectInfo;
+  try {
+    info = await docker.getContainer(id).inspect();
+  } catch {
+    throw notFound('Container not found');
+  }
+  // Out of scope looks the same as missing, so names of other containers do not leak.
+  if (!inScope(scope, info.Config?.Labels)) throw notFound('Container not found');
+  return info;
+}
+
 export default async function dockerRoutes(app: FastifyInstance): Promise<void> {
   // ---- status / overview ----
   app.get('/api/status', async (req) => {
@@ -232,19 +250,39 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     };
   });
 
-  app.get('/api/containers/:id', async (req) => {
-    const docker = dockerFor(req);
+  /**
+   * Usage over a longer time, from the database: of one container, of a compose project, or of everything the user
+   * may see. `recording` is false where the server is not read in the background, so nothing new is stored.
+   */
+  app.get('/api/usage/history', async (req) => {
+    const driver = driverFor(req);
+    const { range, container, project } = usageQuery.parse(req.query);
     const scope = await hostScope(req);
-    const { id } = idParam.parse(req.params);
-    let info: Docker.ContainerInspectInfo;
-    try {
-      info = await docker.getContainer(id).inspect();
-    } catch {
-      throw notFound('Container not found');
+    const filter: UsageFilter = {};
+    if (container) {
+      const info = await inspectVisible(driver.docker(), scope, container);
+      filter.container = {
+        project: info.Config?.Labels?.[PROJECT_LABEL] ?? '',
+        name: info.Name.replace(/^\//, '')
+      };
+    } else if (project) {
+      if (!scope.all && !scope.projects.has(project)) throw notFound('Stack not found');
+      filter.projects = [project];
+    } else if (!scope.all) {
+      filter.projects = [...scope.projects];
     }
-    // Out of scope looks the same as missing, so names of other containers do not leak.
-    if (!inScope(scope, info.Config?.Labels)) throw notFound('Container not found');
-    return info;
+    const { spanMs, stepMs } = USAGE_RANGES[range];
+    return {
+      recording: isRecorded(driver.id),
+      spanMs,
+      stepMs,
+      points: await usageHistory(driver.id, range, filter)
+    };
+  });
+
+  app.get('/api/containers/:id', async (req) => {
+    const { id } = idParam.parse(req.params);
+    return inspectVisible(dockerFor(req), await hostScope(req), id);
   });
 
   app.post('/api/containers', async (req) => {

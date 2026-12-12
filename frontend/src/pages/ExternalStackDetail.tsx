@@ -236,7 +236,7 @@ export default function ExternalStackDetail() {
           folder on the host.
         </p>
       </UpdatesNotice>
-      <StackUsageCard containers={containers} />
+      <StackUsageCard containers={containers} project={stack.name} />
       <Card title="Containers">
         {containers.length === 0 ? (
           <p className="text-sm text-slate-500">No containers.</p>

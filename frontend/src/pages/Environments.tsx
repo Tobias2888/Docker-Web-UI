@@ -379,7 +379,7 @@ export default function Environments() {
                         <span className="block text-slate-500">
                           {statsInterval === 0
                             ? 'Off for every server: STATS_INTERVAL_SECONDS is 0.'
-                            : `So its usage charts open with the last 2 minutes filled in. Asks this server's Docker for the stats of every running container every ${statsInterval} s, also while nobody looks. Otherwise only while a page shows them.`}
+                            : `So its usage charts are filled in when you open them and can go back in time. Asks this server's Docker for the stats of every running container every ${statsInterval} s, also while nobody looks. Otherwise only while a page shows them.`}
                         </span>
                       </span>
                     </label>

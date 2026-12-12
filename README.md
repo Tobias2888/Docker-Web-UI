@@ -77,6 +77,7 @@ services:
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
       UPDATE_CHECK_HOURS: ${UPDATE_CHECK_HOURS:-6}
       STATS_INTERVAL_SECONDS: ${STATS_INTERVAL_SECONDS:-2}
+      USAGE_RETENTION_DAYS: ${USAGE_RETENTION_DAYS:-30}
       STACKS_DIR: ${STACKS_DIR:?Set STACKS_DIR in your .env to an absolute host folder for stack files}
     ports:
       - '${PORT:-3000}:3000'
@@ -163,6 +164,10 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 # two minutes filled in (0 = only while a page shows them). Other servers are read in the background only if
 # that is switched on for them under Servers.
 # STATS_INTERVAL_SECONDS=2
+
+# Days the usage charts go back, stored in the database: per minute for the last day, per hour before that
+# (0 = store nothing, only the last two minutes are shown). Covers the servers that are read in the background.
+# USAGE_RETENTION_DAYS=30
 
 # API requests one client IP may make per minute.
 # RATE_LIMIT_PER_MINUTE=300
