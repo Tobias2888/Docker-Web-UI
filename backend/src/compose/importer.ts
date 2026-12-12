@@ -493,7 +493,7 @@ export async function importExternalStack(input: {
 }): Promise<Stack> {
   const { driver, name, composeYaml, env, trusted, allowBuild, ownerId } = input;
   assertImportable(await previewImport(driver, name));
-  await validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml);
+  await validateStackYaml({ trusted, allow_build: allowBuild }, composeYaml, env);
   const stack = await createStack({
     environmentId: driver.id,
     name,

@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { ApiClient, openWs } from '../helpers/client';
+import { SoftPasskey } from '../helpers/passkey';
+import { totpCode } from '../../src/lib/totp';
 import {
   provisionPostgres,
   bootServer,
@@ -374,6 +376,151 @@ describe('docker-web-ui integration', () => {
     });
   });
 
+  describe('two-factor sign-in and passkeys', () => {
+    const creds = { email: '2fa@example.com', password: PASSWORD };
+    const inAMinute = () => Date.now() + 30_000; // the next code, which the server accepts early
+    let user: Client;
+    let userId = 0;
+    let origin = '';
+
+    beforeAll(async () => {
+      const r = await admin.post('/api/admin/users', { ...creds, name: 'Two', role: 'stack_member' });
+      userId = r.json.user.id;
+      // Passkeys need a host name, so no 127.0.0.1 here.
+      origin = server.url.replace('127.0.0.1', 'localhost');
+      user = new ApiClient(origin);
+      await expectStatus(user, 'POST', '/api/auth/login', 200, creds);
+    });
+
+    it('turns on two-factor sign-in, and then asks for a code once each', async () => {
+      await expectStatus(user, 'POST', '/api/auth/totp/setup', 401, { password: 'wrong' });
+      const { secret, uri } = (await expectStatus(user, 'POST', '/api/auth/totp/setup', 200, { password: PASSWORD }))
+        .json;
+      expect(uri).toContain(`secret=${secret}`);
+      const wrong = totpCode(secret) === '000000' ? '000001' : '000000';
+      await expectStatus(user, 'POST', '/api/auth/totp/enable', 400, { code: wrong });
+      const code = totpCode(secret);
+      const { recoveryCodes } = (await expectStatus(user, 'POST', '/api/auth/totp/enable', 200, { code })).json;
+      expect(new Set(recoveryCodes).size).toBe(10);
+      expect((await user.get('/api/auth/security')).json).toMatchObject({ twoFactor: true, recoveryCodesLeft: 10 });
+      await expectStatus(user, 'POST', '/api/auth/totp/setup', 409, { password: PASSWORD });
+
+      const c = new ApiClient(server.url);
+      const first = (await expectStatus(c, 'POST', '/api/auth/login', 200, creds)).json;
+      expect(first).toEqual({ twoFactor: true, ticket: expect.any(String) });
+      expect(c.cookies.has('dwu_session')).toBe(false);
+      await expectStatus(c, 'GET', '/api/auth/me', 401);
+      // The code from the setup was used already.
+      const step2 = (ticket: string, value: string, status: number) =>
+        expectStatus(c, 'POST', '/api/auth/login/code', status, { ticket, code: value });
+      await step2(first.ticket, code, 401);
+      await step2('not-a-ticket', totpCode(secret, inAMinute()), 401);
+      await step2(first.ticket, totpCode(secret, inAMinute()), 200);
+      await expectStatus(c, 'GET', '/api/auth/me', 200);
+
+      // A recovery code works instead, once, however it is typed.
+      const second = (await c.post('/api/auth/login', creds)).json.ticket;
+      await step2(first.ticket, recoveryCodes[0], 401);
+      await step2(second, ` ${recoveryCodes[0].toUpperCase().replace('-', ' ')}`, 200);
+      const third = (await c.post('/api/auth/login', creds)).json.ticket;
+      await step2(third, recoveryCodes[0], 401);
+      expect((await user.get('/api/auth/security')).json.recoveryCodesLeft).toBe(9);
+
+      const renewed = (await expectStatus(user, 'POST', '/api/auth/totp/recovery-codes', 200, { password: PASSWORD }))
+        .json.recoveryCodes;
+      await step2(third, recoveryCodes[1], 401);
+      await step2(third, renewed[1], 200);
+    });
+
+    it('locks after wrong codes, also if the password is entered again in between', async () => {
+      const c = new ApiClient(server.url);
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        const { ticket } = (await c.post('/api/auth/login', creds)).json;
+        statuses.push((await c.post('/api/auth/login/code', { ticket, code: 'aaaaaa-aaaaaa' })).status);
+      }
+      expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+    });
+
+    it('turns two-factor sign-in off with the password', async () => {
+      await expectStatus(user, 'POST', '/api/auth/totp/disable', 401, { password: 'wrong' });
+      await expectStatus(user, 'POST', '/api/auth/totp/disable', 200, { password: PASSWORD });
+      const c = new ApiClient(server.url);
+      expect((await c.post('/api/auth/login', creds)).json.user.two_factor).toBe(false);
+    });
+
+    it('adds, uses, renames and deletes passkeys', async () => {
+      const key = new SoftPasskey(origin);
+      const options = (over = {}) =>
+        user.post('/api/auth/passkeys/options', { password: PASSWORD, ...over }, { origin });
+      expect((await options({ password: 'wrong' })).status).toBe(401);
+      const byIp = new ApiClient(server.url);
+      await byIp.post('/api/auth/login', creds);
+      const noName = await byIp.post('/api/auth/passkeys/options', { password: PASSWORD }, { origin: server.url });
+      expect(noName.status).toBe(400);
+
+      const credential = key.register((await options()).json);
+      const added = await user.post('/api/auth/passkeys', { name: ' Laptop ', credential }, { origin });
+      expect(added.status).toBe(200);
+      expect(added.json.passkey).toMatchObject({ name: 'Laptop', host: 'localhost', lastUsedAt: null });
+      // Each challenge works once.
+      const again = await user.post('/api/auth/passkeys', { name: 'Again', credential }, { origin });
+      expect(again.status).toBe(400);
+
+      const signIn = async (change: (a: any) => void = () => {}, signer = key) => {
+        const c = new ApiClient(origin);
+        const o = (await c.post('/api/auth/login/passkey/options', {}, { origin })).json;
+        const assertion = signer.sign(o);
+        change(assertion);
+        return { c, assertion, r: await c.post('/api/auth/login/passkey', assertion, { origin }) };
+      };
+      const ok = await signIn();
+      expect(ok.r.status).toBe(200);
+      expect((await ok.c.get('/api/auth/me')).json.user.email).toBe(creds.email);
+      expect((await ok.c.post('/api/auth/login/passkey', ok.assertion, { origin })).status).toBe(401);
+      const forged = await signIn((a) => (a.response.signature = Buffer.from('nope').toString('base64url')));
+      expect(forged.r.status).toBe(401);
+      // Signed on another site, with the same key.
+      expect((await signIn(undefined, key.on('http://evil.localhost'))).r.status).toBe(401);
+
+      const { id } = added.json.passkey;
+      expect((await user.get('/api/auth/security')).json.passkeys[0].lastUsedAt).toBeTruthy();
+      const renamed = await expectStatus(user, 'PATCH', `/api/auth/passkeys/${id}`, 200, { name: 'Old laptop' });
+      expect(renamed.json.passkey.name).toBe('Old laptop');
+      // Nobody else can touch it.
+      await expectStatus(admin, 'PATCH', `/api/auth/passkeys/${id}`, 404, { name: 'x' });
+      await expectStatus(admin, 'DELETE', `/api/auth/passkeys/${id}`, 404);
+      // A disabled account does not get in with it either.
+      await expectStatus(admin, 'PUT', `/api/admin/users/${userId}`, 200, { isActive: false });
+      expect((await signIn()).r.json.error.code).toBe('ACCOUNT_DISABLED');
+      await expectStatus(admin, 'PUT', `/api/admin/users/${userId}`, 200, { isActive: true });
+      await expectStatus(user, 'POST', '/api/auth/login', 200, creds);
+      await expectStatus(user, 'DELETE', `/api/auth/passkeys/${id}`, 200);
+      expect((await signIn()).r.status).toBe(401);
+    });
+
+    it('lets an admin reset it for a user who is locked out', async () => {
+      const { secret } = (await user.post('/api/auth/totp/setup', { password: PASSWORD })).json;
+      await expectStatus(user, 'POST', '/api/auth/totp/enable', 200, { code: totpCode(secret) });
+      const key = new SoftPasskey(origin);
+      const o = (await user.post('/api/auth/passkeys/options', { password: PASSWORD }, { origin })).json;
+      await user.post('/api/auth/passkeys', { name: 'Phone', credential: key.register(o) }, { origin });
+      const find = async () =>
+        (await admin.get('/api/admin/users')).json.users.find((u: { id: number }) => u.id === userId);
+      expect(await find()).toMatchObject({ two_factor: true, passkeys: 1 });
+      await expectStatus(member, 'POST', `/api/admin/users/${userId}/reset-sign-in`, 403);
+      await expectStatus(admin, 'POST', `/api/admin/users/${userId}/reset-sign-in`, 200);
+      expect(await find()).toMatchObject({ two_factor: false, passkeys: 0 });
+      await expectStatus(user, 'GET', '/api/auth/me', 401);
+      expect((await user.post('/api/auth/login', creds)).json.user.id).toBe(userId);
+
+      const log = JSON.stringify((await admin.get('/api/admin/audit?limit=200')).json);
+      for (const action of ['auth.two_factor.enable', 'auth.passkey.create', 'user.sign_in.reset'])
+        expect(log).toContain(action);
+      expect(log).not.toContain(secret);
+    });
+  });
+
   describe('stacks (admin)', () => {
     it('creates and validates stack names', async () => {
       await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'alpha' });
@@ -417,12 +564,37 @@ describe('docker-web-ui integration', () => {
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { allowBuild: false });
     });
 
-    it('persists an auto-redeploy cron and tolerates invalid ones', async () => {
+    it('lists what the safe-compose policy asks for, and what is met', async () => {
+      const r = (await admin.get('/api/stacks/alpha/requirements')).json;
+      expect(r.error).toBeNull();
+      expect(r.requirements.find((q: any) => q.rule === 'memory')).toMatchObject({ met: true });
+      expect(r.portRange).toEqual([1024, 65535]);
+      await expectStatus(member2, 'GET', '/api/stacks/alpha/requirements', 403);
+    });
+
+    it('persists an auto-redeploy schedule and refuses invalid ones', async () => {
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { autoRedeployCron: '0 3 * * *' });
       const r = await admin.get('/api/stacks/alpha');
       expect(r.json.auto_redeploy_cron).toBe('0 3 * * *');
-      await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { autoRedeployCron: 'not-a-cron' });
+      const flags = { autoRedeployCron: '30 4 * * 0', autoRedeployTimezone: 'Asia/Tokyo' };
+      await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, flags);
+      await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 422, { autoRedeployCron: 'not-a-cron' });
+      await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 422, { autoRedeployTimezone: 'Nope/Zone' });
+      // Other flags leave the schedule alone.
+      await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { trusted: false });
+      const kept = (await admin.get('/api/stacks/alpha')).json;
+      expect(kept).toMatchObject({ auto_redeploy_cron: '30 4 * * 0', auto_redeploy_timezone: 'Asia/Tokyo' });
+      // Sunday 04:30 in Tokyo is Saturday 19:30 UTC.
+      expect(kept.next_redeploy_at).toMatch(/T19:30:00/);
+      expect(new Date(kept.next_redeploy_at).getUTCDay()).toBe(6);
+
+      const preview = (cron: string) =>
+        admin.get(`/api/schedule/preview?timezone=UTC&cron=${encodeURIComponent(cron)}`);
+      expect((await preview('0 4 * * *')).json.nextRuns).toHaveLength(2);
+      expect((await preview('0 4 30 2 *')).status).toBe(422);
+
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { autoRedeployCron: null });
+      expect((await admin.get('/api/stacks/alpha')).json.next_redeploy_at).toBeNull();
     });
 
     it('grants stack access by level', async () => {
@@ -2355,6 +2527,92 @@ describe('docker-web-ui integration', () => {
       }
     }
   );
+
+  it(
+    'checks a deploy on the file as compose resolves it, and keeps its own settings out',
+    { timeout: 180000 },
+    async () => {
+      if (!netOk) return;
+      const name = 'policy-it';
+      const yaml = (extra: string) =>
+        `services:\n  app:\n    image: ${ALPINE}\n    command: ['sleep', '3600']\n    init: true\n    cpus: 0.1\n${extra}`;
+      const save = (extra: string, status = 200) =>
+        expectStatus(admin, 'PUT', `/api/stacks/${name}/manifest`, status, { yaml: yaml(extra) });
+      const env = (text: string) => expectStatus(admin, 'PUT', `/api/stacks/${name}/env`, 200, { env: text });
+      const deploy = () => admin.post(`/api/stacks/${name}/deploy`, { action: 'up', pull: 'missing' });
+      await expectStatus(admin, 'POST', '/api/stacks', 200, { name });
+      try {
+        await save('    mem_limit: 64m\nvolumes: { x: { driver_opts: { type: none, o: bind, device: / } } }\n', 400);
+
+        // Harmless when saved; the .env makes it a host folder afterwards.
+        await env('SRC=data\n');
+        await save('    mem_limit: 64m\n    volumes: ["${SRC}:/h"]\nvolumes: { data: {} }\n');
+        await env('SRC=/etc\n');
+        const refused = await deploy();
+        expect(refused.status).toBe(400);
+        expect(refused.json.error.message).toContain('host bind mount');
+
+        // `!reset` removes the limit, which only compose itself knows.
+        await env('');
+        await save('    mem_limit: !reset 64m\n');
+        expect((await deploy()).status).toBe(200);
+        await pollStack(admin, name, 'failed');
+        const [job] = (await admin.get(`/api/stacks/${name}/jobs`)).json.jobs;
+        expect(JSON.stringify(job)).toContain('memory limit');
+        expect((await admin.get(`/api/stacks/${name}/status`)).json.containers ?? []).toEqual([]);
+
+        await save('    mem_limit: 64m\n    environment: ["APP_SECRET", "DB=<${DATABASE_URL}>", "OK=${OK:-fine}"]\n');
+        expect((await deploy()).status).toBe(200);
+        await pollStack(admin, name, 'success');
+        const vars = execFileSync(dockerPath(), [
+          'inspect',
+          `${name}-app-1`,
+          '--format',
+          '{{json .Config.Env}}'
+        ]).toString();
+        expect(vars).toContain('DB=<>');
+        expect(vars).toContain('OK=fine');
+        expect(vars).not.toMatch(/APP_SECRET=\w/);
+      } finally {
+        await admin.del(`/api/stacks/${name}?data=true`);
+      }
+    }
+  );
+
+  it('deletes containers and stacks started outside the app, keeping their data', { timeout: 120000 }, async () => {
+    if (!netOk) return;
+    const name = `dwui-it-ext-${process.pid}`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dwui-it-ext-'));
+    const file = path.join(dir, 'compose.yml');
+    const service = `    image: ${ALPINE}\n    command: ['sleep', '3600']\n    init: true\n`;
+    fs.writeFileSync(
+      file,
+      `services:\n  a:\n${service}    volumes: ['store:/data']\n  b:\n${service}volumes:\n  store:\n`
+    );
+    const compose = (...args: string[]) =>
+      execFileSync(dockerPath(), ['compose', '-p', name, '-f', file, ...args], { stdio: 'ignore' });
+    const url = `/api/external-stacks/${name}`;
+    try {
+      compose('up', '-d');
+      const [a] = (await admin.get(url)).json.containers.filter((c: any) => c.name.includes('-a-'));
+      await expectStatus(auditor, 'DELETE', `/api/containers/${a.id}`, 403);
+      await expectStatus(admin, 'DELETE', `/api/containers/${a.id}`, 200);
+      expect((await admin.get(url)).json.containers).toHaveLength(1);
+
+      await expectStatus(auditor, 'DELETE', url, 403);
+      await expectStatus(member, 'DELETE', url, 403);
+      const r = await expectStatus(operator, 'DELETE', url, 200);
+      expect(r.json.removed).toEqual({ containers: 1, failed: 0, networks: 1 });
+      await expectStatus(admin, 'GET', url, 404);
+      await expectStatus(admin, 'DELETE', url, 404);
+      const volumes = execFileSync(dockerPath(), ['volume', 'ls', '-q', '--filter', `name=${name}_store`]).toString();
+      expect(volumes.trim()).toBe(`${name}_store`);
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      compose('down', '-v');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('imports stacks started outside the app, from their compose file or generated', { timeout: 240000 }, async () => {
     if (!netOk) return;

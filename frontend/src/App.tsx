@@ -18,6 +18,7 @@ import Admin from './pages/Admin';
 import AiAgents from './pages/AiAgents';
 import System from './pages/System';
 import Activity from './pages/Activity';
+import Profile from './pages/Profile';
 import Environments from './pages/Environments';
 import { ErrorBoundary } from './ErrorBoundary';
 import { OpsProvider } from './ops';
@@ -52,6 +53,7 @@ export default function App() {
             <Route path="/servers" element={<Environments />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="/agents" element={<AiAgents />} />
+            <Route path="/profile" element={<Profile />} />
             <Route path="*" element={<Dashboard />} />
           </Route>
         </Routes>

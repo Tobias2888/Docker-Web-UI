@@ -14,6 +14,7 @@ import { hostScope, inScope, PROJECT_LABEL, visibleContainers, visibleRefs, type
 import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
+import { stopAndRemove } from '../compose/remove';
 
 const createContainerSchema = z.object({
   name: z.string().min(1).max(63).optional(),
@@ -360,9 +361,11 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     }
     if (driverFor(req).isOwnContainer(fullId)) throw forbidden('This container runs Docker Web UI itself');
     try {
-      await docker.getContainer(id).remove({ force: true });
-    } catch {
-      throw notFound('Container not found');
+      await stopAndRemove(docker, fullId);
+    } catch (err) {
+      const { statusCode, reason, message } = asDockerError(err);
+      if (statusCode === 404) throw notFound('Container not found');
+      throw conflict(`The container could not be deleted: ${reason ?? message ?? 'unknown error'}`);
     }
     await auditUser(req, u, {
       action: 'container.remove',

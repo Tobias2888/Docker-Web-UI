@@ -1,24 +1,27 @@
 import { Cron } from 'croner';
 import { listStacks, type Stack } from './db/repos/stacks';
 import { startJob, getActiveJob } from './compose/jobs';
+import { serverTimezone } from './lib/schedule';
 import { notify } from './notifications/dispatch';
 
-const jobs = new Map<number, Cron>();
+/** Running schedules by stack, with what they were made from. */
+const jobs = new Map<number, { key: string; cron: Cron }>();
 let initialized = false;
 
 export async function initScheduler(): Promise<void> {
   if (initialized) return;
   initialized = true;
-  await refresh();
+  await refreshSchedules();
   setInterval(() => {
-    void refresh();
+    void refreshSchedules();
   }, 60_000);
   setInterval(() => {
     void tick();
   }, 60_000);
 }
 
-async function refresh(): Promise<void> {
+/** Takes over what changed in the stacks' schedules. Runs every minute; call it after a change, to apply it at once. */
+export async function refreshSchedules(): Promise<void> {
   let stacks: Stack[];
   try {
     stacks = await listStacks();
@@ -30,25 +33,26 @@ async function refresh(): Promise<void> {
     if (!s.auto_redeploy_cron) continue;
     seen.add(s.id);
     const existing = jobs.get(s.id);
-    const patternKey = s.auto_redeploy_cron;
-    if (existing && existing.getPattern() !== patternKey) {
-      existing.stop();
+    const timezone = s.auto_redeploy_timezone ?? serverTimezone();
+    const key = `${s.auto_redeploy_cron} ${timezone}`;
+    if (existing && existing.key !== key) {
+      existing.cron.stop();
       jobs.delete(s.id);
     }
     if (!jobs.has(s.id)) {
       try {
-        const cron = new Cron(patternKey, { protect: true, maxRuns: Infinity }, () => {
+        const cron = new Cron(s.auto_redeploy_cron, { protect: true, maxRuns: Infinity, timezone }, () => {
           void triggerAuto(s.id);
         });
         if (cron.nextRun()) {
-          jobs.set(s.id, cron);
+          jobs.set(s.id, { key, cron });
         }
       } catch {
         // invalid cron expression - ignore
       }
     }
   }
-  for (const [id, cron] of jobs) {
+  for (const [id, { cron }] of jobs) {
     if (!seen.has(id)) {
       cron.stop();
       jobs.delete(id);
@@ -65,9 +69,7 @@ async function tick(): Promise<void> {
   }
   for (const s of stacks) {
     if (!s.auto_redeploy_cron) continue;
-    const cron = jobs.get(s.id);
-    if (!cron) continue;
-    const next = cron.nextRun();
+    const next = jobs.get(s.id)?.cron.nextRun();
     if (!next) continue;
     if (next.getTime() <= Date.now()) {
       void triggerAuto(s.id);

@@ -5,6 +5,7 @@ import { requireAdmin } from '../auth/guard';
 import { badRequest, conflict, invalidInput, notFound } from '../lib/errors';
 import * as usersRepo from '../db/repos/users';
 import * as tokensRepo from '../db/repos/tokens';
+import { deletePasskeysForUser, disableTotp } from '../db/repos/twoFactor';
 import * as sessionsRepo from '../db/repos/sessions';
 import { findStack } from '../db/repos/stacks';
 import { getEnvironmentBySlug } from '../db/repos/environments';
@@ -98,6 +99,20 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
       detail: { fields: changed }
     });
     return { user: usersRepo.toPublic(updated) };
+  });
+
+  /** For users who lost their authenticator app or a device: only their password is left to sign in with. */
+  app.post('/api/admin/users/:id/reset-sign-in', async (req) => {
+    const admin = requireAdmin(req);
+    const { id } = idParam.parse(req.params);
+    if (id === admin.id) throw badRequest('Manage your own 2FA and passkeys under your profile');
+    const user = await usersRepo.findById(id);
+    if (!user) throw notFound('User not found');
+    await disableTotp(id);
+    await deletePasskeysForUser(id);
+    await sessionsRepo.deleteSessionsForUser(id);
+    await auditUser(req, admin, { action: 'user.sign_in.reset', resource: 'user', resourceId: user.email });
+    return { ok: true };
   });
 
   app.delete('/api/admin/users/:id', async (req) => {

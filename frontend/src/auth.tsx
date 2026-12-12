@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, type PublicUser } from './api';
+import { signInWithPasskey } from './passkeys';
 
 interface AuthCtx {
   user: PublicUser | null;
@@ -7,7 +8,10 @@ interface AuthCtx {
   setupRequired: boolean;
   refresh: () => Promise<void>;
   logout: () => Promise<void>;
-  login: (email: string, password: string) => Promise<void>;
+  /** Signs in, or returns a ticket for `loginWithCode` if a code from the authenticator app is needed too. */
+  login: (email: string, password: string) => Promise<string | null>;
+  loginWithCode: (ticket: string, code: string) => Promise<void>;
+  loginWithPasskey: () => Promise<void>;
   setup: (name: string, email: string, password: string) => Promise<void>;
 }
 
@@ -44,8 +48,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function login(email: string, password: string) {
-    const r = await api.post<{ user: PublicUser }>('/api/auth/login', { email, password });
-    setUser(r.user);
+    const r = await api.post<{ user: PublicUser } | { twoFactor: true; ticket: string }>('/api/auth/login', {
+      email,
+      password
+    });
+    if ('ticket' in r) return r.ticket;
+    signedIn(r.user);
+    return null;
+  }
+
+  async function loginWithCode(ticket: string, code: string) {
+    signedIn((await api.post<{ user: PublicUser }>('/api/auth/login/code', { ticket, code })).user);
+  }
+
+  async function loginWithPasskey() {
+    signedIn(await signInWithPasskey());
+  }
+
+  function signedIn(u: PublicUser) {
+    setUser(u);
     setSetupRequired(false);
   }
 
@@ -61,7 +82,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Ctx.Provider value={{ user, loading, setupRequired, refresh, logout, login, setup }}>{children}</Ctx.Provider>
+    <Ctx.Provider
+      value={{ user, loading, setupRequired, refresh, logout, login, loginWithCode, loginWithPasskey, setup }}
+    >
+      {children}
+    </Ctx.Provider>
   );
 }
 

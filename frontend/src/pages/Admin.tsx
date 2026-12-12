@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage, getCurrentEnv } from '../api';
 import { confirmDialog } from '../confirm';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
 import UserEditModal from '../UserEdit';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
@@ -13,6 +14,7 @@ const TOKEN_SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'] as const;
 
 export default function Admin() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [tab, setTab] = useState<'users' | 'tokens' | 'updates'>(
     new URLSearchParams(window.location.search).get('tab') === 'updates' ? 'updates' : 'users'
   );
@@ -180,11 +182,22 @@ export default function Admin() {
                     <Badge tone="violet">{u.role}</Badge>
                   </td>
                   <td className="py-2">
-                    {u.is_active ? <Badge tone="green">active</Badge> : <Badge tone="rose">disabled</Badge>}
+                    <span className="flex gap-1">
+                      {u.is_active ? <Badge tone="green">active</Badge> : <Badge tone="rose">disabled</Badge>}
+                      {u.two_factor && (
+                        <Badge tone="cyan" title="Two-factor authentication is on">
+                          2FA
+                        </Badge>
+                      )}
+                    </span>
                   </td>
                   <td className="py-2 text-right">
                     <div className="flex justify-end gap-1">
-                      <Button variant="ghost" className="text-xs" onClick={() => setEditing(u)}>
+                      <Button
+                        variant="ghost"
+                        className="text-xs"
+                        onClick={() => (u.id === user.id ? navigate('/profile') : setEditing(u))}
+                      >
                         Edit
                       </Button>
                       {u.id !== user.id && (

@@ -12,6 +12,7 @@ import { driverForStack } from '../environments/registry';
 import { LOCAL_ENV_ID } from '../environments/types';
 import { composeArgs, filesIn } from './commands';
 import { dockerConfigDir } from './paths';
+import { parseEnvFile } from '../safecompose/interpolate';
 import { validateManifest, manifestIssuesToMessage, type PolicyContext } from '../safecompose/policy';
 
 export { dockerConfigDir };
@@ -52,10 +53,39 @@ export async function policyContextFor(stack: Pick<Stack, 'trusted' | 'allow_bui
   };
 }
 
-export async function validateStackYaml(stack: Pick<Stack, 'trusted' | 'allow_build'>, yaml: string): Promise<void> {
-  const ctx = await policyContextFor(stack);
+/** Refuses a compose file that breaks the safe-compose policy. `env` is the stack's .env, for ${VAR}. */
+export async function validateStackYaml(
+  stack: Pick<Stack, 'trusted' | 'allow_build'>,
+  yaml: string,
+  env: string | null
+): Promise<void> {
+  const ctx = { ...(await policyContextFor(stack)), env: parseEnvFile(env) };
   const { issues } = validateManifest(yaml, ctx);
   if (issues.length) throw badRequest(manifestIssuesToMessage(issues).slice(0, 4000), 'SAFE_COMPOSE_VIOLATION');
+}
+
+/**
+ * The same check on the file as compose itself resolves it, with every variable, merge and included file in place.
+ * Call it once the stack's files are written, right before they are deployed.
+ */
+export async function validateResolved(stack: Stack, withEnvFile: boolean): Promise<void> {
+  if (stack.trusted) return;
+  const child = driverForStack(stack).runCompose(stack.name, { action: 'config', withEnvFile });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (b: Buffer) => (stdout += b.toString()));
+  child.stderr.on('data', (b: Buffer) => (stderr += b.toString()));
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.on('close', resolve);
+    child.on('error', reject);
+  });
+  if (code !== 0) throw badRequest(`compose cannot read the file: ${stderr.trim().slice(0, 4000)}`);
+  const { issues } = validateManifest(stdout, { ...(await policyContextFor(stack)), resolved: true });
+  if (issues.length)
+    throw badRequest(
+      `refused by the safe-compose policy:\n${manifestIssuesToMessage(issues).slice(0, 4000)}`,
+      'SAFE_COMPOSE_VIOLATION'
+    );
 }
 
 export async function syncDockerConfig(): Promise<void> {

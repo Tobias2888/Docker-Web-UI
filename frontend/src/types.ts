@@ -12,6 +12,10 @@ export interface PublicUser {
   is_active: boolean;
   created_at: string;
   last_login_at: string | null;
+  /** Signing in with the password also takes a code from an authenticator app. */
+  two_factor: boolean;
+  /** How many passkeys they have; only in the admin's user list. */
+  passkeys?: number;
 }
 
 // ---- Docker (passed through from the Engine API) ----
@@ -130,6 +134,10 @@ export interface StackSummary {
   trusted: boolean;
   allow_build: boolean;
   auto_redeploy_cron: string | null;
+  /** The time zone the schedule is meant in. */
+  auto_redeploy_timezone: string;
+  /** Null without a schedule, or if it never runs. */
+  next_redeploy_at: string | null;
   last_deploy_status: DeployStatus | null;
   last_deploy_error: string | null;
   last_deployed_at: string | null;

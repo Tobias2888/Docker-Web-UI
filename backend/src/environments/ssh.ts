@@ -14,7 +14,7 @@ import Docker from 'dockerode';
 import { Client, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import { config } from '../config';
 import { badRequest } from '../lib/errors';
-import { composeArgs, filesIn } from '../compose/commands';
+import { composeArgs, composeEnv, filesIn } from '../compose/commands';
 import { dockerConfigDir } from '../compose/paths';
 import type { ComposeOperation, ComposeProcess, DriverStatus, EnvironmentDriver } from './types';
 
@@ -225,7 +225,7 @@ export class SshDriver implements EnvironmentDriver {
     const mirror = path.join(this.mirrorRoot, stackName);
     return spawn('docker', composeArgs(stackName, filesIn(mirror, this.stackDir(stackName)), op), {
       cwd: mirror,
-      env: { ...process.env, DOCKER_CONFIG: dockerConfigDir, DOCKER_HOST: `unix://${this.socketPath}` }
+      env: composeEnv({ DOCKER_CONFIG: dockerConfigDir, DOCKER_HOST: `unix://${this.socketPath}` })
     });
   }
 

@@ -15,6 +15,7 @@ import { rewriteEnvUrl } from './environments/request';
 import contextPlugin from './plugins/context';
 import csrfPlugin from './plugins/csrf';
 import authRoutes from './routes/auth';
+import signInSecurityRoutes from './routes/signInSecurity';
 import dockerRoutes from './routes/docker';
 import volumeFileRoutes from './routes/volumeFiles';
 import selfUpdateRoutes from './routes/selfUpdate';
@@ -156,6 +157,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(authRoutes);
+  await app.register(signInSecurityRoutes);
   await app.register(environmentRoutes);
   await app.register(dockerRoutes);
   await app.register(volumeFileRoutes);

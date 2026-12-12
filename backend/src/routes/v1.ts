@@ -85,7 +85,7 @@ export default async function v1Routes(app: FastifyInstance): Promise<void> {
     const { token, stack } = await requireTokenForStack(req, 'manifest');
     const parsed = manifestSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid manifest', parsed.error);
-    await manager.validateStackYaml(stack, parsed.data.yaml);
+    await manager.validateStackYaml(stack, parsed.data.yaml, parsed.data.env ?? manager.envContentFor(stack));
     const envEnc =
       parsed.data.env !== undefined ? encryptSecret(parsed.data.env, config.appSecret) : stack.env_encrypted;
     const updated = await updateStack(stack.id, { compose_yaml: parsed.data.yaml, env_encrypted: envEnc });

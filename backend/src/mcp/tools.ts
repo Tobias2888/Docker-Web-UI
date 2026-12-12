@@ -582,7 +582,7 @@ export const TOOLS = [
     run: async ({ stack: name, compose_yaml }, ctx) => {
       const stack = await managedStack(name, ctx, 'manage');
       if (!stack) throw notFound(`No managed stack '${name}' (import an external stack first with import_stack)`);
-      await validateStackYaml(stack, compose_yaml);
+      await validateStackYaml(stack, compose_yaml, envContentFor(stack));
       const updated = await updateStack(stack.id, { compose_yaml });
       await ensureStackFiles(updated, compose_yaml, envContentFor(updated));
       return {

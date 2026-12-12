@@ -20,7 +20,7 @@ const ACCESS = {
 } as const;
 type Access = keyof typeof ACCESS;
 
-function CopyBlock({ label, text }: { label: string; text: string }) {
+export function CopyBlock({ label, text }: { label: string; text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div>

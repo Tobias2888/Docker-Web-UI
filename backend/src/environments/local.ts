@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import Docker from 'dockerode';
 import { config } from '../config';
 import { AppError, badRequest } from '../lib/errors';
-import { composeArgs, filesIn } from '../compose/commands';
+import { composeArgs, composeEnv, filesIn } from '../compose/commands';
 import { dockerConfigDir } from '../compose/paths';
 import type { ComposeOperation, ComposeProcess, DriverStatus, EnvironmentDriver } from './types';
 import { LOCAL_ENV_ID } from './types';
@@ -53,7 +53,7 @@ export class LocalDriver implements EnvironmentDriver {
   runCompose(stackName: string, op: ComposeOperation): ComposeProcess {
     return spawn('docker', composeArgs(stackName, filesIn(this.stackDir(stackName)), op), {
       cwd: config.stacksDir,
-      env: { ...process.env, DOCKER_CONFIG: dockerConfigDir, DOCKER_HOST: `unix://${this.socketPath}` }
+      env: composeEnv({ DOCKER_CONFIG: dockerConfigDir, DOCKER_HOST: `unix://${this.socketPath}` })
     });
   }
 

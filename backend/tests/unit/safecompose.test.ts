@@ -1,5 +1,13 @@
+import { composeEnv } from '../../src/compose/commands';
+import { interpolateText, parseEnvFile } from '../../src/safecompose/interpolate';
 import { describe, it, expect } from 'vitest';
-import { validateManifest, parseImageRef, manifestIssuesToMessage } from '../../src/safecompose/policy';
+import {
+  validateManifest,
+  parseImageRef,
+  manifestIssuesToMessage,
+  policyRequirements,
+  POLICY_RULES
+} from '../../src/safecompose/policy';
 
 function ctx(over: Partial<Parameters<typeof validateManifest>[1]> = {}) {
   return {
@@ -277,4 +285,169 @@ describe('parseImageRef', () => {
 it('manifestIssuesToMessage renders entries', () => {
   const msg = manifestIssuesToMessage([{ service: 'web', message: 'boom' }]);
   expect(msg).toContain('- boom');
+});
+
+describe('policyRequirements', () => {
+  const good = `
+services:
+  web:
+    image: nginx
+    mem_limit: 512m
+    cpus: 0.5
+`;
+
+  it('lists every rule as met for a file that passes', () => {
+    const r = policyRequirements(good, ctx());
+    expect(r.error).toBeNull();
+    expect(r.requirements.map((q) => q.rule)).toEqual([...POLICY_RULES]);
+    expect(r.requirements.every((q) => q.met)).toBe(true);
+  });
+
+  it('says what is missing and where, also for a trusted stack', () => {
+    const yaml = `
+services:
+  web:
+    image: nginx
+    privileged: true
+    ports: ["80:80"]
+  db:
+    image: postgres
+    cpus: 1
+`;
+    for (const trusted of [false, true]) {
+      const { requirements } = policyRequirements(yaml, ctx({ trusted }));
+      const broken = Object.fromEntries(requirements.filter((q) => !q.met).map((q) => [q.rule, q.problems]));
+      expect(Object.keys(broken)).toEqual(['privileges', 'ports', 'memory', 'cpu']);
+      expect(broken.privileges).toEqual([{ message: 'privileged mode is not allowed', services: ['web'] }]);
+      expect(broken.ports[0].message).toBe('published host ports must be within 1024-65535');
+      expect(broken.memory).toEqual([{ message: expect.not.stringContaining('trusted'), services: ['web', 'db'] }]);
+    }
+  });
+
+  it('agrees with the check a deploy makes', () => {
+    for (const yaml of [good, good.replace('mem_limit: 512m', ''), good + '    build: .\n']) {
+      const passes = policyRequirements(yaml, ctx()).requirements.every((q) => q.met);
+      expect(passes).toBe(validateManifest(yaml, ctx()).issues.length === 0);
+    }
+  });
+
+  it('says why a file cannot be checked', () => {
+    expect(policyRequirements('services: {}', ctx())).toEqual({
+      error: 'compose file must define at least one service',
+      requirements: []
+    });
+  });
+});
+
+describe('ways around the policy', () => {
+  const base = `
+services:
+  web:
+    image: nginx
+    mem_limit: 512m
+    cpus: 0.5
+`;
+  const broken = (yaml: string, over: Partial<Parameters<typeof validateManifest>[1]> = {}) => [
+    ...new Set(issues(yaml, ctx(over)).map((i) => i.rule))
+  ];
+
+  it('refuses them, each under the right requirement', () => {
+    const cases: Array<[string, string]> = [
+      ['    privileged: "true"\n', 'privileges'],
+      ['    privileged: yes\n', 'privileges'],
+      ['    privileged: "${P}"\n', 'privileges'],
+      ['    cap_add: ["${C:-SYS_ADMIN}"]\n', 'privileges'],
+      ['    device_cgroup_rules: ["a *:* rwm"]\n', 'privileges'],
+      ['    gpus: all\n', 'privileges'],
+      ['    cgroup_parent: /\n', 'privileges'],
+      ['    post_start: [{ command: id, privileged: true }]\n', 'privileges'],
+      ['    provider: { type: sh }\n', 'privileges'],
+      ['    pid: container:other\n', 'namespaces'],
+      ['    ipc: container:other\n', 'namespaces'],
+      ['    cgroup: host\n', 'namespaces'],
+      ['networks: { default: { external: true, name: host } }\n', 'namespaces'],
+      ['    volumes: ["${HOME_DIR}:/h"]\n', 'mounts'],
+      ['    volumes: ["${UNSET:-/etc}:/h"]\n', 'mounts'],
+      ['    volumes: [{ type: volume, source: /etc, target: /h }]\n', 'mounts'],
+      ['    volumes: [{ type: npipe, source: x, target: /h }]\n', 'mounts'],
+      ['    volumes_from: ["container:other"]\n', 'mounts'],
+      ['    use_api_socket: true\n', 'mounts'],
+      ['volumes: { x: { driver_opts: { type: none, o: bind, device: / } } }\n', 'mounts'],
+      ['volumes: { x: { driver_opts: { type: ext4, device: /dev/sda1 } } }\n', 'mounts'],
+      ['volumes: { x: { driver_opts: { type: nfs, o: "rbind", device: / } } }\n', 'mounts'],
+      ['volumes: { x: { driver: local-persist, driver_opts: { mountpoint: / } } }\n', 'mounts'],
+      ['    label_file: /etc/labels\n', 'files'],
+      ['include: ["../other/compose.yml"]\n', 'files'],
+      ['include: ["oci://example.com/x"]\n', 'files'],
+      ['    ports: ["0.0.0.0:80:80"]\n', 'ports'],
+      ['    ports: ["[::1]:80:80"]\n', 'ports'],
+      ['    ports: ["${LOW}:80"]\n', 'ports'],
+      ['    ports: ["80:80/udp"]\n', 'ports'],
+      ['    ports: [{ target: 80, published: "80" }]\n', 'ports']
+    ];
+    const env = { P: 'true', HOME_DIR: '/root', LOW: '80' };
+    for (const [yaml, rule] of cases) expect(broken(base + yaml, { env }), yaml).toEqual([rule]);
+    expect(broken(base.replace('512m', '0'))).toEqual(['memory']);
+    expect(broken(base.replace('0.5', '0'))).toEqual(['cpu']);
+    expect(broken(`x-a: &a { privileged: true }${base}    <<: *a\n`)).toEqual(['privileges']);
+    const build = (b: string) => broken(`${base}    build: ${b}\n`, { allowBuild: true });
+    expect(build('/etc')).toEqual(['files']);
+    expect(build('{ context: ., dockerfile: ../x }')).toEqual(['files']);
+    expect(build('{ context: ., additional_contexts: ["x=/etc"] }')).toEqual(['files']);
+    expect(build('{ context: ., entitlements: [security.insecure] }')).toEqual(['privileges']);
+    expect(build('{ context: ., network: host }')).toEqual(['namespaces']);
+  });
+
+  it('still lets ordinary files through', () => {
+    const fine = [
+      '    privileged: false\n',
+      '    volumes: ["data:/data:ro", "/anonymous", { type: tmpfs, target: /t }]\n',
+      '    volumes_from: [db]\n',
+      '    network_mode: "service:vpn"\n',
+      '    ports: [80, "90", "8080:80", "127.0.0.1:8081:80/udp", "9000-9002:80-82", "127.0.0.1::80", "${PORT:-8080}:80"]\n',
+      '    env_file: [./web.env, { path: other.env, required: false }]\n',
+      '    post_start: [{ command: id }]\n',
+      'volumes: { data: {}, nas: { driver_opts: { type: nfs, o: "addr=10.0.0.2,rw", device: ":/export" } } }\n',
+      'networks: { proxy: { external: true } }\n'
+    ];
+    for (const yaml of fine) expect(broken(base + yaml), yaml).toEqual([]);
+    expect(broken(`${base}    build: ./web\n`, { allowBuild: true })).toEqual([]);
+    expect(broken(`${base}    build: https://github.com/a/b.git\n`, { allowBuild: true })).toEqual([]);
+  });
+});
+
+describe('interpolation', () => {
+  it('fills in variables as compose does', () => {
+    const vars = { A: 'a', EMPTY: '' };
+    const cases: Record<string, string> = {
+      'x$A-${A}': 'xa-a',
+      '$$A $${A}': '$A ${A}',
+      '${NO}|${NO:-d}|${NO-d}': '|d|d',
+      '${EMPTY:-d}|${EMPTY-d}': 'd|',
+      '${A:+y}|${NO:+y}|${EMPTY+y}': 'y||y',
+      '${NO:-${A}b}c': 'abc',
+      '${A:?must}': 'a',
+      'cost 5$': 'cost 5$'
+    };
+    for (const [text, out] of Object.entries(cases)) expect(interpolateText(text, vars), text).toBe(out);
+  });
+
+  it('reads .env files', () => {
+    expect(parseEnvFile(`# c\nA=1\nexport B="two words" # x\nC='$A'\nD=\${A}2 # note\r\nbad line\n`)).toEqual({
+      A: '1',
+      B: 'two words',
+      C: '$A',
+      D: '12'
+    });
+  });
+});
+
+describe('composeEnv', () => {
+  it("keeps Docker Web UI's own settings away from compose files", () => {
+    const env = composeEnv(
+      { DOCKER_HOST: 'unix:///x' },
+      { PATH: '/bin', https_proxy: 'http://p', APP_SECRET: 's', DATABASE_URL: 'd', DOCKER_HOST: 'other', FOO: 'f' }
+    );
+    expect(env).toEqual({ PATH: '/bin', https_proxy: 'http://p', DOCKER_HOST: 'unix:///x' });
+  });
 });

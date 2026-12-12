@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { api, errorMessage, short, wsUrl } from '../api';
 import { usePermissions } from '../auth';
 import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast } from '../ui';
+import { deleteContainer } from '../deleteContainer';
 import { useContainerLogs } from '../ws';
 import { inspectPortMappings, PortLinks } from '../ports';
 import { inspectMounts, MountList } from '../mounts';
@@ -16,6 +17,7 @@ import { ContainerUsageCard } from '../usage';
 export default function ContainerDetail() {
   const { id = '' } = useParams();
   const { canManage, isAdmin } = usePermissions();
+  const navigate = useNavigate();
   const [insp, setInsp] = useState<ContainerInspect | null>(null);
   const { lines, connected } = useContainerLogs(id);
   const updates = useUpdates();
@@ -41,6 +43,16 @@ export default function ContainerDetail() {
   function act(action: 'start' | 'stop' | 'restart') {
     const label = insp?.Name?.replace(/^\//, '') ?? short(id);
     void ops.run(containerOp(id, label, action, () => void load()));
+  }
+
+  async function remove() {
+    const gone = await deleteContainer({
+      id,
+      name: insp?.Name?.replace(/^\//, '') ?? short(id),
+      running: insp?.State?.Status === 'running',
+      project: insp?.Config?.Labels?.['com.docker.compose.project']
+    });
+    if (gone) navigate('/containers');
   }
 
   if (!insp) return <Spinner label="Loading container…" />;
@@ -84,6 +96,11 @@ export default function ContainerDetail() {
                   Start
                 </Button>
               ))}
+            {canManage && (
+              <Button variant="danger" onClick={() => void remove()} disabled={busy}>
+                Delete
+              </Button>
+            )}
           </div>
         }
       />

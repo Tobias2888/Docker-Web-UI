@@ -15,6 +15,7 @@ import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileR
 import { useEvents } from '../ws';
 import { Badge, Button, Card, Input, MiniBtn, PageHeader, SortableTh, Spinner } from '../ui';
 import { confirmDialog } from '../confirm';
+import { deleteContainer } from '../deleteContainer';
 import {
   BulkList,
   plural,
@@ -157,6 +158,10 @@ export default function Containers() {
     await Promise.all(targets.map((c) => ops.run(containerOp(c.id, c.name, action))));
     setBulkBusy(null);
     void load();
+  }
+
+  async function removeOne(c: Row) {
+    if (await deleteContainer({ id: c.id, name: c.name, running: isRunningStatus(c.displayStatus) })) await load();
   }
 
   async function bulkDelete() {
@@ -340,13 +345,21 @@ export default function Containers() {
                                 />
                               </>
                             ) : (
-                              <MiniBtn
-                                label="Start"
-                                tone="success"
-                                busy={busy && op?.action === 'start'}
-                                disabled={busy}
-                                onClick={() => act(c.id, c.name, 'start')}
-                              />
+                              <>
+                                <MiniBtn
+                                  label="Start"
+                                  tone="success"
+                                  busy={busy && op?.action === 'start'}
+                                  disabled={busy}
+                                  onClick={() => act(c.id, c.name, 'start')}
+                                />
+                                <MiniBtn
+                                  label="Delete"
+                                  tone="danger"
+                                  disabled={busy || c.self}
+                                  onClick={() => void removeOne(c)}
+                                />
+                              </>
                             ))}
                           <Link to={`/containers/${c.id}`}>
                             <MiniBtn label="Logs" />

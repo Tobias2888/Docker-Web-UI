@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { badRequest, invalidInput, unprocessable } from '../lib/errors';
-import { requireUser, requireAdmin, requireStackLevel, stackLevelForUser } from '../auth/guard';
+import { requireActiveUser, requireUser, requireAdmin, requireStackLevel, stackLevelForUser } from '../auth/guard';
 import {
   createStack,
   deleteStack,
@@ -23,6 +23,10 @@ import { auditUser } from '../audit';
 import * as manager from '../compose/manager';
 import { dockerFor, driverForStack } from '../environments/registry';
 import type Docker from 'dockerode';
+import { parseEnvFile } from '../safecompose/interpolate';
+import { policyRequirements } from '../safecompose/policy';
+import { assertSchedule, nextRuns, serverTimezone } from '../lib/schedule';
+import { refreshSchedules } from '../scheduler';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
 import { removeStackResources } from '../compose/remove';
 import { stackVolumes } from '../compose/volumes';
@@ -58,7 +62,9 @@ const grantSchema = z.object({
 const flagsSchema = z.object({
   trusted: z.boolean().optional(),
   allowBuild: z.boolean().optional(),
-  autoRedeployCron: z.string().max(200).nullable().optional()
+  autoRedeployCron: z.string().trim().max(200).nullable().optional(),
+  /** The time zone of the schedule; the server's for null, unchanged without it. */
+  autoRedeployTimezone: z.string().max(100).nullable().optional()
 });
 
 /** Running / total containers per compose project on a host; null if the host cannot be asked right now. */
@@ -90,6 +96,11 @@ function publicStack(s: Stack, level: GrantLevel | null) {
     trusted: s.trusted,
     allow_build: s.allow_build,
     auto_redeploy_cron: s.auto_redeploy_cron,
+    auto_redeploy_timezone: s.auto_redeploy_timezone ?? serverTimezone(),
+    /** Null without a schedule, or if it never runs (schedules were not checked in earlier versions). */
+    next_redeploy_at: s.auto_redeploy_cron
+      ? (nextRuns(s.auto_redeploy_cron, s.auto_redeploy_timezone)[0] ?? null)
+      : null,
     last_deploy_status: s.last_deploy_status,
     last_deploy_error: s.last_deploy_error,
     last_deployed_at: s.last_deployed_at,
@@ -196,7 +207,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const parsed = manifestSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid manifest', parsed.error);
     const { yaml } = parsed.data;
-    await manager.validateStackYaml(stack, yaml);
+    await manager.validateStackYaml(stack, yaml, manager.envContentFor(stack));
     const updated = await updateStack(stack.id, { compose_yaml: yaml });
     await manager.ensureStackFiles(updated, yaml, manager.envContentFor(updated));
     await auditUser(req, user, { action: 'stack.manifest.update', resource: 'stack', resourceId: name });
@@ -214,15 +225,52 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
+  /** What the safe-compose policy asks of the saved compose file, and what of it is met, also for trusted stacks. */
+  app.get('/api/stacks/:name/requirements', async (req) => {
+    const { stack } = await stackAccess(req, 'manage');
+    // The setting as it is being edited, if that is not saved yet.
+    const { allowBuild } = z.object({ allowBuild: z.enum(['true', 'false']).optional() }).parse(req.query);
+    const ctx = await manager.policyContextFor({
+      trusted: false,
+      allow_build: allowBuild ? allowBuild === 'true' : stack.allow_build
+    });
+    if (!stack.compose_yaml.trim()) return { error: 'This stack has no compose file yet', requirements: [] };
+    return {
+      ...policyRequirements(stack.compose_yaml, {
+        ...ctx,
+        env: parseEnvFile(manager.envContentFor(stack))
+      }),
+      portRange: ctx.portRange,
+      registries: [...ctx.publicRegistries, ...ctx.enabledRegistries]
+    };
+  });
+
+  /** When a schedule would run next, or why it cannot, while it is being edited. */
+  app.get('/api/schedule/preview', async (req) => {
+    requireActiveUser(req);
+    const parsed = z.object({ cron: z.string().trim().max(200), timezone: z.string().max(100) }).safeParse(req.query);
+    if (!parsed.success) throw invalidInput('Invalid schedule', parsed.error);
+    const { cron, timezone } = parsed.data;
+    assertSchedule(cron, timezone);
+    return { nextRuns: nextRuns(cron, timezone, 2) };
+  });
+
   app.put('/api/stacks/:name/flags', async (req) => {
     const { admin, name, stack } = await adminStack(req);
     const parsed = flagsSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid flags', parsed.error);
+    const { trusted, allowBuild, autoRedeployCron: cron, autoRedeployTimezone: timezone } = parsed.data;
+    const nextCron = cron === undefined ? stack.auto_redeploy_cron : cron;
+    const nextTimezone = timezone === undefined ? stack.auto_redeploy_timezone : timezone;
+    const rescheduled = nextCron !== stack.auto_redeploy_cron || nextTimezone !== stack.auto_redeploy_timezone;
+    if (rescheduled && nextCron !== null) assertSchedule(nextCron, nextTimezone);
     await updateStack(stack.id, {
-      trusted: parsed.data.trusted,
-      allow_build: parsed.data.allowBuild,
-      auto_redeploy_cron: parsed.data.autoRedeployCron
+      trusted,
+      allow_build: allowBuild,
+      auto_redeploy_cron: cron,
+      auto_redeploy_timezone: timezone
     });
+    if (rescheduled) await refreshSchedules();
     await auditUser(req, admin, { action: 'stack.flags.update', resource: 'stack', resourceId: name });
     return { ok: true };
   });

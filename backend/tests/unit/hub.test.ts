@@ -22,6 +22,7 @@ function user(role: PublicUser['role']): PublicUser {
     name: 'U',
     role,
     is_active: true,
+    two_factor: false,
     created_at: new Date(),
     last_login_at: null
   } as any;
