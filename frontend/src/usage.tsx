@@ -505,11 +505,11 @@ export function StackUsageCard({ containers, project }: { containers: StackConta
           )}
           <div>
             {range !== 'live' && <p className="mb-2 text-xs text-slate-500">Right now:</p>}
-            <div className="mb-1 grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-x-3 text-xs uppercase tracking-wide text-slate-500 sm:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem]">
+            <div className="mb-1 grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-x-3 text-xs uppercase tracking-wide text-slate-500 sm:grid-cols-[minmax(0,1fr)_9rem_9rem] lg:grid-cols-[minmax(0,1fr)_9rem_9rem_12.5rem]">
               <span>Container</span>
               <span className="text-right sm:text-left">CPU</span>
               <span className="text-right sm:text-left">Memory</span>
-              <span className="hidden sm:block">Network</span>
+              <span className="hidden lg:block">Network</span>
             </div>
             {containers.map((c) => (
               <ContainerUsageRow key={c.id} container={c} snapshots={snapshots} />
@@ -525,12 +525,12 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
   const samples = groupSeries(snapshots, isContainer(c.id)).slice(1);
   const last = c.state === 'running' ? samples[samples.length - 1] : undefined;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_5rem_5rem] items-center gap-x-3 border-t border-slate-800 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem]">
+    <div className="grid grid-cols-[minmax(0,1fr)_5rem_5rem] items-center gap-x-3 border-t border-slate-800 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_9rem] lg:grid-cols-[minmax(0,1fr)_9rem_9rem_12.5rem]">
       <Link to={`/containers/${c.id}`} className="truncate text-cyan-300 hover:underline" title={c.name}>
         {c.name}
       </Link>
       {!last ? (
-        <span className="col-span-2 text-right text-xs text-slate-500 sm:col-span-3 sm:text-left">{c.state}</span>
+        <span className="col-span-2 text-right text-xs text-slate-500 sm:text-left lg:col-span-3">{c.state}</span>
       ) : (
         <>
           <UsageCell
@@ -546,7 +546,7 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
             times={samples.map((s) => s.time)}
             label="Memory"
           />
-          <span className="hidden whitespace-nowrap font-mono text-xs text-slate-400 sm:block">
+          <span className="hidden whitespace-nowrap font-mono text-xs text-slate-400 lg:block">
             ↓ {rate(last.netInRate)} ↑ {rate(last.netOutRate)}
           </span>
         </>
