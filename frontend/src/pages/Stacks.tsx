@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
+import { ScheduleBadge } from '../schedule';
 import type { ExternalStack, StackSummary } from '../types';
 import { StackUpdatesBadge, UpdatesBar, useUpdates } from '../updates';
 import {
@@ -115,7 +116,7 @@ export default function Stacks() {
               <div className="mb-3 flex flex-wrap gap-1.5 text-xs text-slate-500">
                 {s.trusted && <Badge tone="violet">trusted</Badge>}
                 {s.allow_build && <Badge tone="amber">allow_build</Badge>}
-                {s.auto_redeploy_cron ? <Badge tone="cyan">cron {s.auto_redeploy_cron}</Badge> : null}
+                <ScheduleBadge stack={s} />
                 {!s.has_manifest && <Badge tone="rose">no manifest</Badge>}
                 <span
                   className="flex flex-wrap items-center gap-1 text-slate-600"

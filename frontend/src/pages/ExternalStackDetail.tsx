@@ -11,6 +11,8 @@ import {
   envUrl
 } from '../api';
 import { usePermissions } from '../auth';
+import { confirmDialog } from '../confirm';
+import { deleteContainer } from '../deleteContainer';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
@@ -103,6 +105,42 @@ export default function ExternalStackDetail() {
     void ops.run(containerOp(id, containerName, action, () => void load()));
   }
 
+  const [deleting, setDeleting] = useState(false);
+
+  async function deleteStack() {
+    if (!stack) return;
+    const ok = await confirmDialog({
+      title: `Delete stack ${stack.name}?`,
+      message: (
+        <>
+          Stops and deletes its {stack.containers} container{stack.containers === 1 ? '' : 's'} and its networks, like{' '}
+          <code>docker compose down</code>. What the containers stored in their own filesystem is lost. Named volumes,
+          images and the stack&apos;s files on the host are kept.
+        </>
+      ),
+      confirmLabel: 'Delete stack'
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await api.del(base);
+      toast(`Deleted ${stack.name}`, 'success');
+      navigate('/stacks');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+      setDeleting(false);
+      void load();
+    }
+  }
+
+  async function removeContainer(c: StackContainer, running: boolean) {
+    const gone = await deleteContainer({ id: c.id, name: c.name, running, project: name });
+    if (!gone) return;
+    // The stack is its containers: without any it no longer exists.
+    if (containers.length === 1) navigate('/stacks');
+    else void load();
+  }
+
   function toggleFollow() {
     if (logStream.current) {
       logStream.current.close();
@@ -182,6 +220,14 @@ export default function ExternalStackDetail() {
               >
                 Stop
               </Button>
+              <Button
+                variant="danger"
+                onClick={() => void deleteStack()}
+                loading={deleting}
+                disabled={!canStop || stackBusy}
+              >
+                Delete
+              </Button>
             </div>
           )
         }
@@ -198,10 +244,11 @@ export default function ExternalStackDetail() {
           <Badge tone="amber">limited</Badge> This stack was created outside Docker Web UI.
         </div>
         <p className="text-amber-200/80">
-          Its compose file lives on the host and is not managed here, so you can start, stop and restart its containers
-          and read logs, but not edit or redeploy it. Use <span className="font-mono">docker compose</span> in the
-          project directory for that.
-          {stack.self && ' This is the stack Docker Web UI itself runs in, so stopping it from here is disabled.'}
+          Its compose file lives on the host and is not managed here, so you can start, stop, restart and delete its
+          containers and read logs, but not edit or redeploy it. Use <span className="font-mono">docker compose</span>{' '}
+          in the project directory for that.
+          {stack.self &&
+            ' This is the stack Docker Web UI itself runs in, so stopping or deleting it from here is disabled.'}
         </p>
         {(stack.workingDir || stack.configFiles.length > 0) && (
           <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-xs text-amber-200/70">
@@ -308,6 +355,14 @@ export default function ExternalStackDetail() {
                               busy={isActive(op) && op?.action === 'start'}
                               disabled={busy}
                               onClick={() => runContainer(c.id, c.name, 'start')}
+                            />
+                          )}
+                          {canStop && (
+                            <MiniBtn
+                              label="Delete"
+                              tone="danger"
+                              disabled={busy || deleting}
+                              onClick={() => void removeContainer(c, running)}
                             />
                           )}
                         </div>

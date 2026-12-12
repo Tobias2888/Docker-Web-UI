@@ -196,7 +196,7 @@ export async function startJob(
     if (activeJobs.has(stack.id)) throw conflict('A deployment for this stack is already running');
     if (action === 'up') {
       if (!stack.compose_yaml || !stack.compose_yaml.trim()) throw badRequest('Stack has no compose manifest yet');
-      await manager.validateStackYaml(stack, stack.compose_yaml);
+      await manager.validateStackYaml(stack, stack.compose_yaml, withOverrides(manager.envContentFor(stack), opts.env));
     } else if (!stack.compose_yaml || !stack.compose_yaml.trim()) {
       throw badRequest('Stack has no compose manifest; cannot run down');
     }
@@ -232,6 +232,17 @@ export async function startJob(
   return job;
 }
 
+/** The stack's .env with the variables a deploy was started with in place of its own. */
+function withOverrides(envText: string | null, extra?: Record<string, string> | null): string | null {
+  const keys = Object.keys(extra ?? {});
+  if (!extra || keys.length === 0) return envText;
+  const lines = (envText ?? '').split('\n').filter((l) => {
+    const m = l.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    return l.trim() && (!m || !keys.includes(m[1]));
+  });
+  return [...lines, ...keys.map((k) => `${k}=${extra[k]}`)].join('\n') + '\n';
+}
+
 async function runJob(
   job: ActiveJob,
   action: 'up' | 'down',
@@ -240,24 +251,17 @@ async function runJob(
   pull: manager.PullPolicy
 ) {
   const stack = job.stack;
-  let envText = manager.envContentFor(stack);
-  if (extraEnv && Object.keys(extraEnv).length) {
-    const lines = envText ? envText.split('\n').filter((l) => l.trim()) : [];
-    const keys = Object.keys(extraEnv);
-    const filtered = lines.filter((l) => {
-      const m = l.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/);
-      return !m || !keys.includes(m[1]);
-    });
-    for (const [k, v] of Object.entries(extraEnv)) filtered.push(`${k}=${v}`);
-    envText = filtered.join('\n') + '\n';
-  }
+  const envText = withOverrides(manager.envContentFor(stack), extraEnv);
   let preflightOk = false;
   try {
     await manager.ensureStackFiles(stack, stack.compose_yaml, envText);
     await manager.syncDockerConfig();
+    if (action === 'up') await manager.validateResolved(stack, envText !== null);
     preflightOk = true;
   } catch (err) {
-    job.log('stderr', `failed to prepare stack files: ${errorMessage(err)}`);
+    const text = `could not prepare the deploy: ${errorMessage(err)}`;
+    for (const line of text.split('\n')) job.log('stderr', line);
+    await appendJobOutput(job.id, `${scrubSecretsInText(text)}\n`).catch(() => {});
   }
 
   if (!preflightOk) {

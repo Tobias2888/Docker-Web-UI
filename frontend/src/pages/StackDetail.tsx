@@ -6,6 +6,8 @@ import { MountList } from '../mounts';
 import { StackVolumesCard } from '../stackVolumes';
 import { UpdateBadge, UpdatesNotice, useUpdates } from '../updates';
 import { StackBandwidthCard, useStackBandwidth } from '../bandwidth';
+import { RequirementsList } from '../requirements';
+import { ScheduleBadge, ScheduleField, type Schedule } from '../schedule';
 import { StackUsageCard } from '../usage';
 import { ActivityFeed } from './Activity';
 import {
@@ -22,7 +24,6 @@ import {
   Badge,
   Button,
   Card,
-  Input,
   JobStatusPill,
   MiniBtn,
   PageHeader,
@@ -68,9 +69,9 @@ export default function StackDetail() {
   const [logLines, setLogLines] = useState<string[]>([]);
   const [following, setFollowing] = useState(false);
   const [grants, setGrants] = useState<GrantsResponse>({ grants: [], users: [] });
-  const [flagCron, setFlagCron] = useState('');
-  const [flagTrusted, setFlagTrusted] = useState(false);
-  const [flagBuild, setFlagBuild] = useState(false);
+  /** Unsaved changes to the deploy settings; what is missing is as saved. */
+  const [flagEdits, setFlagEdits] = useState<{ trusted?: boolean; allowBuild?: boolean; schedule?: Schedule }>({});
+  const [savingFlags, setSavingFlags] = useState(false);
   const [grantUserId, setGrantUserId] = useState('');
   const [grantLevel, setGrantLevel] = useState<GrantLevel>('view');
   const deployStream = useRef<EventSource | null>(null);
@@ -92,9 +93,6 @@ export default function StackDetail() {
     if (opts.keepEdits && dirtyRef.current) return;
     setYaml(r.manifest ?? '');
     setEnv(r.env ?? '');
-    setFlagCron(r.auto_redeploy_cron ?? '');
-    setFlagTrusted(r.trusted);
-    setFlagBuild(r.allow_build);
     setDirty(false);
   }
 
@@ -124,6 +122,7 @@ export default function StackDetail() {
   }
 
   useEffect(() => {
+    setFlagEdits({});
     loadStack().catch((e: unknown) => toast(errorMessage(e), 'error'));
     void loadJobs();
     void loadContainers();
@@ -146,8 +145,9 @@ export default function StackDetail() {
     setSaving(true);
     try {
       if (dirty) {
-        await api.put(`/api/stacks/${name}/manifest`, { yaml });
+        // The .env first: the compose file is checked with its variables filled in.
         await api.put(`/api/stacks/${name}/env`, { env });
+        await api.put(`/api/stacks/${name}/manifest`, { yaml });
       }
       await bandwidth.save();
       toast('Saved', 'success');
@@ -240,16 +240,21 @@ export default function StackDetail() {
   }
 
   async function saveFlags() {
+    const { trusted, allowBuild, schedule } = flagEdits;
+    setSavingFlags(true);
     try {
       await api.put(`/api/stacks/${name}/flags`, {
-        trusted: flagTrusted,
-        allowBuild: flagBuild,
-        autoRedeployCron: flagCron || null
+        trusted,
+        allowBuild,
+        ...(schedule ? { autoRedeployCron: schedule.cron, autoRedeployTimezone: schedule.timezone } : {})
       });
-      toast('Flags updated', 'success');
-      await loadStack();
+      toast('Settings saved', 'success');
+      await loadStack({ keepEdits: true });
+      setFlagEdits({});
     } catch (e) {
       toast(errorMessage(e), 'error');
+    } finally {
+      setSavingFlags(false);
     }
   }
 
@@ -373,7 +378,7 @@ export default function StackDetail() {
         <Badge tone={stateTone(stack.last_deploy_status)}>{stack.last_deploy_status ?? 'never deployed'}</Badge>
         {stack.trusted && <Badge tone="violet">trusted</Badge>}
         {stack.allow_build && <Badge tone="amber">allow_build</Badge>}
-        {stack.auto_redeploy_cron && <Badge tone="cyan">{stack.auto_redeploy_cron}</Badge>}
+        <ScheduleBadge stack={stack} />
       </div>
 
       {deployOp && (
@@ -594,20 +599,35 @@ export default function StackDetail() {
 
       {activeTab === 'settings' && isAdmin && (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <Card title="Deploy flags">
+          <Card title="Deploy settings">
             <div className="space-y-3 text-sm">
-              <Toggle checked={flagTrusted} onChange={setFlagTrusted} label="Trusted (bypasses safe-compose policy)" />
-              <Toggle checked={flagBuild} onChange={setFlagBuild} label="Allow build (docker compose build)" />
-              <div>
-                <label className="mb-1 block text-xs text-slate-400">Auto-redeploy cron</label>
-                <Input
-                  value={flagCron}
-                  onChange={(e) => setFlagCron(e.target.value)}
-                  placeholder="0 4 * * *"
-                  className="w-full"
-                />
-              </div>
-              <Button onClick={() => void saveFlags()}>Save flags</Button>
+              <Toggle
+                checked={flagEdits.trusted ?? stack.trusted}
+                onChange={(trusted) => setFlagEdits((f) => ({ ...f, trusted }))}
+                label="Trusted (does not have to meet the requirements below)"
+              />
+              <Toggle
+                checked={flagEdits.allowBuild ?? stack.allow_build}
+                onChange={(allowBuild) => setFlagEdits((f) => ({ ...f, allowBuild }))}
+                label="Allow build (docker compose build)"
+              />
+              <RequirementsList
+                stackName={stack.name}
+                version={stack.updated_at}
+                trusted={flagEdits.trusted ?? stack.trusted}
+                allowBuild={flagEdits.allowBuild ?? stack.allow_build}
+              />
+              <ScheduleField
+                value={flagEdits.schedule ?? { cron: stack.auto_redeploy_cron, timezone: stack.auto_redeploy_timezone }}
+                onChange={(schedule) => setFlagEdits((f) => ({ ...f, schedule }))}
+              />
+              <Button
+                onClick={() => void saveFlags()}
+                loading={savingFlags}
+                disabled={Object.keys(flagEdits).length === 0}
+              >
+                Save
+              </Button>
             </div>
           </Card>
           <Card title="Access grants">

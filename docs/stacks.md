@@ -17,10 +17,16 @@ resolve to `$STACKS_DIR/<stack>/n8n` on the host, where the Docker engine looks 
 
 **Deploy** uses the images already on the host and pulls only missing ones; **Pull & redeploy** downloads the
 newest version of every image first. **Down** stops and removes the stack's containers. Stacks can also be
-redeployed on a cron schedule, by [webhooks](API.md) or from [CI](github-actions.md).
+redeployed on a schedule, by [webhooks](API.md) or from [CI](github-actions.md).
 
-Stacks started outside Docker Web UI appear under *Created outside this app* and can be started, stopped and
-restarted, but not deployed or edited until you import them.
+**Settings → Redeploy automatically** (admins) pulls and redeploys a stack every day, week or month at a time you
+pick, or on a cron expression. Times are in your browser's time zone when you switch it on, and follow daylight
+saving. Only containers whose image or settings changed are recreated, and a stack that is down is started. Tags like
+`latest` move to newer versions this way; pinned ones like `postgres:17.2` do not.
+
+Stacks started outside Docker Web UI appear under *Created outside this app* and can be started, stopped,
+restarted and deleted, but not deployed or edited until you import them. Deleting one, or single containers of it, keeps
+its named volumes, images and files on the host, so `docker compose up` brings it back.
 
 ## Importing stacks created elsewhere
 

@@ -17,6 +17,14 @@ export interface RemovedResources {
   imagesKept: string[];
 }
 
+/** Deletes a container. Stops it first, so its processes get SIGTERM and their grace period, as with `compose down`. */
+export async function stopAndRemove(docker: Docker, id: string): Promise<void> {
+  const container = docker.getContainer(id);
+  // Fails for one that is not running (304), which is fine.
+  await container.stop().catch(() => {});
+  await container.remove({ force: true });
+}
+
 /**
  * Removes what a stack left on the host, found by its compose project label rather than through
  * `compose down`, so it also works when the manifest is empty, invalid or was never deployed.
@@ -40,14 +48,7 @@ export async function removeStackResources(
   // Collected before the containers go: afterwards nothing links the stack to its images any more.
   const candidateImages = opts.images ? await stackImages(docker, stack, containers) : null;
 
-  await Promise.all(
-    containers.map(async (c) => {
-      const container = docker.getContainer(c.Id);
-      // Stop first so the processes get SIGTERM and their grace period, as `compose down` would.
-      if (c.State === 'running' || c.State === 'restarting') await container.stop().catch(() => {});
-      await container.remove({ force: true });
-    })
-  );
+  await Promise.all(containers.map((c) => stopAndRemove(docker, c.Id)));
 
   const networks = await docker.listNetworks({ filters });
   await Promise.all(networks.map((n) => docker.getNetwork(n.Id).remove()));

@@ -19,11 +19,26 @@ the compose file and `.env`).
 
 ## Safe-compose policy
 
-Every manifest is checked on its parsed YAML before each deploy (`backend/src/safecompose/policy.ts`). It
-blocks `privileged`, `cap_add`, `device_requests`, host bind mounts (including `/var/run/docker.sock`), host
-`network_mode`, host `pid`/`ipc`/`uts` modes, file paths outside the project, and images from registries that
-were not added; it also requires memory and CPU limits. Stacks marked **trusted** (an admin-only flag) skip
-these checks. Deploys never build images unless the stack has **allow_build** set.
+Every compose file of a stack that is not trusted is checked (`backend/src/safecompose/policy.ts`) when it is saved and
+again before each deploy, then on the file as `docker compose config` resolves it, with all variables, merges and
+included files in place. Each stack's **Settings** list the requirements and which ones its file meets:
+
+- no extra privileges: `privileged`, `cap_add`, `security_opt`, devices, GPUs, root group, other runtimes, `cgroup_parent`,
+  privileged hooks, `provider`
+- no namespace of the host or of other containers: network, PID, IPC, UTS, user, cgroup
+- named volumes only: no host folders (also not through a volume's `driver_opts`; nfs, cifs and tmpfs are fine), no Docker
+  socket, no other volume drivers
+- `env_file`, `extends`, `include`, build contexts, secrets and configs stay inside the stack folder
+- images from a well-known public registry, or one added under **Registries**
+- published ports between 1024 and 65535
+- a memory and a CPU limit for every service
+- no image builds, unless the stack has **allow_build** set
+
+Stacks marked **trusted** (an admin-only flag) skip these checks, except for the files of secrets and configs. Compose runs
+without Docker Web UI's own environment, so compose files cannot read settings such as `APP_SECRET`.
+
+Registries apply to the whole app: everyone who may edit a stack can deploy any image the saved logins can read. Use
+read-only tokens that cover only what is needed.
 
 ## Secrets & sessions
 
@@ -36,6 +51,26 @@ these checks. Deploys never build images unless the stack has **allow_build** se
 - API requests are rate-limited per client IP (`RATE_LIMIT_PER_MINUTE`, default 300).
 - Mutating requests whose `Origin` header does not match the host are rejected (CSRF).
 - Incoming webhooks verify HMAC signatures or tokens.
+
+## Two-factor authentication (2FA) and passkeys
+
+Every user sets these up for themselves: click your name at the bottom of the menu to open your **profile**. Changes
+ask for the current password.
+
+- **Authenticator app (TOTP)**: signing in with the password also asks for a six-digit code. Each code works once, and
+  five wrong ones lock the second step for 15 minutes. Ten single-use recovery codes are shown at setup. The secret is
+  encrypted with `APP_SECRET`, so after changing that only recovery codes work until it is set up again.
+- **Passkeys**: sign in with a fingerprint, face, PIN or security key instead of the password and code. They can be
+  named, renamed and deleted. Browsers only allow them over HTTPS (or on `localhost`) and on a domain name, not an IP
+  address, and a passkey works only on the host name it was added on. A passkey does not replace the password, which
+  keeps working: turn on 2FA as well to protect that.
+
+An admin can reset both for a user who is locked out, under **Admin → Users → Edit**. If the only admin is locked out:
+
+```bash
+docker compose exec db psql -U dwui -d dwui -c \
+  "UPDATE users SET totp_secret_enc = NULL, totp_last_step = NULL, recovery_codes = '{}' WHERE email = 'you@example.com'"
+```
 
 ## Activity log
 

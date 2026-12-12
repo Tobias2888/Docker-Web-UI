@@ -1,3 +1,4 @@
+import { stopAndRemove } from '../compose/remove';
 import type { FastifyInstance } from 'fastify';
 import type Docker from 'dockerode';
 import { z } from 'zod';
@@ -98,6 +99,26 @@ export async function externalStackAction(
   return { failed: results.filter((r) => r.status === 'rejected').length, total: containers.length };
 }
 
+/**
+ * Deletes an external project's containers and networks, like `docker compose down`. Volumes, images and the
+ * project's files on the host stay, so whoever made it can bring it back.
+ */
+export async function deleteExternalStack(
+  driver: EnvironmentDriver,
+  name: string
+): Promise<{ containers: number; failed: number; networks: number }> {
+  const { stack, containers } = await getExternal(driver, name);
+  if (stack.self) throw badRequest('This stack runs Docker Web UI itself and cannot be deleted from here');
+  const docker = driver.docker();
+  const removed = await Promise.allSettled(containers.map((c) => stopAndRemove(docker, c.Id)));
+  const failed = removed.filter((r) => r.status === 'rejected').length;
+  if (failed) return { containers: containers.length - failed, failed, networks: 0 };
+  const networks = await docker.listNetworks({ filters: JSON.stringify({ label: [`${PROJECT_LABEL}=${name}`] }) });
+  // One that a container outside the stack still uses stays.
+  const gone = await Promise.allSettled(networks.map((n) => docker.getNetwork(n.Id).remove()));
+  return { containers: containers.length, failed, networks: gone.filter((r) => r.status === 'fulfilled').length };
+}
+
 /** All compose projects not managed by this app. */
 export async function listExternalStacks(driver: EnvironmentDriver): Promise<ExternalStack[]> {
   const byProject = await projectContainers(driver);
@@ -126,6 +147,21 @@ export default async function externalStackRoutes(app: FastifyInstance): Promise
     const driver = driverFor(req);
     await getExternal(driver, name);
     return { volumes: await stackVolumes(driver.docker(), name, { showForeignNames: true }) };
+  });
+
+  app.delete('/api/external-stacks/:name', async (req) => {
+    const user = requireGlobalManage(req);
+    const { name } = nameParam.parse(req.params);
+    const removed = await deleteExternalStack(driverFor(req), name);
+    await auditUser(req, user, {
+      action: 'external_stack.delete',
+      resource: 'stack',
+      resourceId: name,
+      detail: removed
+    });
+    if (removed.failed)
+      throw badRequest(`${removed.failed} of ${removed.failed + removed.containers} containers could not be deleted`);
+    return { ok: true, removed };
   });
 
   app.post('/api/external-stacks/:name/:action', async (req) => {

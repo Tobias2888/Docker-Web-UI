@@ -17,6 +17,8 @@ export interface Stack {
   trusted: boolean;
   allow_build: boolean;
   auto_redeploy_cron: string | null;
+  /** The time zone of that schedule; null for the server's. */
+  auto_redeploy_timezone: string | null;
   last_deploy_status: DeployStatus | null;
   last_deploy_error: string | null;
   last_deployed_at: Date | null;
@@ -105,6 +107,7 @@ type StackPatch = Partial<
     | 'trusted'
     | 'allow_build'
     | 'auto_redeploy_cron'
+    | 'auto_redeploy_timezone'
     | 'last_deploy_status'
     | 'last_deploy_error'
     | 'last_deployed_at'
@@ -120,6 +123,7 @@ export async function updateStack(id: number, patch: StackPatch): Promise<Stack>
     trusted: patch.trusted,
     allow_build: patch.allow_build,
     auto_redeploy_cron: patch.auto_redeploy_cron,
+    auto_redeploy_timezone: patch.auto_redeploy_timezone,
     last_deploy_status: patch.last_deploy_status,
     last_deploy_error: patch.last_deploy_error,
     last_deployed_at: patch.last_deployed_at
