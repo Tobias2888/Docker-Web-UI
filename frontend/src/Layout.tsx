@@ -4,7 +4,6 @@ import { useSelfInfo } from './selfUpdate';
 import { getCurrentEnv } from './api';
 import { EnvironmentSwitcher } from './environments';
 import { useAuth } from './auth';
-import UserEditModal from './UserEdit';
 import { Badge, NAV_SHORTCUTS, ShortcutsHelp } from './ui';
 import type { Role } from './types';
 
@@ -35,7 +34,6 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const { info: self } = useSelfInfo(user?.role === 'admin');
   const location = useLocation();
@@ -145,17 +143,18 @@ export default function Layout() {
           ))}
       </nav>
       <div className="flex items-center gap-2 border-t border-slate-800 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <button
-          type="button"
-          onClick={() => setProfileOpen(true)}
-          title="Edit your name, email and password"
-          className="min-w-0 flex-1 rounded-md px-1 py-0.5 text-left hover:bg-slate-800"
+        <NavLink
+          to="/profile"
+          title="Your profile: name, email, password, 2FA and passkeys"
+          className={({ isActive }) =>
+            `min-w-0 flex-1 rounded-md px-1 py-0.5 text-left ${isActive ? 'bg-cyan-500/10' : 'hover:bg-slate-800'}`
+          }
         >
           <div className="truncate text-xs font-medium text-slate-200">{user.name}</div>
           <div className="flex items-center gap-1 truncate">
             <Badge>{user.role}</Badge>
           </div>
-        </button>
+        </NavLink>
         <button
           onClick={() => {
             void logout();
@@ -187,7 +186,9 @@ export default function Layout() {
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-cyan-600 text-sm font-black text-white">
             D
           </span>
-          <span className="truncate text-sm font-semibold text-slate-100">{current?.label ?? 'Docker Web UI'}</span>
+          <span className="truncate text-sm font-semibold text-slate-100">
+            {current?.label ?? (location.pathname === '/profile' ? 'Profile' : 'Docker Web UI')}
+          </span>
         </Link>
       </header>
       {menuOpen && (
@@ -203,7 +204,6 @@ export default function Layout() {
       <main className="min-w-0 flex-1 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-5">
         <Outlet key={envKey} />
       </main>
-      <UserEditModal target={profileOpen ? user : null} onClose={() => setProfileOpen(false)} />
       <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { badRequest, conflict, forbidden, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
-import { hashPassword, verifyPassword, hashToken } from '../lib/crypto';
+import { badRequest, conflict, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
+import { hashPassword, verifyPassword, hashToken, randomToken } from '../lib/crypto';
+import { TtlStore } from '../lib/ttlStore';
 import * as usersRepo from '../db/repos/users';
 import * as sessionsRepo from '../db/repos/sessions';
 import {
@@ -12,7 +13,8 @@ import {
 } from '../auth/session';
 import { requireUser } from '../auth/guard';
 import { levelForUser, listStacks } from '../db/repos/stacks';
-import { audit, auditUser } from '../audit';
+import { assertNotDisabled, checkSecondFactor, completeLogin, loginFailed } from '../auth/signIn';
+import { auditUser } from '../audit';
 import { config } from '../config';
 
 const setupSchema = z.object({
@@ -33,6 +35,11 @@ const loginSchema = z.object({
     .transform((v) => v.toLowerCase().trim()),
   password: z.string().min(1).max(200)
 });
+
+const codeSchema = z.object({ ticket: z.string().min(1).max(100), code: z.string().min(1).max(30) });
+
+/** Sign-ins whose password was right and that wait for the code. */
+const loginTickets = new TtlStore<{ userId: number; passwordHash: string }>(5 * 60_000);
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1).max(200),
@@ -74,7 +81,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       role: 'admin'
     });
     await createSessionForUser(user.id, req, reply);
-    await auditUser(req, user, { action: 'auth.setup' });
+    await auditUser(req, usersRepo.toPublic(user), { action: 'auth.setup' });
     return { ok: true, user: usersRepo.toPublic(user) };
   });
 
@@ -84,43 +91,42 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid credentials');
     const { email, password } = parsed.data;
-    // Failed attempts are audited with the email that was tried (never the password).
-    const loginFailed = (reason: string, userId: number | null = null) =>
-      audit({
-        actorType: 'user',
-        actorId: userId,
-        actorLabel: email,
-        ip: req.ip,
-        action: 'auth.login.failed',
-        resource: 'user',
-        resourceId: email,
-        detail: { reason }
-      });
     const locked = await sessionsRepo.isLocked(`u:${email}`);
     if (locked || (await sessionsRepo.isLocked(`ip:${req.ip}`))) {
-      await loginFailed(locked ? 'account temporarily locked' : 'address temporarily locked');
+      await loginFailed(req, email, locked ? 'account temporarily locked' : 'address temporarily locked');
       throw tooMany('Too many attempts, try later');
     }
 
     const user = await usersRepo.findByEmail(email);
     if (!user || !verifyPassword(password, user.password_hash)) {
-      await loginFailed(!user ? 'unknown user' : 'wrong password', user?.id ?? null);
+      await loginFailed(req, email, !user ? 'unknown user' : 'wrong password', user?.id ?? null);
       await sessionsRepo.recordLoginAttempt(`u:${email}`, 45, 10, 5);
       await sessionsRepo.recordLoginAttempt(`ip:${req.ip}`, 60, 15, 20);
       throw unauthorized('Invalid credentials');
     }
-    // Only said to someone who knows the password, so strangers cannot find out which accounts exist.
-    if (!user.is_active) {
-      await loginFailed('account disabled', user.id);
-      throw forbidden('Your account was disabled by an admin', 'ACCOUNT_DISABLED');
+    await assertNotDisabled(req, user);
+    if (user.totp_secret_enc) {
+      const ticket = randomToken(32);
+      loginTickets.set(ticket, { userId: user.id, passwordHash: user.password_hash });
+      return { twoFactor: true, ticket };
     }
+    return completeLogin(req, reply, user, 'password');
+  });
 
-    await sessionsRepo.clearLoginAttempts(`u:${email}`);
-    await sessionsRepo.clearLoginAttempts(`ip:${req.ip}`);
-    await usersRepo.touchLogin(user.id);
-    await createSessionForUser(user.id, req, reply);
-    await auditUser(req, user, { action: 'auth.login' });
-    return { user: usersRepo.toPublic(user) };
+  /** The second step for users with an authenticator app, with the ticket the first one gave out. */
+  app.post('/api/auth/login/code', async (req, reply) => {
+    assertCookieCanBeStored(req);
+    const parsed = codeSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest('Enter the 2FA code from your authenticator app');
+    const ticket = loginTickets.get(parsed.data.ticket);
+    const user = ticket && (await usersRepo.findById(ticket.userId));
+    // Also when the password was changed in between: the ticket stands for the old one.
+    if (!user || user.password_hash !== ticket.passwordHash)
+      throw unauthorized('This sign-in took too long, start again', 'TICKET_EXPIRED');
+    await assertNotDisabled(req, user);
+    const used = await checkSecondFactor(req, user, parsed.data.code);
+    loginTickets.delete(parsed.data.ticket);
+    return completeLogin(req, reply, user, `password and ${used}`);
   });
 
   app.post('/api/auth/logout', async (req, reply) => {

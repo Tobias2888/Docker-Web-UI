@@ -13,6 +13,10 @@ export interface User {
   created_at: Date;
   updated_at: Date;
   last_login_at: Date | null;
+  /** Encrypted; null while two-factor sign-in is off. */
+  totp_secret_enc: string | null;
+  /** Hashes of the recovery codes not used yet. */
+  recovery_codes: string[];
 }
 
 export interface PublicUser {
@@ -23,6 +27,8 @@ export interface PublicUser {
   is_active: boolean;
   created_at: Date;
   last_login_at: Date | null;
+  /** Signing in with the password also takes a code from an authenticator app. */
+  two_factor: boolean;
 }
 
 export const toPublic = (u: User): PublicUser => ({
@@ -32,7 +38,8 @@ export const toPublic = (u: User): PublicUser => ({
   role: u.role,
   is_active: u.is_active,
   created_at: u.created_at,
-  last_login_at: u.last_login_at
+  last_login_at: u.last_login_at,
+  two_factor: u.totp_secret_enc !== null
 });
 
 export async function countUsers(): Promise<number> {
@@ -62,9 +69,11 @@ export async function findById(id: number): Promise<User | null> {
   return queryOne<User>('SELECT * FROM users WHERE id = $1', [id]);
 }
 
-export async function listUsers(): Promise<PublicUser[]> {
-  const rows = await query<User>('SELECT * FROM users ORDER BY id');
-  return rows.map(toPublic);
+export async function listUsers(): Promise<Array<PublicUser & { passkeys: number }>> {
+  const rows = await query<User & { passkeys: number }>(
+    'SELECT u.*, (SELECT count(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys FROM users u ORDER BY id'
+  );
+  return rows.map((u) => ({ ...toPublic(u), passkeys: u.passkeys }));
 }
 
 export async function updateUser(
