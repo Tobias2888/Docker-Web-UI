@@ -4,7 +4,7 @@ import { api, errorMessage, short, wsUrl } from '../api';
 import { usePermissions } from '../auth';
 import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast } from '../ui';
 import { deleteContainer } from '../deleteContainer';
-import { useContainerLogs } from '../ws';
+import { ContainerLogsCard } from '../logs';
 import { inspectPortMappings, PortLinks } from '../ports';
 import { inspectMounts, MountList } from '../mounts';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
@@ -19,7 +19,6 @@ export default function ContainerDetail() {
   const { canManage, isAdmin } = usePermissions();
   const navigate = useNavigate();
   const [insp, setInsp] = useState<ContainerInspect | null>(null);
-  const { lines, connected } = useContainerLogs(id);
   const updates = useUpdates();
 
   async function load() {
@@ -173,19 +172,7 @@ export default function ContainerDetail() {
         {insp && <ContainerBandwidthCard id={id} canManage={canManage} />}
       </div>
 
-      <Card title="Live logs" action={connected ? <Badge tone="green">connected</Badge> : <Badge>connecting…</Badge>}>
-        <div className="max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs leading-relaxed">
-          {lines.length === 0 ? (
-            <span className="text-slate-600">{connected ? 'No log output yet.' : 'Connecting to log stream…'}</span>
-          ) : (
-            lines.map((l, i) => (
-              <div key={i} className={`whitespace-pre-wrap ${l.s === 'stderr' ? 'text-rose-300' : 'text-emerald-300'}`}>
-                {l.d}
-              </div>
-            ))
-          )}
-        </div>
-      </Card>
+      <ContainerLogsCard key={id} id={id} name={name} />
 
       {isAdmin && (
         <Card title="Terminal (admin)">

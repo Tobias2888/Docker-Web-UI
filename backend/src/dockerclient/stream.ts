@@ -1,4 +1,5 @@
 /** Helpers for Docker's raw log and stats streams. */
+import { StringDecoder } from 'node:string_decoder';
 
 export type StreamType = 1 | 2 | number; // 1 = stdout, 2 = stderr
 
@@ -22,6 +23,45 @@ export function demux(buffer: Buffer, onLine: (streamType: StreamType, line: str
   }
 }
 
+/**
+ * Reads a container's log stream line by line. Unlike `demux` it keeps what a chunk leaves unfinished (a frame, a
+ * line, a multi-byte character) for the next one. Containers with a TTY log plain text, without frames.
+ */
+export function logReader(tty: boolean, onLine: (streamType: StreamType, line: string) => void) {
+  let pending: Buffer = Buffer.alloc(0);
+  const outputs = new Map<StreamType, { decoder: StringDecoder; rest: string }>();
+
+  const feed = (type: StreamType, payload: Buffer) => {
+    let out = outputs.get(type);
+    if (!out) outputs.set(type, (out = { decoder: new StringDecoder('utf8'), rest: '' }));
+    const parts = (out.rest + out.decoder.write(payload)).split(/\r?\n/);
+    out.rest = parts.pop() ?? '';
+    for (const part of parts) if (part) onLine(type, part);
+  };
+
+  return {
+    push(chunk: Buffer) {
+      if (tty) return feed(1, chunk);
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      let offset = 0;
+      while (offset + 8 <= pending.length) {
+        const end = offset + 8 + pending.readUInt32BE(offset + 4);
+        if (end > pending.length) break;
+        feed(pending.readUInt8(offset), pending.subarray(offset + 8, end));
+        offset = end;
+      }
+      pending = pending.subarray(offset);
+    },
+    /** The stream is over: a last line without a line break counts too. */
+    end() {
+      for (const [type, out] of outputs) {
+        if (out.rest) onLine(type, out.rest);
+        out.rest = '';
+      }
+    }
+  };
+}
+
 interface CpuStats {
   cpu_usage?: { total_usage?: number };
   system_cpu_usage?: number;
@@ -40,7 +80,10 @@ export interface RawStats {
 
 export interface NormalizedStats {
   time: number;
+  /** 100 = one full core, so up to 100 × `cpuCores`. */
   cpuPct: number;
+  /** How many cores the host has. */
+  cpuCores: number;
   memUsage: number;
   memLimit: number;
   memPct: number;
@@ -69,6 +112,7 @@ export function normalizeStats(raw: RawStats, last: RawStats | null, lastTime: n
   return {
     time: Number(read || lastTime),
     cpuPct: round2(cpuPct),
+    cpuCores: raw.cpu_stats?.online_cpus ?? 1,
     memUsage,
     memLimit,
     memPct: memLimit > 0 ? round2((memUsage / memLimit) * 100) : 0,

@@ -1,10 +1,12 @@
 import { query, queryOne } from '../pool';
 import { notFound } from '../../lib/errors';
 
+export type JobAction = 'up' | 'down' | 'backup' | 'restore' | 'rollback';
+
 export interface DeployJob {
   id: number;
   stack_id: number;
-  action: 'up' | 'down';
+  action: JobAction;
   status: 'running' | 'success' | 'failed';
   triggered_by: number | null;
   triggered_by_label: string | null;
@@ -15,7 +17,7 @@ export interface DeployJob {
 
 export async function createJob(input: {
   stackId: number;
-  action: 'up' | 'down';
+  action: JobAction;
   userId: number | null;
   label: string | null;
 }): Promise<DeployJob> {

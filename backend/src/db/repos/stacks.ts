@@ -19,6 +19,18 @@ export interface Stack {
   auto_redeploy_cron: string | null;
   /** The time zone of that schedule; null for the server's. */
   auto_redeploy_timezone: string | null;
+  /** When volumes are backed up; null: only by hand and before updates. */
+  backup_cron: string | null;
+  backup_timezone: string | null;
+  /** Before every pull & redeploy, however it was started. */
+  backup_before_update: boolean;
+  /** Pause the containers while their volumes are read. */
+  backup_pause: boolean;
+  /** How many scheduled backups are kept, and how many from before an update. */
+  backup_keep: number;
+  backup_keep_updates: number;
+  /** Volumes left out. */
+  backup_exclude: string[];
   last_deploy_status: DeployStatus | null;
   last_deploy_error: string | null;
   last_deployed_at: Date | null;
@@ -108,6 +120,13 @@ type StackPatch = Partial<
     | 'allow_build'
     | 'auto_redeploy_cron'
     | 'auto_redeploy_timezone'
+    | 'backup_cron'
+    | 'backup_timezone'
+    | 'backup_before_update'
+    | 'backup_pause'
+    | 'backup_keep'
+    | 'backup_keep_updates'
+    | 'backup_exclude'
     | 'last_deploy_status'
     | 'last_deploy_error'
     | 'last_deployed_at'
@@ -124,6 +143,13 @@ export async function updateStack(id: number, patch: StackPatch): Promise<Stack>
     allow_build: patch.allow_build,
     auto_redeploy_cron: patch.auto_redeploy_cron,
     auto_redeploy_timezone: patch.auto_redeploy_timezone,
+    backup_cron: patch.backup_cron,
+    backup_timezone: patch.backup_timezone,
+    backup_before_update: patch.backup_before_update,
+    backup_pause: patch.backup_pause,
+    backup_keep: patch.backup_keep,
+    backup_keep_updates: patch.backup_keep_updates,
+    backup_exclude: patch.backup_exclude,
     last_deploy_status: patch.last_deploy_status,
     last_deploy_error: patch.last_deploy_error,
     last_deployed_at: patch.last_deployed_at

@@ -77,7 +77,7 @@ wrong token or an unknown stack alike.
 Created under **Webhooks → Create webhook → Outbound**, subscribed to events or `*`:
 
 `deploy.started`, `deploy.succeeded`, `deploy.failed`, `deploy.skipped` (scheduled deploy while one was running),
-`container.unhealthy`, `container.crashed`, `test`.
+`backup.failed`, `container.unhealthy`, `container.crashed`, `test`.
 
 Channels: `discord`, `slack`, `telegram`, `ntfy` and `generic`. Discord messages cannot ping (`@everyone`, roles)
 and values in Slack messages are escaped.

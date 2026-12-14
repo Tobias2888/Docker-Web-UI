@@ -3,6 +3,7 @@
 Self-hosted web UI and API to manage Docker stacks, containers, images, volumes and networks, delivered as its own Docker container.
 
 - **Compose stacks**: validated manifests, env, scheduled auto-redeploy, live deploy output and logs
+- **Backups** of volumes on a schedule and before every update, and **rollback** to an earlier version
 - **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`) and a volume file explorer (browse, edit, upload, download, rename and delete files)
 - **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, or on demand), with one-click Pull & redeploy
 - **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants

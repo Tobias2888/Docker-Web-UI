@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Readable } from 'node:stream';
 import type Docker from 'dockerode';
-import { demux } from '../dockerclient/stream';
+import { logReader } from '../dockerclient/stream';
 
 export const SSE_HEADERS = {
   'Content-Type': 'text/event-stream',
@@ -26,7 +26,100 @@ export function parseLogQuery(query: unknown, defaultTail: number): LogOptions {
   };
 }
 
-/** Streams the logs of every container in a compose project as server-sent events. */
+export interface LogTarget {
+  id: string;
+  name: string;
+  running: boolean;
+}
+
+type OnLogLine = (container: string, stream: 'stdout' | 'stderr', line: string) => void;
+
+const WATCH_MS = 3000;
+
+/** Docker starts every line with a timestamp of fixed width, so they sort and compare as text. */
+const TIMESTAMP_RE = /^\d{4}-\d\d-\d\dT\S+/;
+
+async function readerFor(docker: Docker, target: LogTarget, onLine: OnLogLine) {
+  const info = await docker.getContainer(target.id).inspect();
+  return logReader(info.Config?.Tty ?? false, (type, line) =>
+    onLine(target.name, type === 2 ? 'stderr' : 'stdout', line)
+  );
+}
+
+/**
+ * Follows the logs of the containers `find` returns until the returned function is called. Docker ends a log
+ * stream when its container stops, so `find` is asked again every few seconds: restarted containers go on where
+ * they left off, and new ones (after a redeploy) join in.
+ */
+export function followLogs(
+  docker: Docker,
+  find: () => Promise<LogTarget[]>,
+  tail: number,
+  onLine: OnLogLine
+): () => void {
+  /** Containers being followed; null while their stream is still opening. */
+  const open = new Map<string, Readable | null>();
+  /** The newest timestamp read from each container that was followed before ('' if it logged nothing). */
+  const seen = new Map<string, string>();
+  let stopped = false;
+
+  const attach = async (target: LogTarget) => {
+    const { id } = target;
+    const last = seen.get(id) ?? '';
+    open.set(id, null);
+    try {
+      const reader = await readerFor(docker, target, (name, stream, line) => {
+        const time = TIMESTAMP_RE.exec(line)?.[0] ?? '';
+        // `since` only knows whole seconds: skip what was sent before the stream ended.
+        if (stopped || (last && time && time <= last)) return;
+        if (time > (seen.get(id) ?? '')) seen.set(id, time);
+        onLine(name, stream, line);
+      });
+      const stream = (await docker.getContainer(id).logs({
+        stdout: true,
+        stderr: true,
+        timestamps: true,
+        follow: true,
+        ...(last ? { since: Math.floor(Date.parse(last) / 1000) } : { tail })
+      })) as Readable;
+      if (stopped) return tryDestroy(stream);
+      open.set(id, stream);
+      if (!seen.has(id)) seen.set(id, '');
+      const ended = () => {
+        if (open.get(id) !== stream) return;
+        open.delete(id);
+        reader.end();
+      };
+      stream.on('data', (buf: Buffer) => reader.push(buf));
+      stream.on('end', ended);
+      stream.on('close', ended);
+      stream.on('error', ended);
+    } catch {
+      open.delete(id); // logs cannot be read (right now): tried again with the next look
+    }
+  };
+
+  const watch = async () => {
+    const targets = await find().catch((): LogTarget[] => []);
+    if (stopped) return;
+    for (const t of targets) {
+      // A stopped container is read once, for what it logged before.
+      if (!open.has(t.id) && (t.running || !seen.has(t.id))) void attach(t);
+    }
+    timer = setTimeout(() => void watch(), WATCH_MS);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void watch();
+
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    open.forEach((s) => s && tryDestroy(s));
+    open.clear();
+  };
+}
+
+/** Streams the logs of every container in a compose project as server-sent events, one per line. */
 export async function streamProjectLogs(
   req: FastifyRequest,
   reply: FastifyReply,
@@ -34,54 +127,45 @@ export async function streamProjectLogs(
   project: string,
   opts: LogOptions
 ): Promise<void> {
+  const find = async (): Promise<LogTarget[]> => {
+    const containers = await docker.listContainers({
+      all: true,
+      filters: JSON.stringify({ label: [`com.docker.compose.project=${project}`] })
+    });
+    return containers
+      .filter((c) => !opts.service || c.Labels?.['com.docker.compose.service'] === opts.service)
+      .map((c) => ({
+        id: c.Id,
+        name: c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12),
+        running: c.State === 'running' || c.State === 'restarting'
+      }));
+  };
+  const send: OnLogLine = (name, stream, line) =>
+    reply.raw.write(`data: ${JSON.stringify({ name, stream, line, ts: Date.now() })}\n\n`);
+
   reply.raw.writeHead(200, SSE_HEADERS);
-  const containers = await docker.listContainers({
-    all: true,
-    filters: JSON.stringify({ label: [`com.docker.compose.project=${project}`] })
-  });
-  const targets = opts.service
-    ? containers.filter((c) => c.Labels?.['com.docker.compose.service'] === opts.service)
-    : containers;
-  if (targets.length === 0) {
-    reply.raw.end();
+  if (opts.follow) {
+    // Sent at once, so the browser knows it is connected even if nothing is logged for a while.
+    reply.raw.write(': connected\n\n');
+    const stop = followLogs(docker, find, opts.tail, send);
+    req.raw.on('close', stop);
+    reply.raw.on('close', stop);
     return;
   }
-
-  const streams: Readable[] = [];
-  const cleanup = () => {
-    streams.forEach(tryDestroy);
-    reply.raw.end();
-  };
-  const onStreamEnd = () => {
-    if (!opts.follow) setTimeout(cleanup, 300);
-  };
-
-  for (const c of targets) {
-    const container = docker.getContainer(c.Id);
-    const displayName = c.Names[0]?.replace(/^\//, '') ?? c.Id.slice(0, 12);
+  for (const target of await find().catch((): LogTarget[] => [])) {
     try {
-      // dockerode's overloads return a Buffer when follow=false and a stream when follow=true.
-      const logs = (await container.logs({
-        stdout: true,
-        stderr: true,
-        timestamps: true,
-        tail: opts.tail,
-        follow: opts.follow as true
-      })) as Readable | Buffer;
-      if (Buffer.isBuffer(logs)) {
-        emitDemuxed(logs, displayName, reply);
-        continue;
-      }
-      streams.push(logs);
-      logs.on('data', (buf: Buffer) => emitDemuxed(buf, displayName, reply));
-      logs.on('end', onStreamEnd);
-      logs.on('error', () => {});
+      const reader = await readerFor(docker, target, send);
+      reader.push(
+        await docker
+          .getContainer(target.id)
+          .logs({ stdout: true, stderr: true, timestamps: true, tail: opts.tail, follow: false })
+      );
+      reader.end();
     } catch {
       // skip containers whose logs cannot be read
     }
   }
-  req.raw.on('close', cleanup);
-  reply.raw.on('close', cleanup);
+  reply.raw.end();
 }
 
 function tryDestroy(s: Readable): void {
@@ -89,17 +173,5 @@ function tryDestroy(s: Readable): void {
     s.destroy();
   } catch {
     // already destroyed
-  }
-}
-
-function emitDemuxed(buffer: Buffer, containerName: string, reply: FastifyReply): void {
-  const lines: string[] = [];
-  demux(buffer, (streamType, line) => {
-    lines.push(
-      JSON.stringify({ name: containerName, stream: streamType === 2 ? 'stderr' : 'stdout', line, ts: Date.now() })
-    );
-  });
-  if (lines.length) {
-    reply.raw.write(`data: ${lines.join('\ndata: ')}\n\n`);
   }
 }

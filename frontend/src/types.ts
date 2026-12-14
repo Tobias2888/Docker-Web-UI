@@ -56,7 +56,9 @@ export interface ContainerSummary {
 }
 
 export interface ContainerStats {
+  /** 100 = one full core. Shown as a share of the whole host instead: see `cpuShare`. */
   cpuPct: number;
+  cpuCores: number;
   memUsage: number;
   memLimit: number;
   memPct: number;
@@ -85,6 +87,8 @@ export interface ContainerInspect {
 export interface ImageSummary {
   Id: string;
   RepoTags: string[] | null;
+  /** `repo@sha256:…`; often still known for an image whose tag moved on to a newer version. */
+  RepoDigests?: string[] | null;
   Size: number;
   /** Unix seconds */
   Created: number;
@@ -212,10 +216,13 @@ export interface ContainerMount {
   readOnly: boolean;
 }
 
+/** What can run for a stack, one at a time. */
+export type StackJob = 'up' | 'down' | 'backup' | 'restore' | 'rollback';
+
 export interface DeployJob {
   id: number;
   stack_id: number;
-  action: 'up' | 'down';
+  action: StackJob;
   status: 'running' | 'success' | 'failed';
   triggered_by_label: string | null;
   started_at: string;

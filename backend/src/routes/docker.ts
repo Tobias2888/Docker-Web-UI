@@ -98,6 +98,21 @@ function cached<T>(ttlMs: number, load: (docker: Docker) => Promise<T>): (docker
   };
 }
 
+interface BuildCacheEntry {
+  ID: string;
+  Type?: string;
+  Description?: string;
+  Size?: number;
+  InUse?: boolean;
+  Shared?: boolean;
+  CreatedAt?: string;
+  LastUsedAt?: string | null;
+  UsageCount?: number;
+}
+
+/** Without `unusedForDays` everything goes that no running build uses. */
+const pruneCacheSchema = z.object({ unusedForDays: z.number().int().min(1).max(3650).optional() });
+
 interface DfResponse {
   LayersSize?: number;
   Containers?: Array<{ SizeRw?: number }>;
@@ -496,6 +511,54 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const res = await docker.pruneImages({});
     await auditUser(req, u, { action: 'image.prune' });
     return res;
+  });
+
+  // ---- build cache ----
+  app.get('/api/system/build-cache', async (req) => {
+    requireGlobalRead(req);
+    const df = (await dockerFor(req).df()) as { BuildCache?: BuildCacheEntry[] | null };
+    const entries = (df.BuildCache ?? []).map((b) => ({
+      id: b.ID,
+      type: b.Type ?? 'regular',
+      description: b.Description ?? '',
+      size: Math.max(0, b.Size ?? 0),
+      inUse: !!b.InUse,
+      shared: !!b.Shared,
+      createdAt: b.CreatedAt ?? null,
+      lastUsedAt: b.LastUsedAt ?? null,
+      usageCount: b.UsageCount ?? 0
+    }));
+    return { entries: entries.sort((a, b) => b.size - a.size) };
+  });
+
+  app.post('/api/system/build-cache/prune', async (req) => {
+    const u = requireGlobalManage(req);
+    const parsed = pruneCacheSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw invalidInput('Invalid prune options', parsed.error);
+    const { unusedForDays } = parsed.data;
+    const query = {
+      all: 'true',
+      ...(unusedForDays ? { filters: JSON.stringify({ until: [`${unusedForDays * 24}h`] }) } : {})
+    };
+    const docker = dockerFor(req);
+    // dockerode's pruneBuilder() takes no options.
+    const res = await new Promise<{ SpaceReclaimed?: number; CachesDeleted?: string[] | null }>((resolve, reject) =>
+      docker.modem.dial(
+        {
+          // The library appends the query to a path that ends in "?"; from any other it cuts the last character.
+          path: '/build/prune?',
+          method: 'POST',
+          options: { _query: query, _body: {} },
+          statusCodes: { 200: true, 400: 'bad parameter', 500: 'server error' }
+        },
+        (err: unknown, data: unknown) =>
+          err ? reject(err instanceof Error ? err : new Error(String(err))) : resolve((data ?? {}) as object)
+      )
+    );
+    const freed = res.SpaceReclaimed ?? 0;
+    const deleted = res.CachesDeleted?.length ?? 0;
+    await auditUser(req, u, { action: 'build_cache.prune', detail: { unusedForDays: unusedForDays ?? null, freed } });
+    return { freed, deleted };
   });
 
   // ---- volumes ----

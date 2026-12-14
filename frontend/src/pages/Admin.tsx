@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, errorMessage, getCurrentEnv } from '../api';
+import { api, errorMessage, getCurrentEnv, timeAgo } from '../api';
 import { confirmDialog } from '../confirm';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
@@ -242,6 +242,7 @@ export default function Admin() {
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                 <th className="pb-2">Name</th>
                 <th className="pb-2">Stack</th>
+                <th className="pb-2">Last used</th>
                 <th className="pb-2">Scopes</th>
                 <th className="pb-2">Expires</th>
                 <th className="pb-2 text-right">Actions</th>
@@ -252,6 +253,12 @@ export default function Admin() {
                 <tr key={t.id} className="border-t border-slate-800">
                   <td className="py-2 font-medium text-slate-200">{t.name}</td>
                   <td className="py-2 text-slate-400">{t.stack_name ?? '—'}</td>
+                  <td
+                    className="whitespace-nowrap py-2 text-slate-400"
+                    title={t.last_used_at ? new Date(t.last_used_at).toLocaleString() : undefined}
+                  >
+                    {timeAgo(t.last_used_at)}
+                  </td>
                   <td className="py-2 text-xs text-slate-500">{(t.scopes ?? []).join(', ')}</td>
                   <td className="py-2 text-xs text-slate-500">
                     {t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never'}

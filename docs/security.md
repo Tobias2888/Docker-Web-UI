@@ -29,7 +29,8 @@ included files in place. Each stack's **Settings** list the requirements and whi
 - named volumes only: no host folders (also not through a volume's `driver_opts`; nfs, cifs and tmpfs are fine), no Docker
   socket, no other volume drivers
 - `env_file`, `extends`, `include`, build contexts, secrets and configs stay inside the stack folder
-- images from a well-known public registry, or one added under **Registries**
+- images from a well-known public registry (Docker Hub, `ghcr.io`, `quay.io`, `gcr.io`, `registry.gitlab.com`,
+  `public.ecr.aws`), or one an admin added under **Registries**, with a login or without (e.g. `docker.n8n.io`)
 - published ports between 1024 and 65535
 - a memory and a CPU limit for every service
 - no image builds, unless the stack has **allow_build** set

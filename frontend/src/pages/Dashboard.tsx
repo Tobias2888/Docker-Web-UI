@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
+import { api, containerName, cpuShare, fmtCpu, fmtSize, hostUsage, timeAgo } from '../api';
 import { usePermissions } from '../auth';
 import { useEvents } from '../ws';
 import { HostUsageCard, useStatsHistory } from '../usage';
@@ -85,7 +85,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {status && <HostUsageCard snapshots={snapshots} cpuCores={usage.cpuCores} memTotal={usage.memTotal} />}
+      {status && (
+        <HostUsageCard snapshots={snapshots} cpuCores={usage.cpuCores} memTotal={usage.memTotal} className="mb-6" />
+      )}
 
       {status && (
         <StackUsage
@@ -228,7 +230,10 @@ function StackUsage({
         project,
         total: members.length,
         running: running.length,
-        cpu: live.reduce((sum, st) => sum + st.cpuPct, 0),
+        cpu: Math.min(
+          100,
+          live.reduce((sum, st) => sum + cpuShare(st), 0)
+        ),
         mem: live.reduce((sum, st) => sum + st.memUsage, 0),
         link:
           project === null
@@ -287,11 +292,9 @@ function StackUsage({
             ) : (
               <>
                 <UsageMeter
-                  value={`${(r.cpu / 100).toFixed(2)} cores`}
-                  pct={cpuCores > 0 ? r.cpu / cpuCores : 0}
-                  title={`${r.cpu.toFixed(1)}% of one core, ${
-                    cpuCores > 0 ? (r.cpu / cpuCores).toFixed(1) : '?'
-                  }% of the host's ${cpuCores} cores`}
+                  value={fmtCpu(r.cpu)}
+                  pct={r.cpu}
+                  title={`${((r.cpu / 100) * cpuCores).toFixed(2)} of the host's ${cpuCores} cores`}
                 />
                 <UsageMeter
                   value={fmtSize(r.mem)}

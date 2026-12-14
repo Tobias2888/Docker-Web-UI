@@ -46,6 +46,7 @@ export function composeArgs(project: string, files: ComposeFiles, op: ComposeOpe
   // Also the services of profiles that are off: they could be switched on later.
   if (op.action === 'config') return [...args, '--profile', '*', 'config', '--format', 'json', '--no-path-resolution'];
   if (op.action === 'down') return [...args, 'down'];
+  if (op.action === 'pull') return [...args, 'pull', '--ignore-buildable'];
   args.push('up', '-d', '--pull', op.pull ?? 'always', '--remove-orphans');
   if (op.build) args.push('--build');
   return args;

@@ -4,8 +4,9 @@ import type { Duplex, Readable } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import { containerNameFor } from '../dockerclient/client';
-import { demux, normalizeStats, type RawStats } from '../dockerclient/stream';
+import { normalizeStats, type RawStats } from '../dockerclient/stream';
 import { hub } from './hub';
+import { followLogs } from '../compose/logs';
 import { auditUser } from '../audit';
 import { requireUser, requireAdmin } from '../auth/guard';
 import { AppError, forbidden, badRequest } from '../lib/errors';
@@ -84,14 +85,15 @@ async function authorizeContainer(req: FastifyRequest): Promise<string> {
 
 async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void> {
   const id = await authorizeContainer(req);
-  const stream = (await dockerFor(req)
-    .getContainer(id)
-    .logs({ stdout: true, stderr: true, timestamps: true, follow: true, tail: 200 })) as Readable;
-  stream.on('data', (buf: Buffer) =>
-    demux(buf, (streamType, line) => send(socket, { t: 'o', s: streamType === 2 ? 'stderr' : 'stdout', d: line }))
-  );
-  stream.on('error', () => {});
-  destroyOnClose(socket, stream);
+  const docker = dockerFor(req);
+  const find = async () => {
+    const { Name, State } = await docker.getContainer(id).inspect();
+    return [{ id, name: Name.replace(/^\//, ''), running: State.Running || State.Restarting }];
+  };
+  await find(); // an unknown container is an error, not an empty log
+  if (socket.readyState !== socket.OPEN) return;
+  const stop = followLogs(docker, find, 500, (_name, s, d) => send(socket, { t: 'o', s, d }));
+  socket.on('close', stop);
 }
 
 async function attachStats(socket: WebSocket, req: FastifyRequest): Promise<void> {
@@ -199,5 +201,4 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
   };
   early.splice(0).forEach(handle);
   destroyOnClose(socket, stream);
-  setTimeout(() => stream.write('clear\r\n'), 50);
 }
