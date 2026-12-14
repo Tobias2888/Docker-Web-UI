@@ -9,6 +9,8 @@ import { StackBandwidthCard, useStackBandwidth } from '../bandwidth';
 import { RequirementsList } from '../requirements';
 import { ScheduleBadge, ScheduleField, type Schedule } from '../schedule';
 import { StackUsageCard } from '../usage';
+import { StackLogsCard } from '../logs';
+import { BackupsTab, type JobRequest } from '../backups';
 import { ActivityFeed } from './Activity';
 import {
   api,
@@ -43,12 +45,21 @@ import {
   useOps,
   useRefreshWhileRunning
 } from '../ops';
-import { applyPullLine, isPullLine, NO_PULL, PullProgress } from '../pullProgress';
-import type { DeployJob, GrantLevel, GrantsResponse, JobEvent, StackContainer, StackDetail as Stack } from '../types';
+import { applyPullLine, isPullLine, NO_PULL } from '../pullProgress';
+import { DeployOutput, type DeployResult } from '../deployOutput';
+import type {
+  DeployJob,
+  GrantLevel,
+  GrantsResponse,
+  JobEvent,
+  StackContainer,
+  StackDetail as Stack,
+  StackJob
+} from '../types';
 
-type Tab = 'overview' | 'logs' | 'config' | 'settings';
+type Tab = 'overview' | 'logs' | 'config' | 'backups' | 'settings';
 
-const MAX_LINES = 500;
+const MAX_LINES = 2000;
 const appendLine = (prev: string[], line: string) => [...prev.slice(-(MAX_LINES - 1)), line];
 
 export default function StackDetail() {
@@ -66,8 +77,9 @@ export default function StackDetail() {
   const [deployLines, setDeployLines] = useState<string[]>([]);
   const [pull, setPull] = useState(NO_PULL);
   const [deployOpen, setDeployOpen] = useState(false);
-  const [logLines, setLogLines] = useState<string[]>([]);
-  const [following, setFollowing] = useState(false);
+  const [jobKind, setJobKind] = useState<StackJob>('up');
+  const [backupsDirty, setBackupsDirty] = useState(false);
+  const [deployResult, setDeployResult] = useState<DeployResult>('running');
   const [grants, setGrants] = useState<GrantsResponse>({ grants: [], users: [] });
   /** Unsaved changes to the deploy settings; what is missing is as saved. */
   const [flagEdits, setFlagEdits] = useState<{ trusted?: boolean; allowBuild?: boolean; schedule?: Schedule }>({});
@@ -75,7 +87,6 @@ export default function StackDetail() {
   const [grantUserId, setGrantUserId] = useState('');
   const [grantLevel, setGrantLevel] = useState<GrantLevel>('view');
   const deployStream = useRef<EventSource | null>(null);
-  const logStream = useRef<EventSource | null>(null);
   // The tab lives in the URL (?tab=config), so reload and back/forward keep it.
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = (searchParams.get('tab') as Tab | null) ?? 'overview';
@@ -130,9 +141,11 @@ export default function StackDetail() {
     // A deploy that is already running (page reloaded, or started elsewhere): show its output and pull progress.
     let left = false;
     api
-      .get<{ deploying: boolean }>(`/api/stacks/${name}/status`)
+      .get<{ deploying: boolean; job: StackJob | null }>(`/api/stacks/${name}/status`)
       .then((r) => {
-        if (r.deploying && !left && !deployStream.current) followDeploy();
+        if (!r.deploying || left || deployStream.current) return;
+        setJobKind(r.job ?? 'up');
+        followDeploy();
       })
       .catch(() => {});
     const t = setInterval(() => {
@@ -144,7 +157,6 @@ export default function StackDetail() {
       clearInterval(t);
       deployStream.current?.close();
       deployStream.current = null;
-      logStream.current?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload everything when the stack changes
   }, [name]);
@@ -187,17 +199,25 @@ export default function StackDetail() {
     setDeployOpen(true);
     setDeployLines([]);
     setPull(NO_PULL);
+    setDeployResult('running');
   }
 
   function run(action: 'up' | 'down', pullAll = false) {
+    runJob(action, { pullAll });
+  }
+
+  function runJob(action: StackJob, opts: { pullAll?: boolean; request?: JobRequest }) {
     if (acting) return;
     setTab('overview');
+    setJobKind(action);
     openDeployOutput();
     void ops.run(
       stackDeployOp(name, action, {
-        pullAll,
+        ...opts,
         onJobStarted: followDeploy,
         onSettled: () => {
+          // Refused before it started: there will be no output.
+          if (!deployStream.current) setDeployResult((prev) => (prev === 'running' ? 'lost' : prev));
           void updates.reload();
           void loadJobs();
           void loadContainers();
@@ -213,8 +233,9 @@ export default function StackDetail() {
     openDeployOutput();
     const es = new EventSource(envUrl(`/api/stacks/${name}/stream`));
     deployStream.current = es;
-    const finish = () => {
+    const finish = (result: DeployResult) => {
       es.close();
+      setDeployResult(result);
       deployStream.current = null;
       void loadJobs();
       void loadContainers();
@@ -228,31 +249,9 @@ export default function StackDetail() {
         if (!isPullLine(line)) setDeployLines((prev) => appendLine(prev, line));
       }
       if (msg.type === 'status') setContainers(msg.containers);
-      if (msg.type === 'done') finish();
+      if (msg.type === 'done') finish(msg.ok ? 'ok' : 'failed');
     };
-    es.onerror = finish;
-  }
-
-  function toggleFollow() {
-    if (logStream.current) {
-      logStream.current.close();
-      logStream.current = null;
-      setFollowing(false);
-      return;
-    }
-    setLogLines([]);
-    const es = new EventSource(envUrl(`/api/stacks/${name}/logs?follow=1&tail=300`));
-    logStream.current = es;
-    setFollowing(true);
-    es.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data as string) as { name: string; line: string };
-      setLogLines((prev) => appendLine(prev, `${msg.name} | ${msg.line}`));
-    };
-    es.onerror = () => {
-      es.close();
-      logStream.current = null;
-      setFollowing(false);
-    };
+    es.onerror = () => finish('lost');
   }
 
   async function saveFlags() {
@@ -292,6 +291,7 @@ export default function StackDetail() {
     // Both start ticked: deleting a stack removes everything it left behind unless you keep it.
     let withData = true;
     let withImages = true;
+    let withBackups = false;
     const ok = await confirmDialog({
       title: `Delete stack ${name}?`,
       message: (
@@ -316,6 +316,13 @@ export default function StackDetail() {
             />
             <span>Delete its images. Images another container or stack still uses are kept.</span>
           </label>
+          <label className="flex items-start gap-2 text-slate-300">
+            <input type="checkbox" className="mt-0.5" onChange={(e) => (withBackups = e.target.checked)} />
+            <span>
+              Delete its backups too. Otherwise their files stay in the backup folder on the server, but no longer show
+              up here.
+            </span>
+          </label>
         </div>
       ),
       confirmLabel: 'Delete stack'
@@ -324,7 +331,7 @@ export default function StackDetail() {
     setDeleting(true);
     try {
       const r = await api.del<{ removed: { imagesKept: string[] } }>(
-        `/api/stacks/${name}?data=${withData}&images=${withImages}`
+        `/api/stacks/${name}?data=${withData}&images=${withImages}&backups=${withBackups}`
       );
       const kept = r.removed.imagesKept;
       toast(
@@ -359,6 +366,7 @@ export default function StackDetail() {
     { id: 'overview', label: 'Overview', show: true },
     { id: 'logs', label: 'Logs', show: true },
     { id: 'config', label: 'Compose & env', show: canManage, dot: configDirty },
+    { id: 'backups', label: 'Backups', show: true, dot: backupsDirty },
     { id: 'settings', label: 'Settings & access', show: isAdmin }
   ];
   const activityFilter = { resource: 'stack', resourceId: stack.name };
@@ -376,6 +384,7 @@ export default function StackDetail() {
                 busy={acting}
                 deploying={acting && (deployOp?.action === 'up' || deployOp?.action === 'pull')}
                 onDeploy={(pullAll) => run('up', pullAll)}
+                onVersions={() => setTab('backups')}
               />
               <Button
                 variant="secondary"
@@ -433,17 +442,14 @@ export default function StackDetail() {
       {activeTab === 'overview' && (
         <>
           {deployOpen && (
-            <Card
-              title="Deploy output"
-              action={
-                <Button variant="ghost" onClick={() => setDeployOpen(false)}>
-                  Close
-                </Button>
-              }
-            >
-              <PullProgress layers={pull.layers} />
-              <TerminalBox lines={deployLines} />
-            </Card>
+            <DeployOutput
+              lines={deployLines}
+              layers={pull.layers}
+              result={deployResult}
+              project={stack.name}
+              job={jobKind}
+              onClose={() => setDeployOpen(false)}
+            />
           )}
           <UpdatesNotice updates={updates.forProject(stack.name)}>
             {canDeploy ? (
@@ -551,19 +557,18 @@ export default function StackDetail() {
         </>
       )}
 
-      {activeTab === 'logs' && (
-        <Card title="Live logs" action={following ? <Badge tone="cyan">streaming</Badge> : undefined}>
-          <div className="mb-2">
-            <Button variant="secondary" onClick={toggleFollow}>
-              {following ? 'Stop' : 'Follow logs'}
-            </Button>
-          </div>
-          {following || logLines.length > 0 ? (
-            <TerminalBox lines={logLines} />
-          ) : (
-            <p className="text-sm text-slate-500">Logs of all containers of this stack, streamed live.</p>
-          )}
-        </Card>
+      {activeTab === 'logs' && <StackLogsCard key={name} url={`/api/stacks/${name}/logs`} project={stack.name} />}
+
+      {activeTab === 'backups' && (
+        <BackupsTab
+          key={name}
+          stack={stack}
+          isAdmin={isAdmin}
+          busy={acting}
+          refreshKey={jobs[0] ? `${jobs[0].id}:${jobs[0].status}` : ''}
+          onRun={(request) => runJob(request.action, { request })}
+          onDirty={setBackupsDirty}
+        />
       )}
 
       {activeTab === 'config' && canManage && (
@@ -716,11 +721,14 @@ export default function StackDetail() {
 function DeployButton({
   busy,
   deploying,
-  onDeploy
+  onDeploy,
+  onVersions
 }: {
   busy: boolean;
   deploying: boolean;
   onDeploy: (pullAll: boolean) => void;
+  /** Shows the versions the stack can go back to. */
+  onVersions: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -776,6 +784,16 @@ function DeployButton({
           >
             <div className="text-sm text-slate-100">Pull & redeploy</div>
             <div className="text-xs text-slate-500">Download the newest version of every image, then deploy</div>
+          </button>
+          <button
+            onClick={() => {
+              setOpen(false);
+              onVersions();
+            }}
+            className="block w-full border-t border-slate-800 px-4 py-2.5 text-left hover:bg-slate-800"
+          >
+            <div className="text-sm text-slate-100">Roll back…</div>
+            <div className="text-xs text-slate-500">Go back to an earlier version, or restore a backup</div>
           </button>
         </div>
       )}
@@ -853,21 +871,6 @@ function FilesDir({ dir }: { dir: string }) {
       <span className="text-slate-500">
         · relative paths like <code className="text-slate-400">./data</code> in the manifest refer to this folder
       </span>
-    </div>
-  );
-}
-
-function TerminalBox({ lines }: { lines: string[] }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [lines]);
-  return (
-    <div
-      ref={ref}
-      className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-black p-3 font-mono text-xs leading-relaxed text-emerald-300"
-    >
-      {lines.length === 0 ? <span className="text-slate-600">Waiting for output…</span> : lines.join('\n')}
     </div>
   );
 }

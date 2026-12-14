@@ -18,7 +18,8 @@ export async function createRegistry(input: {
   name: string;
   serverUrl: string;
   username: string | null;
-  tokenEnc: string;
+  /** Null for a registry that needs no login. */
+  tokenEnc: string | null;
   createdBy: number | null;
 }): Promise<Registry> {
   try {

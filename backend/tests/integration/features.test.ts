@@ -779,6 +779,16 @@ describe('docker-web-ui integration', () => {
       await expectStatus(operator, 'DELETE', '/api/images/nothere', 404);
     });
 
+    it('lists the build cache and clears only what is old enough', async () => {
+      const list = await expectStatus(auditor, 'GET', '/api/system/build-cache', 200);
+      expect(Array.isArray(list.json.entries)).toBe(true);
+      await expectStatus(auditor, 'POST', '/api/system/build-cache/prune', 403, { unusedForDays: 3650 });
+      await expectStatus(operator, 'POST', '/api/system/build-cache/prune', 422, { unusedForDays: 0 });
+      // Ten years: nothing on the host running the tests is that old.
+      const r = await expectStatus(operator, 'POST', '/api/system/build-cache/prune', 200, { unusedForDays: 3650 });
+      expect(r.json).toEqual({ freed: 0, deleted: 0 });
+    });
+
     it('manages volumes', async () => {
       await expectStatus(operator, 'POST', '/api/volumes', 200, { name: 'uitest-vol' });
       await expectStatus(operator, 'GET', '/api/volumes/uitest-vol', 200);
@@ -1311,6 +1321,9 @@ describe('docker-web-ui integration', () => {
         12000
       );
       expect(answered.t).toBe('o');
+      // Nothing is typed on the user's behalf: that shows up as extra prompts.
+      const output = ws.messages.map((m) => (m?.t === 'o' ? String(m.d) : '')).join('');
+      expect(output).not.toContain('clear');
       // Raw TTY output, without Docker's 8-byte stream headers.
       expect(ws.messages.some((m) => m?.t === 'o' && String(m.d).includes('\u0001\u0000'))).toBe(false);
       ws.close();
@@ -1388,6 +1401,30 @@ describe('docker-web-ui integration', () => {
       const yaml = `services:\n  app:\n    image: registry.example.com/me/app:1.0\n    mem_limit: 512m\n    cpus: 0.5\n`;
       await expectStatus(admin, 'PUT', '/api/stacks/alpha/manifest', 400, { yaml });
       await expectStatus(admin, 'PUT', '/api/registries/1', 200, { enabled: true });
+    });
+
+    it('allows a registry without a login', async () => {
+      const yaml = `services:\n  n8n:\n    image: docker.n8n.io/n8nio/n8n\n    mem_limit: 512m\n    cpus: 0.5\n`;
+      await expectStatus(admin, 'POST', '/api/stacks', 200, { name: 'loginless' });
+      const refused = await expectStatus(admin, 'PUT', '/api/stacks/loginless/manifest', 400, { yaml });
+      expect(refused.json.error.message).toContain('docker.n8n.io under Registries');
+
+      const add = (over: object) => ({ name: 'n8n', serverUrl: 'https://docker.n8n.io/', ...over });
+      await expectStatus(admin, 'POST', '/api/registries', 422, add({ username: 'only-a-name' }));
+      await expectStatus(admin, 'POST', '/api/registries', 422, add({ serverUrl: 'n8nio/n8n' }));
+      const { id } = (await expectStatus(admin, 'POST', '/api/registries', 200, add({ username: '', token: '' }))).json;
+      const reg = (await admin.get('/api/registries')).json.registries.find((r: any) => r.id === id);
+      expect(reg).toMatchObject({ server_url: 'docker.n8n.io', username: null, has_token: false });
+
+      await expectStatus(admin, 'PUT', '/api/stacks/loginless/manifest', 200, { yaml });
+      const req = (await admin.get('/api/stacks/loginless/requirements')).json;
+      expect(req.addedRegistries).toContain('docker.n8n.io');
+      expect(req.registries.filter((r: string) => r.includes('docker.io'))).toEqual(['docker.io']);
+
+      await expectStatus(admin, 'PUT', `/api/registries/${id}`, 200, { enabled: false });
+      await expectStatus(admin, 'PUT', '/api/stacks/loginless/manifest', 400, { yaml });
+      await expectStatus(admin, 'DELETE', `/api/registries/${id}`, 200);
+      await expectStatus(admin, 'DELETE', '/api/stacks/loginless', 200);
     });
 
     it('updates and deletes registries', async () => {
@@ -2768,4 +2805,205 @@ describe('docker-web-ui integration', () => {
   });
 
   void header;
+
+  describe('backups and rollback', () => {
+    const STACK = `dwui-bak-${process.pid}`;
+    const VOLUME = `${STACK}_data`;
+    const REF = `dwui-it/app-${process.pid}:latest`;
+    const base = `/api/stacks/${STACK}`;
+    const docker = (...args: string[]) =>
+      execFileSync(dockerPath(), args, { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const read = () => docker('run', '--rm', '-v', `${VOLUME}:/d`, ALPINE, 'sh', '-c', 'cat /d/*');
+    const write = (file: string, text: string) =>
+      docker('run', '--rm', '-v', `${VOLUME}:/d`, ALPINE, 'sh', '-c', `echo ${text} > /d/${file}`);
+    const running = () => docker('inspect', '-f', '{{.Image}}', `${STACK}-app-1`);
+    const imageId = (ref: string) => docker('inspect', '-f', '{{.Id}}', ref);
+    const overview = async () => (await admin.get(`${base}/backups`)).json;
+    const yaml = (extra = '') =>
+      `services:\n  app:\n    image: ${REF}\n    init: true\n    command: sleep 600\n    mem_limit: 64m\n    cpus: 0.2\n` +
+      `    volumes: ["data:/d"]\n${extra}volumes: { data: }\n`;
+
+    /** Waits for the running job and returns the newest one. */
+    async function finished() {
+      await waitForCondition(async () => !(await admin.get(`${base}/status`)).json.deploying, 90000, 300);
+      return (await admin.get(`${base}/jobs`)).json.jobs[0];
+    }
+    async function ok(method: string, path: string, body?: any) {
+      await expectStatus(admin, method, path, 200, body);
+      const job = await finished();
+      expect(job.status, job.output).toBe('success');
+      return job;
+    }
+
+    beforeAll(async () => {
+      if (!netOk) return;
+      docker('tag', ALPINE, REF);
+      await expectStatus(admin, 'POST', '/api/stacks', 200, { name: STACK });
+      await expectStatus(admin, 'PUT', `${base}/manifest`, 200, { yaml: yaml() });
+      await ok('POST', `${base}/deploy`, { action: 'up', pull: 'missing' });
+    }, 90000);
+
+    afterAll(async () => {
+      if (!netOk) return;
+      await finished().catch(() => {});
+      await admin.del(`${base}?data=true&backups=true`);
+      for (const ref of [REF]) {
+        try {
+          docker('rmi', ref);
+        } catch {
+          // gone already
+        }
+      }
+    }, 60000);
+
+    it('backs up while the stack runs, and restores exactly that', { timeout: 120000 }, async () => {
+      if (!netOk) return;
+      write('a', 'one');
+      const job = await ok('POST', `${base}/backups`);
+      expect(job.action).toBe('backup');
+      expect(job.output).toContain(`Volume ${VOLUME} Backed up`);
+      expect(docker('inspect', '-f', '{{.State.Status}}', `${STACK}-app-1`)).toBe('running');
+      const [backup] = (await overview()).backups;
+      expect(backup).toMatchObject({ kind: 'manual', status: 'success' });
+      expect(backup.volumes[0].bytes).toBeGreaterThan(0);
+
+      write('a', 'changed');
+      write('b', 'added-later');
+      await ok('POST', `${base}/backups/${backup.id}/restore`);
+      expect(read()).toBe('one');
+      expect(docker('inspect', '-f', '{{.State.Status}}', `${STACK}-app-1`)).toBe('running');
+      // The volume still belongs to the stack, and what was replaced can be had back.
+      expect(docker('volume', 'inspect', '-f', '{{index .Labels "com.docker.compose.project"}}', VOLUME)).toBe(STACK);
+      const safety = (await overview()).backups[0];
+      expect(safety.kind).toBe('restore');
+      await ok('POST', `${base}/backups/${safety.id}/restore`);
+      expect(read().split('\n').sort()).toEqual(['added-later', 'changed']);
+    });
+
+    it('offers archives to those who manage the stack only', { timeout: 60000 }, async () => {
+      if (!netOk) return;
+      const { backups } = await overview();
+      const path = `${base}/backups/${backups[0].id}/files/${VOLUME}`;
+      const r = await fetch(server.url + path, { headers: { cookie: admin.cookieHeader() } });
+      expect(r.status).toBe(200);
+      const body = Buffer.from(await r.arrayBuffer());
+      expect(body.length).toBe(backups[0].volumes[0].bytes);
+      expect(body.subarray(0, 2).toString('hex')).toBe('1f8b');
+      await expectStatus(admin, 'GET', `${base}/backups/${backups[0].id}/files/..%2F..%2Fetc`, 404);
+      await expectStatus(auditor, 'GET', path, 403);
+      await expectStatus(auditor, 'POST', `${base}/backups`, 403);
+      await expectStatus(auditor, 'POST', `${base}/backups/${backups[0].id}/restore`, 403);
+      await expectStatus(member, 'GET', `${base}/backups`, 403);
+    });
+
+    it('rolls an update back, with the data from before it', { timeout: 180000 }, async () => {
+      if (!netOk) return;
+      const old = imageId(ALPINE);
+      write('a', 'before-update');
+      await ok('POST', `${base}/backups`);
+      // "Update": the tag moves on to another image, and the compose file changes with it.
+      docker('tag', NGINX, REF);
+      await expectStatus(admin, 'PUT', `${base}/manifest`, 200, { yaml: yaml('    environment: { NEW: "1" }\n') });
+      await ok('POST', `${base}/deploy`, { action: 'up', pull: 'missing' });
+      expect(running()).toBe(imageId(NGINX));
+      write('a', 'migrated');
+
+      const { versions } = await overview();
+      expect(versions).toHaveLength(2);
+      expect(versions[1]).toMatchObject({ current: false, configChanged: true });
+      expect(versions[1].images[0].imageId).toBe(old);
+      expect(versions[1].backup).not.toBeNull();
+      expect(docker('images', '--format', '{{.Repository}}:{{.Tag}}')).toMatch(
+        new RegExp(`dwui-rollback/stack-\\d+:${versions[1].id}-app`)
+      );
+
+      const job = await ok('POST', `${base}/rollback`, { versionId: versions[1].id, restoreData: true });
+      expect(job.action).toBe('rollback');
+      expect(running()).toBe(old);
+      expect(read()).toContain('before-update');
+      expect((await admin.get(base)).json.manifest).not.toContain('NEW');
+
+      // And forward again, this time only the version.
+      write('a', 'kept');
+      const after = (await overview()).versions;
+      expect(after).toHaveLength(2);
+      expect(after[0].id).toBe(versions[1].id);
+      await ok('POST', `${base}/rollback`, { versionId: after[1].id });
+      expect(running()).toBe(imageId(NGINX));
+      expect(read()).toContain('kept');
+      expect((await admin.get(base)).json.manifest).toContain('NEW');
+    });
+
+    it('backs up before every pull & redeploy, and does not update without', { timeout: 120000 }, async () => {
+      if (!netOk) return;
+      await expectStatus(admin, 'PUT', `${base}/manifest`, 200, { yaml: yaml().replace(REF, ALPINE) });
+      await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
+      const { backups, settings } = await overview();
+      expect(backups[0]).toMatchObject({ kind: 'update', status: 'success' });
+
+      // A file where the folder of its backups should be: nothing can be written (not even by root).
+      const folder = path.join(server.dataDir, 'backups', '1', STACK);
+      fs.renameSync(folder, `${folder}.aside`);
+      fs.writeFileSync(folder, '');
+      try {
+        const before = docker('inspect', '-f', '{{.Id}}', `${STACK}-app-1`);
+        await expectStatus(admin, 'PUT', `${base}/manifest`, 200, {
+          yaml: yaml('    environment: { X: "2" }\n').replace(REF, ALPINE)
+        });
+        await expectStatus(admin, 'POST', `${base}/deploy`, 200, { action: 'up', pull: 'always' });
+        const job = await finished();
+        expect(job.status).toBe('failed');
+        expect(job.output).toContain('Not updated, because the backup before it failed');
+        expect(docker('inspect', '-f', '{{.Id}}', `${STACK}-app-1`)).toBe(before);
+
+        const off = { ...settings, beforeUpdate: false };
+        await expectStatus(admin, 'PUT', `${base}/backups/settings`, 200, off);
+        await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+        fs.renameSync(`${folder}.aside`, folder);
+      }
+    });
+
+    it('checks settings and cleans up old backups', { timeout: 120000 }, async () => {
+      if (!netOk) return;
+      const { settings, volumes } = await overview();
+      expect(volumes).toEqual([{ name: VOLUME, excluded: false, reason: null }]);
+      const put = (over: object, status: number) =>
+        expectStatus(admin, 'PUT', `${base}/backups/settings`, status, { ...settings, ...over });
+      await put({ cron: 'nonsense' }, 422);
+      await put({ keep: 0 }, 422);
+      await put({ cron: '30 3 * * *', timezone: 'Europe/Vienna', beforeUpdate: true, keepUpdates: 1 }, 200);
+      const saved = await overview();
+      expect(saved.nextRun).not.toBeNull();
+      for (let i = 0; i < 2; i++) await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
+      const { backups, versions } = await overview();
+      const needed = versions.slice(0, 2).map((v: any) => backups.find((b: any) => b.version_id === v.id)?.id);
+      const updates = backups.filter((b: any) => b.kind === 'update' && b.status === 'success');
+      // One is kept; any other only because a rollback could need it.
+      expect(updates.slice(1).every((b: any) => needed.includes(b.id))).toBe(true);
+      await expectStatus(admin, 'DELETE', `${base}/backups/${updates[0].id}`, 200);
+      await put({ cron: null, exclude: [VOLUME] }, 200);
+      expect((await ok('POST', `${base}/backups`)).output).toContain('nothing to back up');
+      await put({ cron: null, exclude: [] }, 200);
+    });
+
+    it('resumes containers that were paused when the app was cut off', { timeout: 60000 }, async () => {
+      if (!netOk) return;
+      const container = docker('inspect', '-f', '{{.Id}}', `${STACK}-app-1`);
+      docker('pause', container);
+      const client = new pg.Client({ connectionString: databaseUrl });
+      await client.connect();
+      await client.query(
+        `INSERT INTO stack_backups (stack_id, kind, folder, paused)
+         SELECT id, 'scheduled', '1/${STACK}/cut-off', ARRAY[$1] FROM stacks WHERE name = $2`,
+        [container, STACK]
+      );
+      await client.end();
+      const second = await bootServer({ databaseUrl, port: await freePort(), dockerSocket: dockerSocket() });
+      await waitForCondition(() => docker('inspect', '-f', '{{.State.Status}}', container) === 'running', 20000);
+      process.kill(second.pid, 'SIGTERM');
+      await waitForCondition(async () => (await overview()).backups[0].status === 'failed', 10000);
+    });
+  });
 });

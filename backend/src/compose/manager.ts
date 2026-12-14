@@ -47,7 +47,7 @@ export async function policyContextFor(stack: Pick<Stack, 'trusted' | 'allow_bui
   return {
     trusted: stack.trusted,
     allowBuild: stack.allow_build,
-    enabledRegistries: regs.filter((r) => r.enabled && r.token_enc).map((r) => r.server_url),
+    enabledRegistries: regs.filter((r) => r.enabled).map((r) => r.server_url),
     portRange: config.allowedPortRange,
     publicRegistries: config.publicRegistries
   };
@@ -110,9 +110,12 @@ export async function syncDockerConfig(): Promise<void> {
   await fs.writeFile(path.join(dockerConfigDir, 'config.json'), JSON.stringify(payload), { mode: 0o600 });
 }
 
+/** Docker Hub goes by several names. */
+export const DOCKER_HUB_HOSTS = ['docker.io', 'index.docker.io', 'registry-1.docker.io'];
+
 function dockerConfigKeyFor(serverUrl: string): string[] {
   const norm = normalizeServer(serverUrl);
-  if (['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(norm)) {
+  if (DOCKER_HUB_HOSTS.includes(norm)) {
     return ['https://index.docker.io/v1/'];
   }
   return [`https://${norm}`];

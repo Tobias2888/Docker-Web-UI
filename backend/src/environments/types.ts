@@ -13,8 +13,8 @@ export const LOCAL_ENV_ID = 1;
 
 /** What a compose run does, independent of how a driver carries it out (local CLI, over SSH, by an agent). */
 export interface ComposeOperation {
-  /** `config` only prints the file as compose resolved it, as JSON. */
-  action: 'up' | 'down' | 'config';
+  /** `pull` only downloads the newest images; `config` only prints the file as compose resolved it, as JSON. */
+  action: 'up' | 'down' | 'pull' | 'config';
   /** `up` only: `always` re-pulls every image, `missing` pulls only images not on the host. */
   pull?: 'always' | 'missing';
   /** The stack has a .env that compose must read for ${VAR} interpolation. */

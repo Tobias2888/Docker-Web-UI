@@ -1,20 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import ImportStackModal from './ImportStack';
-import {
-  api,
-  ApiError,
-  containerDisplayStatus,
-  containerStatusTone,
-  errorMessage,
-  isRunningStatus,
-  envUrl
-} from '../api';
+import { api, ApiError, containerDisplayStatus, containerStatusTone, errorMessage, isRunningStatus } from '../api';
 import { usePermissions } from '../auth';
 import { confirmDialog } from '../confirm';
 import { deleteContainer } from '../deleteContainer';
 import { PortLinks } from '../ports';
 import { MountList } from '../mounts';
+import { StackLogsCard } from '../logs';
 import { StackVolumesCard } from '../stackVolumes';
 import { StackUsageCard } from '../usage';
 import { Badge, Button, Card, EmptyState, MiniBtn, NotAdmin, PageHeader, Spinner, toast } from '../ui';
@@ -33,8 +26,6 @@ import {
 
 type StackAction = 'start' | 'stop' | 'restart';
 
-const MAX_LINES = 500;
-
 /** Read-mostly view of a compose project that was created outside this app. */
 export default function ExternalStackDetail() {
   const { name = '' } = useParams();
@@ -45,9 +36,6 @@ export default function ExternalStackDetail() {
   const [stack, setStack] = useState<ExternalStack | null>(null);
   const [containers, setContainers] = useState<StackContainer[]>([]);
   const updates = useUpdates();
-  const [logLines, setLogLines] = useState<string[]>([]);
-  const [following, setFollowing] = useState(false);
-  const logStream = useRef<EventSource | null>(null);
   const [missing, setMissing] = useState(false);
   const navigate = useNavigate();
   /** Last error shown, so a failing poll does not repeat the same toast every 10 seconds. */
@@ -84,10 +72,7 @@ export default function ExternalStackDetail() {
     setMissing(false);
     void load();
     const t = setInterval(() => void load(), 10000);
-    return () => {
-      clearInterval(t);
-      logStream.current?.close();
-    };
+    return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when the stack changes
   }, [name, canViewHost]);
 
@@ -139,28 +124,6 @@ export default function ExternalStackDetail() {
     // The stack is its containers: without any it no longer exists.
     if (containers.length === 1) navigate('/stacks');
     else void load();
-  }
-
-  function toggleFollow() {
-    if (logStream.current) {
-      logStream.current.close();
-      logStream.current = null;
-      setFollowing(false);
-      return;
-    }
-    setLogLines([]);
-    const es = new EventSource(envUrl(`${base}/logs?follow=1&tail=200`));
-    logStream.current = es;
-    setFollowing(true);
-    es.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data as string) as { name: string; line: string };
-      setLogLines((prev) => [...prev.slice(-(MAX_LINES - 1)), `${msg.name} | ${msg.line}`]);
-    };
-    es.onerror = () => {
-      es.close();
-      logStream.current = null;
-      setFollowing(false);
-    };
   }
 
   if (!canViewHost) return <NotAdmin />;
@@ -382,29 +345,7 @@ export default function ExternalStackDetail() {
         stopHint="Stop the stack to export or import its volumes."
       />
 
-      <Card title="Logs" action={following ? <Badge tone="cyan">streaming</Badge> : undefined}>
-        <div className="mb-2">
-          <Button variant="secondary" onClick={toggleFollow}>
-            {following ? 'Stop' : 'Follow logs'}
-          </Button>
-        </div>
-        {(following || logLines.length > 0) && <LogBox lines={logLines} />}
-      </Card>
-    </div>
-  );
-}
-
-function LogBox({ lines }: { lines: string[] }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [lines]);
-  return (
-    <div
-      ref={ref}
-      className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-black p-3 font-mono text-xs leading-relaxed text-emerald-300"
-    >
-      {lines.length === 0 ? <span className="text-slate-600">Waiting for output…</span> : lines.join('\n')}
+      <StackLogsCard key={base} url={`${base}/logs`} project={name} />
     </div>
   );
 }

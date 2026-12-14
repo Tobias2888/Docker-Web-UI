@@ -1,30 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, containerName, fmtSize, hostUsage, timeAgo } from '../api';
+import { api, containerName, fmtSize } from '../api';
 import { usePermissions } from '../auth';
-import { Badge, Button, Card, NotAdmin, PageHeader, Spinner, Progress, Input } from '../ui';
-import type { ContainerSummary, StatsMap, SystemUsage } from '../types';
+import { Card, NotAdmin, PageHeader, SortableTh, Spinner, Input } from '../ui';
+import { useSort } from '../hooks/useSort';
+import { BuildCacheModal } from '../buildCache';
+import { averageCpu, ContainerSparkCells, HostUsageCard, TopContainers, useStatsHistory } from '../usage';
+import type { ContainerSummary, SystemUsage } from '../types';
+
+interface Row {
+  id: string;
+  name: string;
+  /** What the columns sort by; null while there is no reading. */
+  cpu: number | null;
+  mem: number | null;
+  memPct: number | null;
+  /** Both directions together. */
+  net: number | null;
+  block: number | null;
+}
+
+/** Sorted from the top first: one looks for what uses the most. */
+const USAGE_COLUMNS = ['cpu', 'mem', 'memPct', 'net', 'block'] as const;
 
 export default function System() {
   const { canManage, canViewHost } = usePermissions();
   const [usage, setUsage] = useState<SystemUsage | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
-  const [stats, setStats] = useState<StatsMap>({});
+  // Polled on its own every two seconds; the server already has the last two minutes.
+  const snapshots = useStatsHistory(canViewHost);
   const [filter, setFilter] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [cacheOpen, setCacheOpen] = useState(false);
 
   async function load() {
     if (!canViewHost) return;
     try {
-      const [u, cs, s] = await Promise.all([
+      const [u, cs] = await Promise.all([
         api.get<SystemUsage>('/api/system/usage'),
-        api.get<ContainerSummary[]>('/api/containers'),
-        api.get<StatsMap>('/api/containers/stats')
+        api.get<ContainerSummary[]>('/api/containers')
       ]);
       setUsage(u);
       setContainers(cs);
-      setStats(s);
-      setLastUpdated(new Date());
     } catch (e) {
       console.error('Failed to load system usage:', e);
     }
@@ -37,141 +53,98 @@ export default function System() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canViewHost]);
 
-  if (!canViewHost) return <NotAdmin />;
-  if (!usage) return <Spinner label="Loading system usage…" />;
-
-  const host = hostUsage(containers, stats, usage.info);
-  const { disk } = usage;
-  const diskTotal = disk.images + disk.containers + disk.volumes + disk.buildCache;
+  const stats = useMemo(() => snapshots[snapshots.length - 1]?.stats ?? {}, [snapshots]);
   const term = filter.toLowerCase();
   const matching = containers.filter((c) =>
     [containerName(c), c.Image, c.Id].some((v) => v.toLowerCase().includes(term))
   );
   const running = matching.filter((c) => c.State === 'running');
   const stoppedCount = matching.length - running.length;
+  const { sortedItems, sort, handleSort } = useSort<Row>(
+    running.map((c) => {
+      const st = stats[c.Id];
+      return {
+        id: c.Id,
+        name: containerName(c),
+        cpu: st ? averageCpu(snapshots, c.Id) : null,
+        mem: st?.memUsage ?? null,
+        memPct: st?.memPct ?? null,
+        net: st ? st.netIn + st.netOut : null,
+        block: st ? st.blkRead + st.blkWrite : null
+      };
+    }),
+    undefined,
+    USAGE_COLUMNS
+  );
+  const th = (label: string, key: keyof Row) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  );
+
+  if (!canViewHost) return <NotAdmin />;
+  if (!usage) return <Spinner label="Loading system usage…" />;
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="System"
-        desc="Host resources and container utilization"
-        action={
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            <Input
-              placeholder="Filter containers…"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              className="w-full sm:w-56"
-            />
-            <Button variant="secondary" onClick={() => void load()} className="whitespace-nowrap">
-              Refresh
-            </Button>
-          </div>
-        }
-      />
+      <PageHeader title="System" desc="Host resources and container utilization" />
 
-      {lastUpdated && (
-        <div className="mb-4 text-right text-xs text-slate-500">Last updated: {timeAgo(lastUpdated.toISOString())}</div>
-      )}
+      <HostUsageCard snapshots={snapshots} cpuCores={usage.info.nCPU} memTotal={usage.info.memTotal} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card title="CPU">
-          <div className="space-y-3">
-            <Meter
-              label="Usage"
-              value={`${host.cpuHostPct.toFixed(1)}% of ${host.cpuCores} cores`}
-              pct={host.cpuHostPct}
-            />
-            <div className="grid grid-cols-2 gap-2 text-xs text-slate-500">
-              <div>
-                Cores: <span className="text-slate-300">{host.cpuCores}</span>
-              </div>
-              <div>
-                Containers running:{' '}
-                <span className="text-slate-300">{containers.filter((c) => c.State === 'running').length}</span>
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        <Card title="Memory">
-          <div className="space-y-3">
-            <Meter
-              label="Usage"
-              value={`${fmtSize(host.memUsed)} / ${fmtSize(host.memTotal)} (${host.memPct.toFixed(1)}%)`}
-              pct={host.memPct}
-            />
-            <div className="grid grid-cols-2 gap-2 text-xs text-slate-500">
-              <div>
-                Total: <span className="text-slate-300">{fmtSize(host.memTotal)}</span>
-              </div>
-              <div>
-                Used: <span className="text-slate-300">{fmtSize(host.memUsed)}</span>
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        <Card title="Disk (Docker)">
-          <div className="space-y-3">
-            <Meter
-              label="Images"
-              value={fmtSize(disk.images)}
-              pct={diskTotal > 0 ? (disk.images / diskTotal) * 100 : 0}
-            />
-            <div className="grid grid-cols-3 gap-2 text-xs text-slate-500">
-              <div>
-                Containers: <span className="text-slate-300">{fmtSize(disk.containers)}</span>
-              </div>
-              <div>
-                Volumes: <span className="text-slate-300">{fmtSize(disk.volumes)}</span>
-              </div>
-              <div>
-                Build cache: <span className="text-slate-300">{fmtSize(disk.buildCache)}</span>
-              </div>
-            </div>
-          </div>
-        </Card>
+        <TopContainers
+          containers={containers
+            .filter((c) => c.State === 'running')
+            .map((c) => ({ id: c.Id, name: containerName(c) }))}
+          snapshots={snapshots}
+        />
+        <DiskCard disk={usage.disk} onBuildCache={() => setCacheOpen(true)} />
       </div>
 
-      <Card title="Container resource usage">
+      <Card
+        title="Container resource usage"
+        action={
+          <Input
+            placeholder="Filter containers…"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="w-full sm:w-56"
+          />
+        }
+      >
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="pb-2">Container</th>
-                <th className="pb-2">Status</th>
-                <th className="pb-2">CPU %</th>
-                <th className="pb-2">Memory</th>
-                <th className="pb-2">Memory %</th>
-                <th className="pb-2">Net I/O</th>
-                <th className="pb-2">Block I/O</th>
+                {th('Container', 'name')}
+                {th('CPU', 'cpu')}
+                {th('Memory', 'mem')}
+                {th('Memory limit', 'memPct')}
+                {th('Net I/O', 'net')}
+                {th('Block I/O', 'block')}
                 {canManage && <th className="pb-2">Logs</th>}
               </tr>
             </thead>
             <tbody>
-              {running.map((c) => {
-                const st = stats[c.Id];
+              {sortedItems.map((c) => {
+                const st = stats[c.id];
                 return (
-                  <tr key={c.Id} className="border-t border-slate-800">
-                    <td className="py-2 font-medium text-slate-200">{containerName(c)}</td>
-                    <td className="py-2">
-                      <Badge tone="green">{c.State}</Badge>
+                  <tr key={c.id} className="border-t border-slate-800">
+                    <td className="min-w-40 break-words py-2 font-medium text-slate-200">{c.name}</td>
+                    <ContainerSparkCells id={c.id} snapshots={snapshots} />
+                    <td className="whitespace-nowrap py-2 text-xs text-slate-400">
+                      {st ? `${st.memPct.toFixed(1)}% of ${fmtSize(st.memLimit)}` : '—'}
                     </td>
-                    <td className="py-2 font-mono text-slate-400">{st ? `${st.cpuPct.toFixed(2)}%` : '—'}</td>
-                    <td className="py-2 text-slate-400">
-                      {st ? `${fmtSize(st.memUsage)} / ${fmtSize(st.memLimit)}` : '—'}
-                    </td>
-                    <td className="py-2 text-slate-400">{st ? `${st.memPct.toFixed(1)}%` : '—'}</td>
-                    <td className="py-2 text-xs text-slate-400">
+                    <td className="whitespace-nowrap py-2 text-xs text-slate-400">
                       {st ? `${fmtSize(st.netIn)} / ${fmtSize(st.netOut)}` : '—'}
                     </td>
-                    <td className="py-2 text-xs text-slate-400">
+                    <td className="whitespace-nowrap py-2 text-xs text-slate-400">
                       {st ? `${fmtSize(st.blkRead)} / ${fmtSize(st.blkWrite)}` : '—'}
                     </td>
                     {canManage && (
                       <td className="py-2">
-                        <Link to={`/containers/${c.Id}`} className="text-xs text-cyan-300 hover:underline">
+                        <Link
+                          to={`/containers/${c.id}`}
+                          className="whitespace-nowrap text-xs text-cyan-300 hover:underline"
+                        >
                           View logs
                         </Link>
                       </td>
@@ -181,7 +154,7 @@ export default function System() {
               })}
               {stoppedCount > 0 && (
                 <tr className="border-t border-slate-800">
-                  <td colSpan={canManage ? 8 : 7} className="py-2 text-center text-slate-500">
+                  <td colSpan={canManage ? 7 : 6} className="py-2 text-center text-slate-500">
                     {stoppedCount} stopped containers hidden
                   </td>
                 </tr>
@@ -190,18 +163,63 @@ export default function System() {
           </table>
         </div>
       </Card>
+      <BuildCacheModal
+        open={cacheOpen}
+        canManage={canManage}
+        onClose={() => setCacheOpen(false)}
+        onChanged={() => void load()}
+      />
     </div>
   );
 }
 
-function Meter({ label, value, pct }: { label: string; value: string; pct: number }) {
+/** What Docker's disk space goes to. The colours stay with their part, and are told apart by colour-blind readers. */
+const DISK_PARTS = [
+  { key: 'images', label: 'Images', tone: 'bg-[#0891b2]', to: '/images' },
+  { key: 'volumes', label: 'Volumes', tone: 'bg-[#d97706]', to: '/volumes' },
+  { key: 'buildCache', label: 'Build cache', tone: 'bg-[#8b5cf6]', to: null },
+  { key: 'containers', label: 'Containers', tone: 'bg-[#059669]', to: '/containers' }
+] as const;
+
+function DiskCard({ disk, onBuildCache }: { disk: SystemUsage['disk']; onBuildCache: () => void }) {
+  const total = DISK_PARTS.reduce((sum, p) => sum + disk[p.key], 0);
+  const share = (bytes: number) => (total > 0 ? (bytes / total) * 100 : 0);
   return (
-    <div>
-      <div className="mb-1 flex justify-between text-sm">
-        <span>{label}</span>
-        <span className="font-mono">{value}</span>
+    <Card title="Disk used by Docker">
+      <div className="font-mono text-2xl font-semibold text-slate-100">{fmtSize(total)}</div>
+      <div className="mt-3 flex h-4 gap-0.5 overflow-hidden rounded" aria-hidden>
+        {DISK_PARTS.filter((p) => disk[p.key] > 0).map((p) => (
+          <div
+            key={p.key}
+            className={`min-w-0.5 ${p.tone}`}
+            style={{ flex: `${share(disk[p.key])} 0 0%` }}
+            title={`${p.label}: ${fmtSize(disk[p.key])} (${share(disk[p.key]).toFixed(1)}%)`}
+          />
+        ))}
       </div>
-      <Progress value={pct} className="h-2" />
-    </div>
+      <ul className="mt-4 space-y-2 text-sm">
+        {DISK_PARTS.map((p) => (
+          <li key={p.key} className="flex items-center gap-2">
+            <span className={`h-2.5 w-2.5 shrink-0 rounded-sm ${p.tone}`} />
+            {p.to ? (
+              <Link to={p.to} className="text-slate-200 hover:underline">
+                {p.label}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={onBuildCache}
+                title="View or clear the build cache"
+                className="text-slate-200 hover:underline"
+              >
+                {p.label}
+              </button>
+            )}
+            <span className="ml-auto font-mono text-xs text-slate-300">{fmtSize(disk[p.key])}</span>
+            <span className="w-12 text-right font-mono text-xs text-slate-500">{share(disk[p.key]).toFixed(1)}%</span>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

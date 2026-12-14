@@ -14,10 +14,15 @@ function compareValues(a: unknown, b: unknown): number {
 }
 
 /**
- * Client-side table sorting. Clicking the same column cycles asc → desc → none.
+ * Client-side table sorting. Clicking the same column cycles asc → desc → none; for the columns in `descFirst`
+ * (how much something uses) desc → asc → none.
  * Null/undefined values always sort last.
  */
-export function useSort<T, K extends keyof T = keyof T>(items: T[], defaultSort?: SortConfig<K>) {
+export function useSort<T, K extends keyof T = keyof T>(
+  items: T[],
+  defaultSort?: SortConfig<K>,
+  descFirst: readonly K[] = []
+) {
   const [sort, setSort] = useState<SortConfig<K>>(defaultSort ?? { key: null, direction: 'none' });
 
   const sortedItems = useMemo(() => {
@@ -35,11 +40,9 @@ export function useSort<T, K extends keyof T = keyof T>(items: T[], defaultSort?
 
   function handleSort(key: K) {
     setSort((current) => {
-      if (current.key === key) {
-        if (current.direction === 'asc') return { key, direction: 'desc' };
-        if (current.direction === 'desc') return { key, direction: 'none' };
-      }
-      return { key, direction: 'asc' };
+      const order: SortDirection[] = descFirst.includes(key) ? ['desc', 'asc', 'none'] : ['asc', 'desc', 'none'];
+      const at = current.key === key ? order.indexOf(current.direction) : -1;
+      return { key, direction: order[(at + 1) % order.length] };
     });
   }
 

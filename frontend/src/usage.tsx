@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { api, errorMessage, fmtSize } from './api';
+import { api, cpuShare, errorMessage, fmtCpu, fmtSize } from './api';
 import type { StackContainer, StatsMap } from './types';
 import { Card, Progress } from './ui';
 import { useContainerStats, type StatsSample } from './ws';
@@ -11,6 +11,9 @@ import { useContainerStats, type StatsSample } from './ws';
  * open with the server's stats history (a reading every 2 s) and go on with the live stream (one a second). The
  * longer ranges come from the database, see `HistoryTiles`.
  */
+
+/** Lowest top of a CPU scale, in percent: a light load stays low on the chart without being flattened to nothing. */
+const CPU_FLOOR = 5;
 
 const rate = (bytesPerSec: number) => `${fmtSize(bytesPerSec)}/s`;
 
@@ -53,6 +56,7 @@ export function ContainerUsageCard({ id, memoryLimit }: { id: string; memoryLimi
         <HistoryTiles
           range={range}
           filter={`container=${encodeURIComponent(id)}`}
+          cpuCores={last?.cpuCores}
           memoryFloor={memoryLimit > 0 ? memoryLimit : undefined}
         />
       ) : !last ? (
@@ -80,14 +84,11 @@ function UsageTiles({
   windowMs,
   memoryFloor,
   memoryDetail,
-  memoryExtra,
-  cpuCores
+  memoryExtra
 }: {
   samples: StatsSample[];
   /** How much time the chart's full width spans. */
   windowMs: number;
-  /** Show CPU as a share of the whole host with this many cores, instead of 100% per core. */
-  cpuCores?: number;
   memoryFloor?: number;
   memoryDetail: (s: StatsSample) => string;
   memoryExtra?: (s: StatsSample) => ReactNode;
@@ -97,31 +98,16 @@ function UsageTiles({
   const peakCpu = Math.max(0, ...samples.filter((x) => end - x.time <= windowMs).map((x) => x.cpuPct));
   return (
     <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
-      {cpuCores ? (
-        <Tile
-          label="CPU"
-          samples={samples}
-          windowMs={windowMs}
-          pick={(s) => s.cpuPct / cpuCores}
-          // Keep light loads low on the chart without flattening them to nothing.
-          floor={10}
-          value={(s) => `${(s.cpuPct / cpuCores).toFixed(1)}%`}
-          detail={() => `of ${cpuCores} cores · peak ${(peakCpu / cpuCores).toFixed(1)}%`}
-          hint="Share of all the host's CPU cores"
-        />
-      ) : (
-        <Tile
-          label="CPU"
-          samples={samples}
-          windowMs={windowMs}
-          pick={(s) => s.cpuPct}
-          // 100% is one full core; keep that as the scale's floor so small loads look small.
-          floor={100}
-          value={(s) => `${s.cpuPct.toFixed(1)}%`}
-          detail={() => `peak ${peakCpu.toFixed(1)}%`}
-          hint="100% = one full CPU core"
-        />
-      )}
+      <Tile
+        label="CPU"
+        samples={samples}
+        windowMs={windowMs}
+        pick={(s) => s.cpuPct}
+        floor={CPU_FLOOR}
+        value={(s) => fmtCpu(s.cpuPct)}
+        detail={(s) => `${s.cpuCores ? `of ${s.cpuCores} cores · ` : ''}peak ${fmtCpu(peakCpu)}`}
+        hint="Share of all the host's CPU cores"
+      />
       <Tile
         label="Memory"
         samples={samples}
@@ -433,6 +419,7 @@ export function groupSeries(snapshots: StatsSnapshot[], match: (id: string) => b
     const sum: StatsSample = {
       time: snap.time,
       cpuPct: 0,
+      cpuCores: 0,
       memUsage: 0,
       memLimit: 0,
       memPct: 0,
@@ -448,7 +435,8 @@ export function groupSeries(snapshots: StatsSnapshot[], match: (id: string) => b
     for (const [id, st] of Object.entries(snap.stats)) {
       if (!st || !match(id)) continue;
       const before = prev?.stats[id] ?? undefined;
-      sum.cpuPct += st.cpuPct;
+      sum.cpuPct = Math.min(100, sum.cpuPct + cpuShare(st));
+      sum.cpuCores = st.cpuCores;
       sum.memUsage += st.memUsage;
       sum.memLimit += st.memLimit;
       sum.netIn += st.netIn;
@@ -501,7 +489,11 @@ export function StackUsageCard({ containers, project }: { containers: StackConta
               memoryDetail={() => `in ${running.length} running container${running.length === 1 ? '' : 's'}`}
             />
           ) : (
-            <HistoryTiles range={range} filter={`project=${encodeURIComponent(project)}`} />
+            <HistoryTiles
+              range={range}
+              filter={`project=${encodeURIComponent(project)}`}
+              cpuCores={last?.cpuCores || undefined}
+            />
           )}
           <div>
             {range !== 'live' && <p className="mb-2 text-xs text-slate-500">Right now:</p>}
@@ -534,10 +526,10 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
       ) : (
         <>
           <UsageCell
-            value={`${last.cpuPct.toFixed(1)}%`}
+            value={fmtCpu(last.cpuPct)}
             line={samples.map((s) => s.cpuPct)}
             times={samples.map((s) => s.time)}
-            floor={100}
+            floor={CPU_FLOOR}
             label="CPU"
           />
           <UsageCell
@@ -552,6 +544,135 @@ function ContainerUsageRow({ container: c, snapshots }: { container: StackContai
         </>
       )}
     </div>
+  );
+}
+
+/** CPU and memory of one container, each with its last two minutes as a small line, for a table row. */
+export function ContainerSparkCells({ id, snapshots }: { id: string; snapshots: StatsSnapshot[] }) {
+  const samples = groupSeries(snapshots, (key) => key === id).slice(1);
+  const last = samples[samples.length - 1];
+  const times = samples.map((s) => s.time);
+  return (
+    <>
+      <td className="py-2 sm:min-w-40">
+        {last ? (
+          <UsageCell
+            value={fmtCpu(last.cpuPct)}
+            line={samples.map((s) => s.cpuPct)}
+            times={times}
+            floor={CPU_FLOOR}
+            label="CPU"
+          />
+        ) : (
+          '—'
+        )}
+      </td>
+      <td className="py-2 sm:min-w-40">
+        {last ? (
+          <UsageCell
+            value={fmtSize(last.memUsage)}
+            line={samples.map((s) => s.memUsage)}
+            times={times}
+            label="Memory"
+          />
+        ) : (
+          '—'
+        )}
+      </td>
+    </>
+  );
+}
+
+const TOP_COUNT = 6;
+
+/**
+ * A container's average CPU share over the last two minutes. It jumps from one reading to the next: ranked by
+ * the average, containers do not keep changing places.
+ */
+export function averageCpu(snapshots: StatsSnapshot[], id: string): number {
+  const read = snapshots.flatMap((s) => (s.stats[id] ? [cpuShare(s.stats[id])] : []));
+  return read.length ? read.reduce((a, b) => a + b, 0) / read.length : 0;
+}
+
+/** The containers that use the most CPU and memory as ranked bars; the rest is added up in a last, grey one. */
+export function TopContainers({
+  containers,
+  snapshots
+}: {
+  containers: { id: string; name: string }[];
+  snapshots: StatsSnapshot[];
+}) {
+  const latest = snapshots[snapshots.length - 1]?.stats ?? {};
+  const measured = containers.filter((c) => latest[c.id]);
+  return (
+    <>
+      <Card title="CPU by container" action={<span className="text-xs text-slate-500">2 min average</span>}>
+        <RankedBars
+          items={measured.map((c) => ({ ...c, value: averageCpu(snapshots, c.id) }))}
+          // Almost idle containers should look that way.
+          floor={1}
+          format={fmtCpu}
+        />
+        <p className="mt-3 text-xs text-slate-500">Share of all the host&apos;s CPU cores</p>
+      </Card>
+      <Card title="Memory by container" action={<span className="text-xs text-slate-500">right now</span>}>
+        <RankedBars
+          items={measured.map((c) => ({ ...c, value: latest[c.id]?.memUsage ?? 0 }))}
+          format={(v) => fmtSize(v)}
+        />
+      </Card>
+    </>
+  );
+}
+
+function RankedBars({
+  items,
+  floor = 0,
+  format
+}: {
+  items: { id: string; name: string; value: number }[];
+  /** Lowest value a full bar stands for. */
+  floor?: number;
+  format: (value: number) => string;
+}) {
+  if (items.length === 0) return <p className="text-sm text-slate-500">No running containers.</p>;
+  const ranked = [...items].sort((a, b) => b.value - a.value);
+  // "1 other" would take the same room as the container itself.
+  const cut = ranked.length > TOP_COUNT + 1 ? TOP_COUNT : ranked.length;
+  const rest = ranked.slice(cut);
+  const restValue = rest.reduce((sum, i) => sum + i.value, 0);
+  const max = Math.max(floor, ranked[0].value, restValue) || 1;
+  const bar = (value: number, tone: string) => (
+    <div className="mt-1 h-2 rounded bg-slate-800/60">
+      <div
+        className={`h-full rounded transition-[width] duration-500 ${tone}`}
+        style={{ width: `${(value / max) * 100}%` }}
+      />
+    </div>
+  );
+  return (
+    <ul className="space-y-2.5">
+      {ranked.slice(0, cut).map((i) => (
+        <li key={i.id}>
+          <div className="flex items-baseline justify-between gap-3 text-sm">
+            <Link to={`/containers/${i.id}`} className="truncate text-slate-200 hover:underline" title={i.name}>
+              {i.name}
+            </Link>
+            <span className="whitespace-nowrap font-mono text-xs text-slate-300">{format(i.value)}</span>
+          </div>
+          {bar(i.value, 'bg-[#0891b2]')}
+        </li>
+      ))}
+      {rest.length > 0 && (
+        <li>
+          <div className="flex items-baseline justify-between gap-3 text-sm text-slate-400">
+            <span>{rest.length} others</span>
+            <span className="whitespace-nowrap font-mono text-xs">{format(restValue)}</span>
+          </div>
+          {bar(restValue, 'bg-slate-600')}
+        </li>
+      )}
+    </ul>
   );
 }
 
@@ -579,15 +700,17 @@ function UsageCell({
   );
 }
 
-/** Live use of every container on the host together, for the dashboard. */
+/** Use of every container on the host together, live or over a longer time. */
 export function HostUsageCard({
   snapshots,
   cpuCores,
-  memTotal
+  memTotal,
+  className
 }: {
   snapshots: StatsSnapshot[];
   cpuCores: number;
   memTotal: number;
+  className?: string;
 }) {
   const [range, setRange] = useState<Range>('live');
   const samples = groupSeries(snapshots, () => true).slice(1);
@@ -596,7 +719,7 @@ export function HostUsageCard({
   return (
     <Card
       title="Resource usage"
-      className="mb-6"
+      className={className}
       action={
         <RangePicker range={range} onChange={setRange}>
           all containers · last 2 min
@@ -611,7 +734,6 @@ export function HostUsageCard({
         <UsageTiles
           samples={samples}
           windowMs={HISTORY_MS}
-          cpuCores={cpuCores || undefined}
           memoryFloor={memTotal || undefined}
           memoryDetail={(s) => (memTotal > 0 ? `of ${fmtSize(memTotal)} (${memPct(s).toFixed(1)}%)` : '')}
           memoryExtra={(s) => (memTotal > 0 ? <Progress value={memPct(s)} className="mt-2" /> : null)}
@@ -724,13 +846,13 @@ function useUsageHistory(query: string) {
 function HistoryTiles({
   range,
   filter = '',
-  cpuCores = 1,
+  cpuCores,
   memoryFloor
 }: {
   range: Exclude<Range, 'live'>;
   /** Whose usage, as a query string (`container=…` or `project=…`); everything visible without it. */
   filter?: string;
-  /** Show CPU as a share of the whole host with this many cores, instead of 100% per core. */
+  /** The history counts 100% per core; shown is the share of all of them. Undefined until known. */
   cpuCores?: number;
   memoryFloor?: number;
 }) {
@@ -738,7 +860,7 @@ function HistoryTiles({
   const data = loaded?.data;
   if (loaded?.error) return <p className="text-sm text-rose-400">Could not load the history: {loaded.error}</p>;
   // As tall as the tiles, so the page does not jump while switching.
-  if (!data) return <p className="min-h-[8rem] text-sm text-slate-500">Loading…</p>;
+  if (!data || !cpuCores) return <p className="min-h-[8rem] text-sm text-slate-500">Loading…</p>;
   const { points, recording, stepMs, spanMs } = data;
   const off = !recording && (
     <p className="text-sm text-slate-500">
@@ -757,7 +879,8 @@ function HistoryTiles({
     return `avg · ${exact ? 'peak' : RANGES[range].busiest} ${fmt(top)}`;
   };
   const peakAt = (v: number | null, fmt: (v: number) => string) => (v === null ? 'avg' : `avg · peak ${fmt(v)}`);
-  const cpu = (v: number) => `${(v / cpuCores).toFixed(1)}%`;
+  const share = (v: number) => cpuShare({ cpuPct: v, cpuCores });
+  const cpu = (v: number) => fmtCpu(share(v));
   const net = (p: UsagePoint) => p.netIn + p.netOut;
   const blk = (p: UsagePoint) => p.blkRead + p.blkWrite;
   const common = {
@@ -782,8 +905,8 @@ function HistoryTiles({
         <Tile
           {...common}
           label="CPU"
-          pick={(p) => p.cpu / cpuCores}
-          floor={cpuCores > 1 ? 10 : 100}
+          pick={(p) => share(p.cpu)}
+          floor={CPU_FLOOR}
           value={(p) => cpu(p.cpu)}
           detail={(p) => peakAt(p.cpuMax, cpu)}
           summary={{
@@ -794,7 +917,7 @@ function HistoryTiles({
               cpu
             )
           }}
-          hint={cpuCores > 1 ? "Share of all the host's CPU cores" : '100% = one full CPU core'}
+          hint="Share of all the host's CPU cores"
         />
         <Tile
           {...common}

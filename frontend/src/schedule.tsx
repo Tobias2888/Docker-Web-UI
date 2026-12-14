@@ -1,4 +1,4 @@
-/** Picking when a stack is redeployed automatically, without having to write a cron expression. */
+/** Picking when a stack is redeployed or backed up automatically, without having to write a cron expression. */
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from './api';
 import { Badge, Field, Input, Select } from './ui';
@@ -84,7 +84,17 @@ export function ScheduleBadge({ stack }: { stack: StackSummary }) {
   );
 }
 
-export function ScheduleField({ value, onChange }: { value: Schedule; onChange: (value: Schedule) => void }) {
+export function ScheduleField({
+  value,
+  onChange,
+  label = 'Redeploy automatically',
+  note = 'Pulls the newest images and recreates the containers that changed. Also starts the stack if it is down.'
+}: {
+  value: Schedule;
+  onChange: (value: Schedule) => void;
+  label?: string;
+  note?: string;
+}) {
   const parsed = parse(value.cron);
   // Stays on "Custom" also while what is typed happens to be one of the simple schedules.
   const [custom, setCustom] = useState(false);
@@ -120,8 +130,8 @@ export function ScheduleField({ value, onChange }: { value: Schedule; onChange: 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
-        <Field label="Redeploy automatically">
-          <Select value={kind} onChange={(e) => pick(e.target.value as Kind)} aria-label="Redeploy automatically">
+        <Field label={label}>
+          <Select value={kind} onChange={(e) => pick(e.target.value as Kind)} aria-label={label}>
             <option value="off">Off</option>
             <option value="daily">Every day</option>
             <option value="weekly">Every week</option>
@@ -205,9 +215,7 @@ export function ScheduleField({ value, onChange }: { value: Schedule; onChange: 
           </p>
         </>
       )}
-      <p className="text-xs text-slate-500">
-        Pulls the newest images and recreates the containers that changed. Also starts the stack if it is down.
-      </p>
+      <p className="text-xs text-slate-500">{note}</p>
     </div>
   );
 }

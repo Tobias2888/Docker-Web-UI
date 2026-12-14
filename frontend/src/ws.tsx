@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { wsUrl } from './api';
+import { cpuShare, wsUrl } from './api';
 import type { HubEvent } from './types';
 
 /**
  * Opens a WebSocket to `path` and reconnects with linear backoff (capped at `maxDelayMs`)
  * until the component unmounts or `path` becomes null. Messages are parsed as JSON.
  */
-function useReconnectingSocket<T>(
+export function useReconnectingSocket<T>(
   path: string | null,
   onMessage: (msg: T) => void,
   { maxDelayMs = 10000, onOpen }: { maxDelayMs?: number; onOpen?: () => void } = {}
@@ -64,36 +64,13 @@ export function useEvents(onMessage: (msg: HubEvent) => void, enabled = true): {
   return useReconnectingSocket<HubEvent>(enabled ? '/api/ws/events' : null, onMessage);
 }
 
-export interface WsLogMsg {
-  t: 'o' | 'err' | 'c';
-  s?: 'stdout' | 'stderr';
-  d?: string;
-}
-
-const MAX_LOG_LINES = 2000;
-
-/** Streams a container's logs, keeping the last 2000 lines. */
-export function useContainerLogs(
-  containerId: string | null,
-  enabled = true
-): { lines: WsLogMsg[]; connected: boolean } {
-  const [lines, setLines] = useState<WsLogMsg[]>([]);
-  const path = containerId && enabled ? `/api/ws/logs?container=${encodeURIComponent(containerId)}` : null;
-
-  // The server replays the last 200 lines on every (re)connect, so start fresh each time.
-  const { connected } = useReconnectingSocket<WsLogMsg>(
-    path,
-    (msg) => setLines((prev) => (msg.t === 'c' ? [] : [...prev.slice(-(MAX_LOG_LINES - 1)), msg])),
-    { maxDelayMs: 8000, onOpen: () => setLines([]) }
-  );
-  return { lines, connected };
-}
-
 /** One live stats sample, with network and disk throughput worked out from the sample before it. */
 export interface StatsSample {
   /** Milliseconds since the epoch. */
   time: number;
+  /** Share of all the host's cores, 0–100. */
   cpuPct: number;
+  cpuCores: number;
   memUsage: number;
   memLimit: number;
   memPct: number;
@@ -136,6 +113,7 @@ export function useContainerStats(
           secs > 0 && before !== undefined && now >= before ? (now - before) / secs : 0;
         const sample: StatsSample = {
           ...d,
+          cpuPct: cpuShare(d),
           netInRate: rate(d.netIn, last?.netIn),
           netOutRate: rate(d.netOut, last?.netOut),
           blkReadRate: rate(d.blkRead, last?.blkRead),

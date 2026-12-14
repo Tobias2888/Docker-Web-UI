@@ -9,10 +9,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, errorMessage, getCurrentEnv } from './api';
-import type { ContainerInspect, JobEvent, StackContainer } from './types';
+import type { ContainerInspect, JobEvent, StackContainer, StackJob } from './types';
 
 /** `pull` is a deploy (compose up) that re-pulls every image first. */
-export type OpAction = 'start' | 'stop' | 'restart' | 'kill' | 'up' | 'pull' | 'down';
+export type OpAction = 'start' | 'stop' | 'restart' | 'kill' | 'pull' | StackJob;
 export type OpStatus = 'running' | 'done' | 'failed';
 
 export interface Op {
@@ -48,7 +48,7 @@ export interface OpCheck {
 export type ResumeInfo =
   | { kind: 'container'; env: string; id: string; name: string; action: ContainerAction }
   | { kind: 'xstack'; env: string; name: string; action: 'start' | 'stop' | 'restart' }
-  | { kind: 'stack'; env: string; name: string; action: 'up' | 'down'; pullAll?: boolean };
+  | { kind: 'stack'; env: string; name: string; action: StackJob; pullAll?: boolean };
 
 export interface OpSpec {
   key: string;
@@ -80,7 +80,10 @@ const PRESENT: Record<OpAction, string> = {
   kill: 'Killing',
   up: 'Deploying',
   pull: 'Pulling images & deploying',
-  down: 'Taking down'
+  down: 'Taking down',
+  backup: 'Backing up',
+  restore: 'Restoring backup',
+  rollback: 'Rolling back'
 };
 const PAST: Record<OpAction, string> = {
   start: 'Started',
@@ -89,7 +92,10 @@ const PAST: Record<OpAction, string> = {
   kill: 'Killed',
   up: 'Deployed',
   pull: 'Pulled & deployed',
-  down: 'Taken down'
+  down: 'Taken down',
+  backup: 'Backed up',
+  restore: 'Backup restored',
+  rollback: 'Rolled back'
 };
 
 interface OpsContextValue {
@@ -406,11 +412,17 @@ export function externalStackOp(
 
 export const stackKey = (name: string, env = getCurrentEnv()) => `stack:${env}:${name}`;
 
-/** compose up/down of a managed stack: waits for the deploy job, then for the containers. */
+/** A job of a managed stack (compose up/down, a backup …): waits for it, then for the containers. */
 export function stackDeployOp(
   name: string,
-  action: 'up' | 'down',
-  opts: { onSettled?: () => void; onJobStarted?: () => void; pullAll?: boolean } & ResumeOpts = {}
+  action: StackJob,
+  opts: {
+    onSettled?: () => void;
+    onJobStarted?: () => void;
+    pullAll?: boolean;
+    /** What starts the job, if not a deploy. */
+    request?: { path: string; body?: object };
+  } & ResumeOpts = {}
 ): OpSpec {
   const env = opts.env ?? getCurrentEnv();
   const pull = action === 'up' ? (opts.pullAll ? 'always' : 'missing') : undefined;
@@ -422,7 +434,8 @@ export function stackDeployOp(
     perform: async () => {
       // After a reload the deploy is already running on the server: just follow it to the end.
       if (!opts.resumed) {
-        await api.post(onEnv(env, `/api/stacks/${name}/deploy`), { action, pull });
+        const { path, body } = opts.request ?? { path: `/api/stacks/${name}/deploy`, body: { action, pull } };
+        await api.post(onEnv(env, path), body ?? {});
         opts.onJobStarted?.();
       }
       await new Promise<void>((resolve, reject) => {
@@ -434,7 +447,11 @@ export function stackDeployOp(
           if (msg.ok) resolve();
           else
             reject(
-              new Error(`compose ${action} failed${msg.exitCode !== undefined ? ` (exit code ${msg.exitCode})` : ''}`)
+              new Error(
+                action === 'up' || action === 'down'
+                  ? `compose ${action} failed${msg.exitCode !== undefined ? ` (exit code ${msg.exitCode})` : ''}`
+                  : `${PRESENT[action]} failed: see the output`
+              )
             );
         };
         es.onerror = () => {
@@ -445,14 +462,15 @@ export function stackDeployOp(
       });
     },
     checkDuringPerform: action === 'down',
-    expectedMs: opts.pullAll ? 45_000 : action === 'up' ? 15_000 : 8000,
+    expectedMs: opts.pullAll ? 45_000 : action === 'down' ? 8000 : 15_000,
     check: async (settling) => {
       const r = await api.get<{ containers: StackContainer[]; deploying: boolean }>(
         onEnv(env, `/api/stacks/${name}/status`)
       );
       if (r.deploying) return { done: 0, total: 1, waiting: 'Waiting for compose…' };
+      if (action === 'backup') return { done: 1, total: 1 };
       // After "down" the containers are removed, so an empty list means done.
-      return stackCheck(action, r.containers, settling);
+      return stackCheck(action === 'down' ? 'down' : 'up', r.containers, settling);
     },
     onSettled: opts.onSettled
   };

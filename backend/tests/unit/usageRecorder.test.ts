@@ -11,6 +11,7 @@ const web = { id: 'c1', name: 'web', project: 'blog' };
 const reading = (over: Partial<NormalizedStats>): NormalizedStats => ({
   time: 0,
   cpuPct: 0,
+  cpuCores: 4,
   memUsage: 0,
   memLimit: 0,
   memPct: 0,

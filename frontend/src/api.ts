@@ -184,6 +184,17 @@ export interface HostUsage {
   memPct: number;
 }
 
+/**
+ * A container's CPU use as a share of all the host's cores (0–100). The server counts like `docker stats`, where
+ * 100 is one full core.
+ */
+export function cpuShare(st: Pick<ContainerStats, 'cpuPct' | 'cpuCores'>): number {
+  return Math.min(100, st.cpuPct / (st.cpuCores || 1));
+}
+
+/** Two decimals for small shares: on a host with many cores most containers use well under 1%. */
+export const fmtCpu = (share: number) => `${share.toFixed(share < 1 ? 2 : 1)}%`;
+
 /** Aggregates per-container stats of running containers into host-level numbers. */
 export function hostUsage(
   containers: ContainerSummary[],

@@ -1,11 +1,13 @@
 import { Cron } from 'croner';
 import { listStacks, type Stack } from './db/repos/stacks';
-import { startJob, getActiveJob } from './compose/jobs';
+import { getActiveJob, startBackup, startJob, whenIdle } from './compose/jobs';
 import { serverTimezone } from './lib/schedule';
 import { notify } from './notifications/dispatch';
 
-/** Running schedules by stack, with what they were made from. */
+/** Running redeploy schedules by stack, with what they were made from. */
 const jobs = new Map<number, { key: string; cron: Cron }>();
+/** The same for backups. */
+const backups = new Map<number, { key: string; cron: Cron }>();
 let initialized = false;
 
 export async function initScheduler(): Promise<void> {
@@ -58,6 +60,52 @@ export async function refreshSchedules(): Promise<void> {
       jobs.delete(id);
     }
   }
+  refreshBackups(stacks);
+}
+
+function refreshBackups(stacks: Stack[]): void {
+  const wanted = new Map(stacks.filter((s) => s.backup_cron).map((s) => [s.id, s]));
+  for (const [id, { key, cron }] of backups) {
+    const s = wanted.get(id);
+    if (s && key === `${s.backup_cron} ${s.backup_timezone ?? serverTimezone()}`) continue;
+    cron.stop();
+    backups.delete(id);
+  }
+  for (const [id, s] of wanted) {
+    if (backups.has(id)) continue;
+    const timezone = s.backup_timezone ?? serverTimezone();
+    try {
+      const cron = new Cron(s.backup_cron!, { timezone }, () => queueBackup(id));
+      backups.set(id, { key: `${s.backup_cron} ${timezone}`, cron });
+    } catch {
+      // checked when it was saved
+    }
+  }
+}
+
+/** One scheduled backup after the other, also of different stacks: most are set to the same hour. */
+let queue: Promise<void> = Promise.resolve();
+
+function queueBackup(stackId: number): void {
+  queue = queue.then(() => backupNow(stackId)).catch((err: unknown) => console.error('[scheduler] backup:', err));
+}
+
+const BACKUP_WAIT_MS = 60 * 60_000;
+
+async function backupNow(stackId: number): Promise<void> {
+  const { findStackById } = await import('./db/repos/stacks');
+  const stack = await findStackById(stackId);
+  if (!stack?.backup_cron) return;
+  // A deploy that is running right now is waited for, not skipped: a missed backup is missed for a day.
+  const idle = await whenIdle(stackId, BACKUP_WAIT_MS);
+  try {
+    if (!idle) throw new Error('something else was running for an hour');
+    await startBackup(stack, 'scheduled', { type: 'system', id: null, label: 'schedule' });
+    await whenIdle(stackId, BACKUP_WAIT_MS);
+  } catch (err) {
+    console.error(`[scheduler] backup of ${stack.name} could not start:`, err);
+    void notify('backup.failed', { stack: stack.name });
+  }
 }
 
 async function tick(): Promise<void> {
@@ -81,6 +129,8 @@ async function triggerAuto(stackId: number): Promise<void> {
   const { findStackById } = await import('./db/repos/stacks');
   const stack: Stack | null = await findStackById(stackId);
   if (!stack) return;
+  // A backup set to the same hour is waited for.
+  if (getActiveJob(stack.id)?.action === 'backup') await whenIdle(stack.id, BACKUP_WAIT_MS);
   if (getActiveJob(stack.id)) {
     void notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
     return;

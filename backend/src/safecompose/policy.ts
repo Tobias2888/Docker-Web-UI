@@ -36,6 +36,8 @@ export interface PolicyIssue {
   rule: PolicyRule | 'yaml';
   service: string | null;
   message: string;
+  /** The registry that would have to be allowed, if that is all that is wrong. */
+  registry?: string;
 }
 
 const DOCKER_SOCK = /docker\.sock|\/\.docker(?:\/|$)/;
@@ -113,11 +115,16 @@ function hostOf(url: string): string {
   return s.replace(/\/+$/, '');
 }
 
-function isAllowedRegistry(image: string, ctx: PolicyContext): boolean {
+/** The host an image comes from; null if the reference names none that could be allowed. */
+function registryHostOf(image: string): string | null {
   const { registry } = parseImageRef(image);
-  if (registry === '__prohibited__') return false;
-  if (registry && registry.startsWith('__')) return false;
-  const host = registry ? hostOf(registry) : 'docker.io';
+  if (registry?.startsWith('__')) return null;
+  return registry ? hostOf(registry) : 'docker.io';
+}
+
+function isAllowedRegistry(image: string, ctx: PolicyContext): boolean {
+  const host = registryHostOf(image);
+  if (!host) return false;
   if (ctx.publicRegistries.includes(host)) return true;
   const custom = ctx.enabledRegistries.map((r) => hostOf(r));
   if (ctx.enabledRegistries.some((r) => r.trim() === '')) return false;
@@ -345,10 +352,14 @@ export function validateManifest(yamlText: string, ctx: PolicyContext): { issues
       } else if (image.trim().startsWith('/') || image.includes('://')) {
         issues.push({ rule: 'images', service: name, message: `${point}: invalid image reference` });
       } else if (!isAllowedRegistry(image, ctx)) {
+        const registry = registryHostOf(image) ?? undefined;
         issues.push({
           rule: 'images',
           service: name,
-          message: `${point}: image '${image}' is not from an allowed registry`
+          message:
+            `${point}: image '${image}' is not from an allowed registry` +
+            (registry ? ` (an admin can allow ${registry} under Registries)` : ''),
+          registry
         });
       }
     } else if (svc.build === undefined) {
@@ -431,7 +442,7 @@ export interface Requirement {
   /** Also applies while the stack is trusted. */
   always: boolean;
   /** What breaks it, and in which services. */
-  problems: Array<{ message: string; services: string[] }>;
+  problems: Array<{ message: string; services: string[]; registry?: string }>;
 }
 
 /**
@@ -451,9 +462,15 @@ export function policyRequirements(
       // The services are named apart, and the way around it is right next to the list.
       const message = issue.message
         .replace(`'${issue.service}': `, '')
-        .replace(/ ?[(;] ?set stack trusted to bypass\)?$/, '');
+        .replace(/ ?[(;] ?set stack trusted to bypass\)?$/, '')
+        .replace(/ \(an admin can allow \S+ under Registries\)$/, '');
       const same = problems.find((p) => p.message === message);
-      if (!same) problems.push({ message, services: issue.service ? [issue.service] : [] });
+      if (!same)
+        problems.push({
+          message,
+          services: issue.service ? [issue.service] : [],
+          ...(issue.registry ? { registry: issue.registry } : {})
+        });
       else if (issue.service && !same.services.includes(issue.service)) same.services.push(issue.service);
     }
     return { rule, met: problems.length === 0, always: ALWAYS.includes(rule), problems };

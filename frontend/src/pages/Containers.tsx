@@ -5,6 +5,8 @@ import {
   containerDisplayStatus,
   containerName,
   containerStatusTone,
+  cpuShare,
+  fmtCpu,
   fmtSize,
   isRunningStatus,
   short,
@@ -119,7 +121,7 @@ export default function Containers() {
           health,
           displayStatus: containerDisplayStatus(state, health),
           stats: st,
-          cpuPct: st?.cpuPct ?? null,
+          cpuPct: st ? cpuShare(st) : null,
           memUsage: st?.memUsage ?? null,
           ports: portsText(toPortMappings(c.Ports)),
           portList: toPortMappings(c.Ports),
@@ -269,7 +271,7 @@ export default function Containers() {
                   {canManage && <SelectAllTh sel={sel} noun="containers" disabled={!!bulkBusy} />}
                   {th('Name', 'name')}
                   {th('Status', 'displayStatus')}
-                  {th('CPU %', 'cpuPct')}
+                  {th('CPU', 'cpuPct')}
                   {th('Memory', 'memUsage')}
                   {th('Image', 'image')}
                   {th('Ports', 'ports')}
@@ -308,7 +310,7 @@ export default function Containers() {
                           <Badge tone={containerStatusTone(c.state, c.health)}>{c.displayStatus}</Badge>
                         )}
                       </td>
-                      <td className="py-2 text-slate-400">{c.stats ? `${c.stats.cpuPct.toFixed(2)}%` : '—'}</td>
+                      <td className="py-2 text-slate-400">{c.cpuPct !== null ? fmtCpu(c.cpuPct) : '—'}</td>
                       <td className="py-2 text-slate-400">
                         {c.stats
                           ? `${fmtSize(c.stats.memUsage)} / ${fmtSize(c.stats.memLimit)} (${c.stats.memPct.toFixed(1)}%)`

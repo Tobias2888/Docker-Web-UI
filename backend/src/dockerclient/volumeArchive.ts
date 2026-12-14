@@ -29,6 +29,11 @@ async function helperImage(docker: Docker): Promise<string> {
   return local.Id;
 }
 
+/** Downloads the helper image if the host does not have it, so that later steps do not have to wait for it. */
+export async function ensureHelperImage(docker: Docker): Promise<void> {
+  await helperImage(docker);
+}
+
 async function createHelper(docker: Docker, volume: string, readOnly: boolean): Promise<Docker.Container> {
   return docker.createContainer({
     Image: await helperImage(docker),

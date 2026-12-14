@@ -13,6 +13,7 @@ import { pruneExpiredSessions } from './db/repos/sessions';
 import { pruneAudit } from './audit';
 import { releaseAllExplorers } from './dockerclient/volumeExplorer';
 import { cleanupSelfUpdateHelpers } from './selfupdate';
+import { recoverInterruptedBackups } from './backups/run';
 
 const RETRY_MS = 2000;
 const MAX_ATTEMPTS = 60;
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
     .catch((err: unknown) => console.error('[server] writing stack files failed:', err));
   const interrupted = await failInterruptedJobs().catch(() => 0);
   if (interrupted) console.warn(`[server] marked ${interrupted} interrupted deploy(s) as failed`);
+  await recoverInterruptedBackups().catch((err: unknown) => console.error('[backups] recovery failed:', err));
   await initScheduler();
   startMonitor();
   startUpdateChecks();

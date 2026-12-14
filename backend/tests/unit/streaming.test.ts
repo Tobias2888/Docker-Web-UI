@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { demux, normalizeStats } from '../../src/dockerclient/stream';
+import { demux, logReader, normalizeStats } from '../../src/dockerclient/stream';
 
 function frame(streamType: number, text: string): Buffer {
   const payload = Buffer.from(text, 'utf8');
@@ -24,6 +24,30 @@ describe('streaming helpers', () => {
     const out: string[] = [];
     demux(Buffer.concat([frame(1, 'abc'), frame(1, '\ndef\n')]), (s, l) => out.push(l));
     expect(out).toEqual(['abc', 'def']);
+  });
+
+  it('logReader puts lines together however the stream is cut into chunks', () => {
+    const all = Buffer.concat([frame(1, 'größe 1\nsecond '), frame(2, 'oops\n'), frame(1, 'half\nlast')]);
+    for (let size = 1; size <= all.length; size++) {
+      const out: Array<[number, string]> = [];
+      const reader = logReader(false, (s, l) => out.push([s, l]));
+      for (let i = 0; i < all.length; i += size) reader.push(all.subarray(i, i + size));
+      reader.end();
+      expect(out).toEqual([
+        [1, 'größe 1'],
+        [2, 'oops'],
+        [1, 'second half'],
+        [1, 'last']
+      ]);
+    }
+  });
+
+  it('logReader reads the plain text of containers with a TTY', () => {
+    const out: string[] = [];
+    const reader = logReader(true, (_s, l) => out.push(l));
+    reader.push(Buffer.from('one\r\ntw'));
+    reader.push(Buffer.from('o\r\n'));
+    expect(out).toEqual(['one', 'two']);
   });
 
   it('normalizeStats computes deltas and sums network/blkio', () => {
@@ -60,6 +84,7 @@ describe('streaming helpers', () => {
     // cpuDelta=2000, sysDelta=3000, online=4 -> (2/3)*4*100 = 266.67
     expect(norm.cpuPct).toBeGreaterThan(260);
     expect(norm.cpuPct).toBeLessThan(270);
+    expect(norm.cpuCores).toBe(4);
     expect(norm.memUsage).toBe(20 * 1024 * 1024);
     expect(norm.netIn).toBe(1000);
   });

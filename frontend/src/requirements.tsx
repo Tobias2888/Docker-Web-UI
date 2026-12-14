@@ -1,5 +1,6 @@
 /** What the safe-compose policy asks of a stack's compose file, and what of it is met. */
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, errorMessage } from './api';
 
 interface Requirement {
@@ -7,7 +8,8 @@ interface Requirement {
   met: boolean;
   /** Also applies while the stack is trusted. */
   always: boolean;
-  problems: Array<{ message: string; services: string[] }>;
+  /** `registry`: the one that would have to be allowed. */
+  problems: Array<{ message: string; services: string[]; registry?: string }>;
 }
 
 interface Requirements {
@@ -15,7 +17,10 @@ interface Requirements {
   error: string | null;
   requirements: Requirement[];
   portRange?: [number, number];
+  /** Public registries that are always allowed. */
   registries?: string[];
+  /** Those an admin allowed on top. */
+  addedRegistries?: string[];
 }
 
 /** Each rule in words. The server decides which ones there are. */
@@ -145,7 +150,16 @@ export function RequirementsList({
                     {r.rule === 'images' && data.registries && (
                       <details className="text-slate-500">
                         <summary className="cursor-pointer">Allowed registries</summary>
-                        <span className="break-words">{data.registries.join(', ')}</span>
+                        <div className="break-words">
+                          Built in: {data.registries.map((h) => (h === 'docker.io' ? 'Docker Hub' : h)).join(', ')}
+                        </div>
+                        <div className="break-words">
+                          Added under{' '}
+                          <Link to="/registries" className="text-cyan-400 hover:underline">
+                            Registries
+                          </Link>
+                          : {data.addedRegistries?.join(', ') || 'none'}
+                        </div>
                       </details>
                     )}
                     {r.problems.map((p) => (
@@ -155,6 +169,17 @@ export function RequirementsList({
                       >
                         {p.services.length > 0 && <span className="font-mono">{p.services.join(', ')}: </span>}
                         {p.message}
+                        {p.registry && (
+                          <>
+                            {' · '}
+                            <Link
+                              to={`/registries?add=${encodeURIComponent(p.registry)}`}
+                              className="text-cyan-400 hover:underline"
+                            >
+                              Allow {p.registry}
+                            </Link>
+                          </>
+                        )}
                       </div>
                     ))}
                   </div>

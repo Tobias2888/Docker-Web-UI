@@ -49,6 +49,7 @@ const EVENTS = [
   'deploy.succeeded',
   'deploy.failed',
   'deploy.skipped',
+  'backup.failed',
   'container.unhealthy',
   'container.crashed',
   'test'

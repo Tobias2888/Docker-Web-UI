@@ -24,6 +24,7 @@ import updateRoutes from './routes/updates';
 import bandwidthRoutes from './routes/bandwidth';
 import environmentRoutes from './routes/environments';
 import stackRoutes from './routes/stacks';
+import backupRoutes from './routes/backups';
 import externalStackRoutes from './routes/externalStacks';
 import registryRoutes from './routes/registries';
 import webhookRoutes from './routes/webhooks';
@@ -165,6 +166,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(selfUpdateRoutes);
   await app.register(bandwidthRoutes);
   await app.register(stackRoutes);
+  await app.register(backupRoutes);
   await app.register(externalStackRoutes);
   await app.register(registryRoutes);
   await app.register(webhookRoutes);

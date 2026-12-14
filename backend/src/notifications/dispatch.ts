@@ -18,6 +18,7 @@ const DEFAULTS: Record<string, string> = {
   'container.unhealthy': 'Container {{container}} in stack {{stack}} is unhealthy',
   'container.crashed': 'Container {{container}} in stack {{stack}} crashed/restarted',
   'deploy.skipped': 'Scheduled deploy of {{stack}} skipped: {{reason}}',
+  'backup.failed': 'Backup of {{stack}} FAILED',
   test: 'Test message from Docker Web UI'
 };
 

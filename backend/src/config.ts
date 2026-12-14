@@ -5,6 +5,8 @@ export type Config = {
   nodeEnv: string;
   dataDir: string;
   stacksDir: string;
+  /** Where volume backups are kept; mount another disk or a network share there. */
+  backupDir: string;
   appSecret: string;
   databaseUrl: string;
   sessionTtlHours: number;
@@ -54,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // A host folder mounted at the same path in the container, so relative mounts like ./data in a
     // stack resolve to a real host path (the Docker engine resolves bind sources on the host).
     stacksDir: env.STACKS_DIR ? path.resolve(env.STACKS_DIR) : path.join(dataDir, 'stacks'),
+    backupDir: env.BACKUP_DIR ? path.resolve(env.BACKUP_DIR) : path.join(dataDir, 'backups'),
     appSecret,
     databaseUrl: env.DATABASE_URL || 'postgres://dwuwu:dwuwu@localhost:5432/dwudb',
     sessionTtlHours: int(env.SESSION_TTL_HOURS, 168),

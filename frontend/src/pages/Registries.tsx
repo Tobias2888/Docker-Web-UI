@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../api';
 import { usePermissions } from '../auth';
 import {
@@ -94,8 +95,11 @@ const CUSTOM: RegistryTemplate = {
 export default function Registries() {
   const { isAdmin } = usePermissions();
   const [regs, setRegs] = useState<Registry[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState(EMPTY_FORM);
+  // ?add=registry.example.com: opened from a stack whose image is from there.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [suggested] = useState(() => searchParams.get('add') ?? '');
+  const [open, setOpen] = useState(!!suggested);
+  const [form, setForm] = useState({ ...EMPTY_FORM, name: suggested, serverUrl: suggested });
   const [template, setTemplate] = useState<RegistryTemplate>(CUSTOM);
   const [busy, setBusy] = useState('');
 
@@ -110,6 +114,12 @@ export default function Registries() {
   useEffect(() => {
     if (isAdmin) void load();
   }, [isAdmin]);
+
+  // The dialog is open now; a reload should not bring it back.
+  useEffect(() => {
+    if (suggested) setSearchParams({}, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once
+  }, []);
 
   const existingServers = new Set(regs.map((r) => r.server_url.toLowerCase()));
 
@@ -150,7 +160,7 @@ export default function Registries() {
     try {
       if (action === 'test') {
         await api.post(`/api/registries/${reg.id}/test`);
-        toast('Connection OK', 'success');
+        toast(reg.has_token ? 'Login works' : 'The registry answers', 'success');
       } else {
         await api.put(`/api/registries/${reg.id}`, { enabled: !reg.enabled });
         toast(`Registry ${reg.enabled ? 'disabled' : 'enabled'}`, 'info');
@@ -177,8 +187,18 @@ export default function Registries() {
       message: (
         <div className="space-y-2">
           <p>
-            The saved login for <span className="font-mono text-slate-300">{reg.server_url}</span> is deleted. Public
-            images keep working; private images from this registry can no longer be pulled.
+            {reg.has_token ? (
+              <>
+                The saved login for <span className="font-mono text-slate-300">{reg.server_url}</span> is deleted:
+                private images from there can no longer be pulled. Unless the registry is allowed by default, stacks
+                that are not trusted can no longer use any of its images.
+              </>
+            ) : (
+              <>
+                Stacks that are not trusted can no longer use images from{' '}
+                <span className="font-mono text-slate-300">{reg.server_url}</span>.
+              </>
+            )}
           </p>
           {usage.length > 0 && (
             <div className="rounded-md border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-amber-200">
@@ -214,18 +234,24 @@ export default function Registries() {
 
   if (!isAdmin) return <NotAdmin />;
 
+  // The templates are allowed anyway: adding one only makes sense with a login.
+  const complete =
+    !!form.name.trim() &&
+    !!form.serverUrl.trim() &&
+    (form.username.trim() ? !!form.token : !form.token && template.id === 'custom');
+
   return (
     <div>
       <PageHeader
         title="Registries"
-        desc="Image sources allowed for pulls. Credentials are AES-encrypted."
+        desc="Where stacks may get their images from, besides the well-known public registries. Logins are stored encrypted."
         action={<Button onClick={openAdd}>Add registry</Button>}
       />
       <Card>
         {regs.length === 0 ? (
           <EmptyState
             title="No registries"
-            hint="Public registries are allowed by default. Add custom registries to enable their images."
+            hint="Docker Hub, GitHub, GitLab, Quay, Google and Amazon's public registry are always allowed. Add others here, or a login for private images."
           />
         ) : (
           <table className="w-full text-sm">
@@ -243,7 +269,7 @@ export default function Registries() {
                 <tr key={r.id} className="border-t border-slate-800">
                   <td className="py-2 font-medium text-slate-200">{r.name}</td>
                   <td className="py-2 text-slate-400">{r.server_url}</td>
-                  <td className="py-2 text-slate-400">{r.username ?? '—'}</td>
+                  <td className="py-2 text-slate-400">{r.username ?? 'no login needed'}</td>
                   <td className="py-2">
                     {r.enabled ? <Badge tone="green">enabled</Badge> : <Badge tone="rose">disabled</Badge>}
                     {r.last_verified_at && (
@@ -292,7 +318,7 @@ export default function Registries() {
         title="Add registry"
         onClose={() => setOpen(false)}
         footer={
-          <Button onClick={create} loading={busy === 'create'}>
+          <Button onClick={create} loading={busy === 'create'} disabled={!complete}>
             Add
           </Button>
         }
@@ -351,7 +377,13 @@ export default function Registries() {
               will use these credentials.
             </p>
           )}
-          <Field label="Username">
+          {template.id === 'custom' && (
+            <p className="text-xs text-slate-500">
+              Leave username and token empty if the registry needs no login, as for{' '}
+              <span className="font-mono text-slate-400">docker.n8n.io</span>.
+            </p>
+          )}
+          <Field label={template.id === 'custom' ? 'Username (optional)' : 'Username'}>
             <Input
               value={form.username}
               onChange={(e) => setForm({ ...form, username: e.target.value })}
@@ -359,7 +391,7 @@ export default function Registries() {
               className="w-full"
             />
           </Field>
-          <Field label={template.tokenLabel}>
+          <Field label={template.id === 'custom' ? `${template.tokenLabel} (optional)` : template.tokenLabel}>
             <PasswordInput
               value={form.token}
               onChange={(e) => setForm({ ...form, token: e.target.value })}

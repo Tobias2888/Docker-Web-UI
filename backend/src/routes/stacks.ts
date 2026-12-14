@@ -33,6 +33,8 @@ import { stackVolumes } from '../compose/volumes';
 import { volumesInManifest } from '../auth/scope';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
 import { latestJobs } from '../db/repos/jobs';
+import { dropKeptImages } from '../compose/versions';
+import { removeFolder, stackFolder } from '../backups/storage';
 
 const nameParam = z.object({ name: z.string().min(1).max(64) });
 const grantParams = z.object({ name: z.string(), userId: z.coerce.number().int() });
@@ -40,7 +42,9 @@ const deleteQuery = z.object({
   /** Also delete named volumes and the stack folder (persistent data). */
   data: z.enum(['true', 'false']).default('false'),
   /** Also delete the stack's images, unless another container or stack still uses them. */
-  images: z.enum(['true', 'false']).default('false')
+  images: z.enum(['true', 'false']).default('false'),
+  /** Also delete its backups; without it their files stay in the backup folder. */
+  backups: z.enum(['true', 'false']).default('false')
 });
 const createSchema = z.object({ name: z.string().min(1).max(64).regex(STACK_NAME_RE) });
 const manifestSchema = z.object({
@@ -174,6 +178,8 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       data: parsed.data.data === 'true',
       images: parsed.data.images === 'true'
     });
+    await dropKeptImages(driverForStack(stack).docker(), stack.id).catch(() => {});
+    if (parsed.data.backups === 'true') await removeFolder(stackFolder(stack.environment_id, name));
     await deleteStack(stack.id);
     await auditUser(req, admin, {
       action: 'stack.delete',
@@ -241,7 +247,11 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
         env: parseEnvFile(manager.envContentFor(stack))
       }),
       portRange: ctx.portRange,
-      registries: [...ctx.publicRegistries, ...ctx.enabledRegistries]
+      // Docker Hub once, not under each of its names.
+      registries: ctx.publicRegistries.filter((r) => r === 'docker.io' || !manager.DOCKER_HUB_HOSTS.includes(r)),
+      addedRegistries: ctx.enabledRegistries
+        .map(manager.normalizeServer)
+        .filter((r) => !ctx.publicRegistries.includes(r))
     };
   });
 
@@ -305,7 +315,8 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const { name, stack, level } = await stackAccess(req, 'view');
     const containers = await containerStatusesForProject(driverForStack(stack).docker(), name);
     const job = getActiveJob(stack.id);
-    return { stack: publicStack(stack, level), containers, deploying: !!job && !job.done };
+    const active = job && !job.done ? job : null;
+    return { stack: publicStack(stack, level), containers, deploying: !!active, job: active?.action ?? null };
   });
 
   // Found by compose's labels, not through containers: still listed after `down`, when backups are possible.

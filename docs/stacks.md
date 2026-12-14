@@ -28,6 +28,50 @@ Stacks started outside Docker Web UI appear under *Created outside this app* and
 restarted and deleted, but not deployed or edited until you import them. Deleting one, or single containers of it, keeps
 its named volumes, images and files on the host, so `docker compose up` brings it back.
 
+## Backups
+
+The **Backups** tab of a stack lists its backups and lets an admin set a schedule. A backup holds every named volume the
+stack created, one `.tar.gz` each. Backups are taken
+
+- **on a schedule** (daily, weekly, monthly or a cron expression); those due at the same time run one after the other,
+- **before every Pull & redeploy**, also when a schedule, a webhook or the API starts it. The new images are downloaded
+  first, then the backup is taken, then the containers are replaced. If the backup fails, the update is not installed,
+- **before a rollback or a restore**, so those can be undone,
+- **by hand**, with *Back up now*. These are kept until you delete them; of the others the newest few are kept.
+
+While the files are read, the containers using them are **paused**: frozen, not stopped. All files are then from the same
+moment, as after a power cut, which databases recover from. Requests wait until it is over, which for large volumes can
+take minutes. If Docker Web UI is stopped in between, it resumes the containers when it starts again.
+
+**Not backed up:** host folders, including `./data` in the stack folder, `external` volumes, network shares (NFS, CIFS)
+and volumes of other drivers. The compose file and `.env` are in Docker Web UI's database, not in the archives.
+
+**Restore** takes the stack down, puts its volumes back exactly as they were and starts it again.
+
+Backups are kept in `/data/backups` in the app's container, so in its `appdata` volume: on the same disk as everything
+else. To keep them elsewhere, such as on a NAS, mount a folder there in `docker-compose.yml`. It must be writable for the
+app's user:
+
+```yaml
+    volumes:
+      - /mnt/nas/docker-backups:/data/backups
+```
+
+They are not encrypted. Backups of stacks on other [servers](environments.md) are stored here as well.
+
+## Rolling back
+
+Every successful deploy is recorded as a version: the compose file, the `.env` and the exact images. **Backups → Versions
+→ Roll back** puts one of the last ten back. The images of the previous version stay on the host for that (marked *for
+rollback* under Images); older ones are downloaded again, which fails if the registry has deleted them.
+
+The volumes stay as they are unless you tick *Also restore the volumes*. That is needed when an update changed the data
+so that the old version cannot read it, e.g. a new major version of a database.
+
+A rollback points the image's name on the host (`app:latest`) back at the old image. A plain **Deploy** therefore keeps
+the old version, while **Pull & redeploy** installs the newest one again; so does an automatic redeploy, which the dialog
+offers to switch off.
+
 ## Importing stacks created elsewhere
 
 Admins can turn such a stack (started with `docker compose` in a terminal, by Portainer, …) into a managed
@@ -59,5 +103,5 @@ it also deletes:
 - **its images**: those its containers ran or its compose file names. An image another container (running or
   stopped) or another stack's compose file still uses is kept.
 
-Untick either option in the dialog to keep it. Through the API, both are opt-in:
-`DELETE /api/stacks/<name>?data=true&images=true`.
+Untick either option in the dialog to keep it. Its backups are only deleted if you tick that too. Through the API, all
+three are opt-in: `DELETE /api/stacks/<name>?data=true&images=true&backups=true`.

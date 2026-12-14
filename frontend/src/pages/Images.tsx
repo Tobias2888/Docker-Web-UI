@@ -36,10 +36,16 @@ interface Row {
   size: number;
   created: number;
   containers: number;
+  /** Has no other tag, but a stack can be rolled back to it. */
+  forRollback: boolean;
 }
 
-function toRow(im: ImageSummary): Row {
-  const ref = im.RepoTags?.[0] ?? '<none>:<none>';
+function toRow(im: ImageSummary, containers: ContainerSummary[] | null): Row {
+  const tags = im.RepoTags ?? [];
+  // Tags of our own, which only keep the image for a rollback.
+  const named = tags.filter((t) => !t.startsWith('dwui-rollback/'));
+  const digests = (im.RepoDigests ?? []).filter((d) => !d.startsWith('dwui-rollback/'));
+  const ref = named[0] ?? `${digests[0]?.split('@')[0] ?? '<none>'}:<none>`;
   const sep = ref.lastIndexOf(':');
   return {
     id: im.Id,
@@ -47,9 +53,20 @@ function toRow(im: ImageSummary): Row {
     tag: sep > 0 ? ref.slice(sep + 1) : '<none>',
     size: im.Size,
     created: im.Created,
-    containers: Math.max(im.Containers ?? 0, 0)
+    // Docker may report -1 (not counted), so the containers are counted here too.
+    containers: Math.max(im.Containers ?? 0, containers?.filter((c) => c.ImageID === im.Id).length ?? 0, 0),
+    forRollback: named.length === 0 && tags.length > 0
   };
 }
+
+const isUntagged = (r: Row) => r.tag === '<none>';
+
+/** Untagged images of one repository differ only by their id. */
+const imageLabel = (r: Row) => {
+  if (!isUntagged(r)) return `${r.repo}:${r.tag}`;
+  const id = short(r.id.replace('sha256:', ''), 12);
+  return r.repo === '<none>' ? id : `${r.repo} (${id})`;
+};
 
 export default function Images() {
   const { canManage } = usePermissions();
@@ -65,10 +82,13 @@ export default function Images() {
   const [progress, setProgress] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [pruning, setPruning] = useState(false);
   const sources = useRef(new Set<EventSource>());
 
-  const rows = useMemo(() => images.map(toRow), [images]);
+  const rows = useMemo(() => images.map((im) => toRow(im, containers)), [images, containers]);
   const { sortedItems, sort, handleSort } = useSort<Row>(rows, { key: 'created', direction: 'desc' });
+  /** What a prune deletes: left without a tag (mostly by pulling a newer version) and used by no container. */
+  const oldImages = rows.filter((r) => isUntagged(r) && r.containers === 0 && !r.forRollback);
   const sel = useSelection(
     rows,
     (r) => r.id,
@@ -156,13 +176,12 @@ export default function Images() {
   async function removeSelected() {
     const targets = sel.selectedItems;
     if (targets.length === 0) return;
-    const label = (r: Row) => (r.repo === '<none>' ? short(r.id.replace('sha256:', ''), 12) : `${r.repo}:${r.tag}`);
     const ok = await confirmDialog({
       title: `Delete ${plural(targets.length, 'image')}?`,
       message: (
         <BulkList
           intro={`Frees about ${fmtSize(targets.reduce((n, r) => n + r.size, 0))}. You will have to pull or build them again to use them.`}
-          names={targets.map(label)}
+          names={targets.map(imageLabel)}
         />
       ),
       confirmLabel: `Delete ${plural(targets.length, 'image')}`
@@ -170,13 +189,38 @@ export default function Images() {
     if (!ok) return;
     setBulkBusy(true);
     await runBulk(targets, (r) => api.del(`/api/images/${r.id}`), {
-      label,
+      label: imageLabel,
       done: (n) => `${plural(n, 'image')} deleted`,
       failed: (n) => `Could not delete ${plural(n, 'image')}`
     });
     setBulkBusy(false);
     sel.clear();
     await load();
+  }
+
+  async function prune() {
+    const ok = await confirmDialog({
+      title: `Delete ${plural(oldImages.length, 'old image')}?`,
+      message: (
+        <BulkList
+          intro={`Images without a tag that no container uses, usually older versions replaced by a newer pull. Frees up to ${fmtSize(oldImages.reduce((n, r) => n + r.size, 0))}.`}
+          names={oldImages.map((r) => `${imageLabel(r)} · ${fmtSize(r.size)}`)}
+        />
+      ),
+      confirmLabel: `Delete ${plural(oldImages.length, 'old image')}`
+    });
+    if (!ok) return;
+    setPruning(true);
+    try {
+      const r = await api.post<{ SpaceReclaimed?: number }>('/api/images/prune');
+      toast(`Old images deleted, ${fmtSize(r.SpaceReclaimed ?? 0)} freed`, 'success');
+      sel.clear();
+      await load();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setPruning(false);
+    }
   }
 
   const th = (label: string, key: keyof Row) => (
@@ -187,7 +231,24 @@ export default function Images() {
     <div>
       <PageHeader
         title="Images"
-        action={canManage ? <Button onClick={() => setPullOpen(true)}>Pull image</Button> : undefined}
+        action={
+          canManage ? (
+            <div className="flex flex-wrap gap-2">
+              {oldImages.length > 0 && (
+                <Button
+                  variant="secondary"
+                  loading={pruning}
+                  disabled={bulkBusy}
+                  onClick={() => void prune()}
+                  title="Delete images without a tag that no container uses"
+                >
+                  Prune old images ({oldImages.length})
+                </Button>
+              )}
+              <Button onClick={() => setPullOpen(true)}>Pull image</Button>
+            </div>
+          ) : undefined
+        }
       />
       <Card>
         {Object.keys(progress).length > 0 && (
@@ -240,7 +301,7 @@ export default function Images() {
                         <SelectTd
                           sel={sel}
                           id={im.id}
-                          label={`${im.repo}:${im.tag}`}
+                          label={imageLabel(im)}
                           reason={inUse ? 'Image is in use by containers' : undefined}
                           disabled={bulkBusy}
                         />
@@ -248,6 +309,15 @@ export default function Images() {
                       <td className="py-2 font-medium text-slate-200">{im.repo}</td>
                       <td className="py-2">
                         <Badge tone="cyan">{im.tag}</Badge>
+                        {im.forRollback && (
+                          <Badge
+                            tone="violet"
+                            className="ml-1.5"
+                            title="The version a stack ran before its last update. Deleted by itself after the next one."
+                          >
+                            for rollback
+                          </Badge>
+                        )}
                       </td>
                       <td className="py-2 text-slate-500">{short(im.id.replace('sha256:', ''), 12)}</td>
                       <td className="py-2 text-slate-400">{fmtSize(im.size)}</td>
@@ -266,7 +336,7 @@ export default function Images() {
                             variant="ghost"
                             className="text-xs text-rose-400"
                             loading={busy === im.id}
-                            onClick={() => void remove(im.id, `${im.repo}:${im.tag}`)}
+                            onClick={() => void remove(im.id, imageLabel(im))}
                             disabled={inUse}
                             title={inUse ? 'Image is in use by containers' : undefined}
                           >

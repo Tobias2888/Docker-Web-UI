@@ -269,6 +269,31 @@ services:
 });
 
 describe('parseImageRef', () => {
+  it('names the registry that would have to be allowed', () => {
+    const n8n = `
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    mem_limit: 512m
+    cpus: 0.5
+`;
+    expect(messages(n8n)).toEqual([expect.stringContaining('an admin can allow docker.n8n.io under Registries')]);
+    expect(messages(n8n, { enabledRegistries: ['docker.n8n.io'] })).toEqual([]);
+    const images = policyRequirements(n8n, ctx()).requirements.find((r) => r.rule === 'images');
+    expect(images?.problems).toEqual([
+      {
+        message: "image 'docker.n8n.io/n8nio/n8n:latest' is not from an allowed registry",
+        services: ['n8n'],
+        registry: 'docker.n8n.io'
+      }
+    ]);
+    // Only that very host, not one that looks like it.
+    expect(messages(n8n, { enabledRegistries: ['n8n.io'] })).toHaveLength(1);
+    expect(
+      messages(n8n.replace('docker.n8n.io', 'docker.n8n.io.evil.net'), { enabledRegistries: ['docker.n8n.io'] })
+    ).toHaveLength(1);
+  });
+
   it('parses registry/repository/tag combos', () => {
     expect(parseImageRef('nginx')).toEqual({ registry: null, repository: 'nginx', tag: null });
     expect(parseImageRef('nginx:1.25')).toEqual({ registry: null, repository: 'nginx', tag: '1.25' });
