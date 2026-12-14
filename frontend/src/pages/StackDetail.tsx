@@ -43,7 +43,7 @@ import {
   useOps,
   useRefreshWhileRunning
 } from '../ops';
-import { applyPullLine, isPullLine, PullProgress, type Layers } from '../pullProgress';
+import { applyPullLine, isPullLine, NO_PULL, PullProgress } from '../pullProgress';
 import type { DeployJob, GrantLevel, GrantsResponse, JobEvent, StackContainer, StackDetail as Stack } from '../types';
 
 type Tab = 'overview' | 'logs' | 'config' | 'settings';
@@ -64,7 +64,7 @@ export default function StackDetail() {
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
   const [deployLines, setDeployLines] = useState<string[]>([]);
-  const [pullLayers, setPullLayers] = useState<Layers>({});
+  const [pull, setPull] = useState(NO_PULL);
   const [deployOpen, setDeployOpen] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [following, setFollowing] = useState(false);
@@ -127,13 +127,23 @@ export default function StackDetail() {
     void loadJobs();
     void loadContainers();
     void loadGrants();
+    // A deploy that is already running (page reloaded, or started elsewhere): show its output and pull progress.
+    let left = false;
+    api
+      .get<{ deploying: boolean }>(`/api/stacks/${name}/status`)
+      .then((r) => {
+        if (r.deploying && !left && !deployStream.current) followDeploy();
+      })
+      .catch(() => {});
     const t = setInterval(() => {
       void loadJobs();
       void loadContainers();
     }, 15000);
     return () => {
+      left = true;
       clearInterval(t);
       deployStream.current?.close();
+      deployStream.current = null;
       logStream.current?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload everything when the stack changes
@@ -173,12 +183,16 @@ export default function StackDetail() {
   const anyBusy = acting || containers.some((c) => isActive(ops.get(containerKey(c.id))));
   useRefreshWhileRunning(anyBusy, () => void loadContainers());
 
+  function openDeployOutput() {
+    setDeployOpen(true);
+    setDeployLines([]);
+    setPull(NO_PULL);
+  }
+
   function run(action: 'up' | 'down', pullAll = false) {
     if (acting) return;
     setTab('overview');
-    setDeployOpen(true);
-    setDeployLines([]);
-    setPullLayers({});
+    openDeployOutput();
     void ops.run(
       stackDeployOp(name, action, {
         pullAll,
@@ -195,6 +209,8 @@ export default function StackDetail() {
 
   function followDeploy() {
     deployStream.current?.close();
+    // The stream starts with everything logged so far.
+    openDeployOutput();
     const es = new EventSource(envUrl(`/api/stacks/${name}/stream`));
     deployStream.current = es;
     const finish = () => {
@@ -202,14 +218,14 @@ export default function StackDetail() {
       deployStream.current = null;
       void loadJobs();
       void loadContainers();
-      loadStack().catch(() => {});
+      loadStack({ keepEdits: true }).catch(() => {});
     };
     es.onmessage = (ev) => {
       const msg = JSON.parse(ev.data as string) as JobEvent;
       if (msg.type === 'log') {
         const { line } = msg;
-        if (isPullLine(line)) setPullLayers((prev) => applyPullLine(prev, line) ?? prev);
-        else setDeployLines((prev) => appendLine(prev, line));
+        setPull((prev) => applyPullLine(prev, line));
+        if (!isPullLine(line)) setDeployLines((prev) => appendLine(prev, line));
       }
       if (msg.type === 'status') setContainers(msg.containers);
       if (msg.type === 'done') finish();
@@ -425,7 +441,7 @@ export default function StackDetail() {
                 </Button>
               }
             >
-              <PullProgress layers={pullLayers} />
+              <PullProgress layers={pull.layers} />
               <TerminalBox lines={deployLines} />
             </Card>
           )}

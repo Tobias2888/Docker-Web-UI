@@ -67,6 +67,21 @@ export interface JobActor {
   ip?: string | null;
 }
 
+const MAX_REPLAY = 5000;
+
+const PULL_LINE_RE =
+  /^\s*([0-9a-f]{12})\s+(Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b/;
+
+/**
+ * Events with the same key replace each other in the replay: only the latest container statuses and the latest
+ * line per layer and pull phase matter. Pulls repeat those so often that they would push out everything else.
+ */
+function replayKey(e: JobEvent): string | null {
+  if (e.type === 'status') return 'status';
+  const m = e.type === 'log' ? PULL_LINE_RE.exec(e.line) : null;
+  return m && `${m[1]} ${m[2]}`;
+}
+
 export class ActiveJob {
   readonly stack: Stack;
   actor: JobActor = { type: 'system', id: null, label: null };
@@ -75,7 +90,9 @@ export class ActiveJob {
   readonly action: 'up' | 'down';
   readonly id: number;
   private emitter = new EventEmitter();
-  private buffer: JobEvent[] = [];
+  /** What a viewer joining later (or reloading the page) is sent first. Setting a key again keeps its place. */
+  private replay = new Map<string | number, JobEvent>();
+  private nextReplayKey = 0;
   private _done = false;
   private _exitCode: number | null = null;
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -96,7 +113,7 @@ export class ActiveJob {
 
   on(listener: (e: JobEvent) => void): () => void {
     this.emitter.on('event', listener);
-    for (const e of this.buffer) listener(e);
+    for (const e of this.replay.values()) listener(e);
     return () => {
       this.emitter.off('event', listener);
       if (this.emitter.listenerCount('event') === 0) this.stopPoller();
@@ -104,8 +121,11 @@ export class ActiveJob {
   }
 
   private emit(e: JobEvent) {
-    this.buffer.push(e);
-    if (this.buffer.length > 1200) this.buffer.splice(0, this.buffer.length - 1200);
+    this.replay.set(replayKey(e) ?? this.nextReplayKey++, e);
+    if (this.replay.size > MAX_REPLAY) {
+      const [oldest] = this.replay.keys();
+      this.replay.delete(oldest);
+    }
     this.emitter.emit('event', e);
   }
 
