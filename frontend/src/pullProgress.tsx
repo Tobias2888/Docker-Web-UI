@@ -21,8 +21,18 @@ export interface LayerState {
 
 export type Layers = Record<string, LayerState>;
 
+export interface PullState {
+  layers: Layers;
+  /** Images (services with older compose versions) that are still being pulled. */
+  pulling: string[];
+}
+
+export const NO_PULL: PullState = { layers: {}, pulling: [] };
+
 const LAYER_RE =
   /^\s*([0-9a-f]{12})\s+(Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b(.*)$/;
+/** ` Image nginx:latest Pulling` / `… Pulled`; older compose versions name the service: ` web Pulled`. */
+const IMAGE_RE = /^\s*(?:Image\s+)?(\S+)\s+(Pulling|Pulled)\s*$/;
 const BYTES_RE = /([\d.]+)\s*([kMGT]?B)\s*\/\s*([\d.]+)\s*([kMGT]?B)/;
 const UNITS: Record<string, number> = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
 
@@ -44,10 +54,29 @@ export const isPullLine = (line: string) => LAYER_RE.test(line);
 
 const toBytes = (n: string, unit: string) => Number(n) * (UNITS[unit] ?? 1);
 
-/** Applies a log line to the layer state. Returns null if the line is not layer progress (keep it in the log). */
-export function applyPullLine(layers: Layers, line: string): Layers | null {
+/** Applies a log line to the pull state; lines that say nothing about pulls leave it as it is. */
+export function applyPullLine(state: PullState, line: string): PullState {
+  const image = IMAGE_RE.exec(line);
+  if (image) return applyImageLine(state, image[1], image[2] === 'Pulled');
+  const layers = applyLayerLine(state.layers, line);
+  return layers === state.layers ? state : { ...state, layers };
+}
+
+/**
+ * Some downloads (image config, attestations) only ever report "Download complete", never "Pull complete".
+ * Lines do not say which image a layer belongs to, so all layers are done once no image is being pulled anymore.
+ */
+function applyImageLine({ layers, pulling }: PullState, image: string, pulled: boolean): PullState {
+  const others = pulling.filter((i) => i !== image);
+  if (!pulled) return { layers, pulling: [...others, image] };
+  if (others.length > 0) return { layers, pulling: others };
+  const done = Object.values(layers).map((l): LayerState => ({ ...l, phase: 'done', current: null, total: null }));
+  return { layers: Object.fromEntries(done.map((l) => [l.id, l])), pulling: [] };
+}
+
+function applyLayerLine(layers: Layers, line: string): Layers {
   const m = LAYER_RE.exec(line);
-  if (!m) return null;
+  if (!m) return layers;
   const [, id, status, rest] = m;
   const prev = layers[id];
   const bytes = BYTES_RE.exec(rest);

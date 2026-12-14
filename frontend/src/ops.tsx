@@ -252,7 +252,15 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [patch]
   );
 
-  // Running ops survive a reload (F5) of this tab: saved here, picked up again below.
+  // Before the effect that saves: on load that one sees no ops yet and clears what was saved.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current) return;
+    resumed.current = true;
+    for (const { resume, startedAt } of loadSavedOps()) void run(specFromResume(resume), startedAt);
+  }, [run]);
+
+  // Running ops survive a reload (F5) of this tab: saved here, picked up again above.
   useEffect(() => {
     const saved: SavedOp[] = ops
       .filter((o) => o.status === 'running' && o.resume)
@@ -260,13 +268,6 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     if (saved.length) sessionStorage.setItem(OPS_KEY, JSON.stringify(saved));
     else sessionStorage.removeItem(OPS_KEY);
   }, [ops]);
-
-  const resumed = useRef(false);
-  useEffect(() => {
-    if (resumed.current) return;
-    resumed.current = true;
-    for (const { resume, startedAt } of loadSavedOps()) void run(specFromResume(resume), startedAt);
-  }, [run]);
 
   const value = useMemo<OpsContextValue>(
     () => ({ ops, run, dismiss, get: (key) => ops.find((o) => o.key === key) }),
