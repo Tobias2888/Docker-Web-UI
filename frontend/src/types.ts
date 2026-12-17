@@ -137,6 +137,8 @@ export interface StackSummary {
   name: string;
   trusted: boolean;
   allow_build: boolean;
+  /** AI agents (MCP) may read and change the .env values. */
+  mcp_env_access: boolean;
   auto_redeploy_cron: string | null;
   /** The time zone the schedule is meant in. */
   auto_redeploy_timezone: string;
