@@ -17,6 +17,8 @@
 Per-stack grant levels: `view` (status, logs, health), `deploy` (also deploy and down), `manage` (also edit
 the compose file and `.env`).
 
+AI agents see `.env` values only of stacks where an admin [turned that on](mcp.md#env-values).
+
 ## Safe-compose policy
 
 Every compose file of a stack that is not trusted is checked (`backend/src/safecompose/policy.ts`) when it is saved and

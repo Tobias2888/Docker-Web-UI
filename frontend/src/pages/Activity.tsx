@@ -22,7 +22,7 @@ const PHRASES: Record<string, string> = {
   'stack.delete': 'deleted stack',
   'stack.manifest.update': 'edited the compose file of',
   'stack.env.update': 'edited the .env of',
-  'stack.flags.update': 'changed deploy flags of',
+  'stack.flags.update': 'changed settings of',
   'stack.grant': 'granted access to',
   'stack.grant.revoke': 'revoked access to',
   'stack.up': 'deployed',

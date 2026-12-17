@@ -2318,6 +2318,48 @@ describe('docker-web-ui integration', () => {
       }
     });
 
+    it('reaches .env values only on stacks where an admin allowed it', async () => {
+      const before = (await admin.get('/api/stacks/alpha')).json.env ?? '';
+      const env = 'GREETING=mcp-env-value\n';
+      const edited = `${env}ADDED=mcp-env-added\n`;
+      await expectStatus(admin, 'PUT', '/api/stacks/alpha/env', 200, { env });
+      try {
+        // Off by default.
+        expect((await admin.get('/api/stacks/alpha')).json.mcp_env_access).toBe(false);
+        for (const [tool, args] of [
+          ['get_env', { stack: 'alpha' }],
+          ['update_env', { stack: 'alpha', env: edited }]
+        ] as const) {
+          const r = await call(operateToken, tool, args);
+          expect(r.isError, tool).toBe(true);
+          expect(JSON.stringify(r)).not.toContain('mcp-env-value');
+        }
+        expect((await admin.get('/api/stacks/alpha')).json.env).toBe(env);
+
+        await expectStatus(operator, 'PUT', '/api/stacks/alpha/flags', 403, { mcpEnvAccess: true });
+        await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { mcpEnvAccess: true });
+        const stack = await call(readToken, 'get_stack', { name: 'alpha' });
+        expect(stack.structuredContent).toMatchObject({ env_access: true, env_variable_names: ['GREETING'] });
+        expect(JSON.stringify(stack)).not.toContain('mcp-env-value');
+        expect((await call(readToken, 'get_env', { stack: 'alpha' })).structuredContent.env).toBe(env);
+
+        const ro = await call(readToken, 'update_env', { stack: 'alpha', env: edited });
+        expect(ro.content[0].text).toContain('read-only');
+        expect((await call(operateToken, 'update_env', { stack: 'alpha', env: edited })).isError).toBeFalsy();
+        expect((await admin.get('/api/stacks/alpha')).json.env).toBe(edited);
+
+        // Other settings leave it alone, and the values stay out of the activity log.
+        await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { allowBuild: false });
+        expect((await admin.get('/api/stacks/alpha')).json.mcp_env_access).toBe(true);
+        const log = await admin.get('/api/admin/audit?actor=claude-ops&limit=100');
+        expect(log.json.entries.map((e: any) => e.action)).toContain('stack.env.update');
+        expect(JSON.stringify(log.json)).not.toContain('mcp-env-');
+      } finally {
+        await expectStatus(admin, 'PUT', '/api/stacks/alpha/flags', 200, { mcpEnvAccess: false });
+        await expectStatus(admin, 'PUT', '/api/stacks/alpha/env', 200, { env: before });
+      }
+    });
+
     it(
       'deploys with an operate token, waits for the result, and records it under the token',
       { timeout: 120000 },

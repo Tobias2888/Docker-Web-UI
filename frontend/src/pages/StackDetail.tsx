@@ -81,8 +81,13 @@ export default function StackDetail() {
   const [backupsDirty, setBackupsDirty] = useState(false);
   const [deployResult, setDeployResult] = useState<DeployResult>('running');
   const [grants, setGrants] = useState<GrantsResponse>({ grants: [], users: [] });
-  /** Unsaved changes to the deploy settings; what is missing is as saved. */
-  const [flagEdits, setFlagEdits] = useState<{ trusted?: boolean; allowBuild?: boolean; schedule?: Schedule }>({});
+  /** Unsaved changes to the stack settings; what is missing is as saved. */
+  const [flagEdits, setFlagEdits] = useState<{
+    trusted?: boolean;
+    allowBuild?: boolean;
+    mcpEnvAccess?: boolean;
+    schedule?: Schedule;
+  }>({});
   const [savingFlags, setSavingFlags] = useState(false);
   const [grantUserId, setGrantUserId] = useState('');
   const [grantLevel, setGrantLevel] = useState<GrantLevel>('view');
@@ -255,12 +260,13 @@ export default function StackDetail() {
   }
 
   async function saveFlags() {
-    const { trusted, allowBuild, schedule } = flagEdits;
+    const { trusted, allowBuild, mcpEnvAccess, schedule } = flagEdits;
     setSavingFlags(true);
     try {
       await api.put(`/api/stacks/${name}/flags`, {
         trusted,
         allowBuild,
+        mcpEnvAccess,
         ...(schedule ? { autoRedeployCron: schedule.cron, autoRedeployTimezone: schedule.timezone } : {})
       });
       toast('Settings saved', 'success');
@@ -403,6 +409,7 @@ export default function StackDetail() {
         <Badge tone={stateTone(stack.last_deploy_status)}>{stack.last_deploy_status ?? 'never deployed'}</Badge>
         {stack.trusted && <Badge tone="violet">trusted</Badge>}
         {stack.allow_build && <Badge tone="amber">allow_build</Badge>}
+        {stack.mcp_env_access && <Badge tone="cyan">AI env access</Badge>}
         <ScheduleBadge stack={stack} />
       </div>
 
@@ -620,7 +627,7 @@ export default function StackDetail() {
 
       {activeTab === 'settings' && isAdmin && (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <Card title="Deploy settings">
+          <Card title="Stack settings">
             <div className="space-y-3 text-sm">
               <Toggle
                 checked={flagEdits.trusted ?? stack.trusted}
@@ -642,6 +649,17 @@ export default function StackDetail() {
                 value={flagEdits.schedule ?? { cron: stack.auto_redeploy_cron, timezone: stack.auto_redeploy_timezone }}
                 onChange={(schedule) => setFlagEdits((f) => ({ ...f, schedule }))}
               />
+              <div className="border-t border-slate-800 pt-3">
+                <Toggle
+                  checked={flagEdits.mcpEnvAccess ?? stack.mcp_env_access}
+                  onChange={(mcpEnvAccess) => setFlagEdits((f) => ({ ...f, mcpEnvAccess }))}
+                  label="Let AI agents (MCP) view and edit the .env variables"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Agents of everyone who can manage this stack then see its passwords and keys. Read-only tokens can
+                  only view them. When off, agents see the variable names only.
+                </p>
+              </div>
               <Button
                 onClick={() => void saveFlags()}
                 loading={savingFlags}
@@ -883,7 +901,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 accent-cyan-500"
+        className="h-4 w-4 shrink-0 accent-cyan-500"
       />
     </label>
   );

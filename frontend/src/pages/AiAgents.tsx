@@ -15,7 +15,7 @@ const ACCESS = {
   },
   operate: {
     label: 'Read & operate',
-    desc: 'Everything above, plus start / stop / restart containers and stacks, and deploy or take down stacks.'
+    desc: 'Everything above, plus start / stop / restart containers and stacks, deploy or take down stacks, and edit compose files.'
   }
 } as const;
 type Access = keyof typeof ACCESS;
@@ -169,8 +169,9 @@ export default function AiAgents() {
           Let AI agents such as Claude Code or Claude Desktop inspect and operate Docker through the{' '}
           <span className="text-slate-300">Model Context Protocol</span> at{' '}
           <code className="rounded bg-slate-950 px-1.5 py-0.5 text-xs text-slate-300">{url}</code>. Agents can edit
-          compose files within the safe-compose policy, but never delete anything, open a shell or read .env values.
-          Every call appears in{' '}
+          compose files within the safe-compose policy, but never delete anything or open a shell. They reach the .env
+          values only of stacks where an admin allowed it, under the stack&apos;s Settings &amp; access. Every call
+          appears in{' '}
           <Link to="/activity" className="text-cyan-400 hover:underline">
             Activity
           </Link>{' '}

@@ -31,8 +31,9 @@ const INSTRUCTIONS =
   'get_container / container_logs / get_deploy_output to investigate, and (if this token may operate) ' +
   'container_action / stack_action to start, stop, restart or deploy, update_compose to change a managed ' +
   "stack's compose file (then deploy), and preview_import / import_stack (admins) to turn an external stack " +
-  'into a managed one. Deleting things, shells and .env values are not available. Every call is recorded in ' +
-  'the Docker Web UI activity log.';
+  'into a managed one. get_env / update_env read and change the .env values of stacks where an admin allowed it ' +
+  '(env_access in get_stack). Deleting things and shells are not available. Every call is recorded in the ' +
+  'Docker Web UI activity log.';
 
 interface RpcRequest {
   jsonrpc: '2.0';

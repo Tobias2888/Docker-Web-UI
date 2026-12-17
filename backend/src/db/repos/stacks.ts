@@ -16,6 +16,8 @@ export interface Stack {
   env_encrypted: string | null;
   trusted: boolean;
   allow_build: boolean;
+  /** AI agents (MCP) may read and change the .env values, within their token's access. */
+  mcp_env_access: boolean;
   auto_redeploy_cron: string | null;
   /** The time zone of that schedule; null for the server's. */
   auto_redeploy_timezone: string | null;
@@ -118,6 +120,7 @@ type StackPatch = Partial<
     | 'env_encrypted'
     | 'trusted'
     | 'allow_build'
+    | 'mcp_env_access'
     | 'auto_redeploy_cron'
     | 'auto_redeploy_timezone'
     | 'backup_cron'
@@ -141,6 +144,7 @@ export async function updateStack(id: number, patch: StackPatch): Promise<Stack>
     env_encrypted: patch.env_encrypted,
     trusted: patch.trusted,
     allow_build: patch.allow_build,
+    mcp_env_access: patch.mcp_env_access,
     auto_redeploy_cron: patch.auto_redeploy_cron,
     auto_redeploy_timezone: patch.auto_redeploy_timezone,
     backup_cron: patch.backup_cron,

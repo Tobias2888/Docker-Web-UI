@@ -66,6 +66,8 @@ const grantSchema = z.object({
 const flagsSchema = z.object({
   trusted: z.boolean().optional(),
   allowBuild: z.boolean().optional(),
+  /** Lets AI agents (MCP) read and change the .env values. */
+  mcpEnvAccess: z.boolean().optional(),
   autoRedeployCron: z.string().trim().max(200).nullable().optional(),
   /** The time zone of the schedule; the server's for null, unchanged without it. */
   autoRedeployTimezone: z.string().max(100).nullable().optional()
@@ -99,6 +101,7 @@ function publicStack(s: Stack, level: GrantLevel | null) {
     name: s.name,
     trusted: s.trusted,
     allow_build: s.allow_build,
+    mcp_env_access: s.mcp_env_access,
     auto_redeploy_cron: s.auto_redeploy_cron,
     auto_redeploy_timezone: s.auto_redeploy_timezone ?? serverTimezone(),
     /** Null without a schedule, or if it never runs (schedules were not checked in earlier versions). */
@@ -269,7 +272,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const { admin, name, stack } = await adminStack(req);
     const parsed = flagsSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid flags', parsed.error);
-    const { trusted, allowBuild, autoRedeployCron: cron, autoRedeployTimezone: timezone } = parsed.data;
+    const { trusted, allowBuild, mcpEnvAccess, autoRedeployCron: cron, autoRedeployTimezone: timezone } = parsed.data;
     const nextCron = cron === undefined ? stack.auto_redeploy_cron : cron;
     const nextTimezone = timezone === undefined ? stack.auto_redeploy_timezone : timezone;
     const rescheduled = nextCron !== stack.auto_redeploy_cron || nextTimezone !== stack.auto_redeploy_timezone;
@@ -277,11 +280,17 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     await updateStack(stack.id, {
       trusted,
       allow_build: allowBuild,
+      mcp_env_access: mcpEnvAccess,
       auto_redeploy_cron: cron,
       auto_redeploy_timezone: timezone
     });
     if (rescheduled) await refreshSchedules();
-    await auditUser(req, admin, { action: 'stack.flags.update', resource: 'stack', resourceId: name });
+    await auditUser(req, admin, {
+      action: 'stack.flags.update',
+      resource: 'stack',
+      resourceId: name,
+      detail: { ...parsed.data }
+    });
     return { ok: true };
   });
 
