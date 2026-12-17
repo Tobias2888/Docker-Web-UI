@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { containerNameFor } from '../dockerclient/client';
 import { normalizeStats, type RawStats } from '../dockerclient/stream';
 import { hub } from './hub';
+import { trackSocket } from './sockets';
 import { followLogs } from '../compose/logs';
 import { auditUser } from '../audit';
 import { requireUser, requireAdmin } from '../auth/guard';
@@ -21,20 +22,24 @@ export default async function wsRoutes(app: FastifyInstance): Promise<void> {
       socket.close(4001, 'unauthenticated');
       return;
     }
+    trackSocket(req.authSessionId, socket);
     const id = hub.add(socket, user, req.envId);
     socket.on('close', () => hub.remove(id));
     socket.send(JSON.stringify({ type: 'ready' }));
   });
 
   app.get('/api/ws/logs', { websocket: true }, (socket, req) => {
+    trackSocket(req.authSessionId, socket);
     void attachLogs(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 
   app.get('/api/ws/stats', { websocket: true }, (socket, req) => {
+    trackSocket(req.authSessionId, socket);
     void attachStats(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 
   app.get('/api/ws/terminal', { websocket: true }, (socket, req) => {
+    trackSocket(req.authSessionId, socket);
     void attachTerminal(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 }

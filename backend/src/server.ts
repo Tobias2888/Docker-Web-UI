@@ -1,3 +1,4 @@
+import { cancelSignIn } from './backups/remote/rclone';
 import { config } from './config';
 import { runMigrations } from './db/migrate';
 import { buildApp } from './app';
@@ -13,6 +14,7 @@ import { pruneExpiredSessions } from './db/repos/sessions';
 import { pruneAudit } from './audit';
 import { releaseAllExplorers } from './dockerclient/volumeExplorer';
 import { cleanupSelfUpdateHelpers } from './selfupdate';
+import { startOffsiteCopies } from './backups/offsite';
 import { recoverInterruptedBackups } from './backups/run';
 
 const RETRY_MS = 2000;
@@ -46,6 +48,7 @@ async function main(): Promise<void> {
   const interrupted = await failInterruptedJobs().catch(() => 0);
   if (interrupted) console.warn(`[server] marked ${interrupted} interrupted deploy(s) as failed`);
   await recoverInterruptedBackups().catch((err: unknown) => console.error('[backups] recovery failed:', err));
+  await startOffsiteCopies().catch((err: unknown) => console.error('[offsite] start failed:', err));
   await initScheduler();
   startMonitor();
   startUpdateChecks();
@@ -68,7 +71,8 @@ async function main(): Promise<void> {
   console.log(`[server] listening on :${config.port} (${config.nodeEnv})`);
 
   const shutdown = async () => {
-    await writeUsage({ all: true });
+    cancelSignIn();
+    await writeUsage({ all: true }).catch(() => {});
     await releaseAllExplorers().catch(() => {});
     await app.close().catch(() => {});
     process.exit(0);

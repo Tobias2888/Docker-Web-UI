@@ -47,6 +47,21 @@ RUN apk add --no-cache curl docker-cli su-exec \
        "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-${COMPOSE_ARCH}" \
     && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 
+# rclone, for off-site copies to cloud drives (Google Drive, OneDrive, Dropbox, Proton Drive, …). Checked against the
+# checksums of its release.
+ARG RCLONE_VERSION=1.76.1
+RUN case "$(uname -m)" in \
+         aarch64) RCLONE_ARCH=arm64 ;; \
+         *)       RCLONE_ARCH=amd64 ;; \
+       esac \
+    && RCLONE_ZIP="rclone-v${RCLONE_VERSION}-linux-${RCLONE_ARCH}.zip" \
+    && cd /tmp \
+    && curl -fsSLO "https://downloads.rclone.org/v${RCLONE_VERSION}/${RCLONE_ZIP}" \
+    && curl -fsSL "https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS" | grep " ${RCLONE_ZIP}\$" | sha256sum -c - \
+    && unzip -qj "${RCLONE_ZIP}" '*/rclone' -d /usr/local/bin \
+    && rm "${RCLONE_ZIP}" \
+    && rclone version | head -1
+
 # Runtime user + entrypoint: entrypoint runs as root to hand over the Docker
 # socket, then drops privileges with su-exec. Override with `user:` (or the
 # APP_USER env) to keep everything non-root if your host socket permits it.

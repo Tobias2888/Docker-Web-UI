@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, errorMessage } from '../api';
-import { Button, Modal, Spinner, Textarea, toast } from '../ui';
+import { CodeEditor } from '../codeEditor';
+import { Button, Modal, Spinner, toast } from '../ui';
 
 interface ImportPreview {
   name: string;
@@ -124,11 +125,11 @@ export default function ImportStackModal({
 
           <div>
             <div className="mb-1 text-xs text-slate-400">docker-compose.yml</div>
-            <Textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} />
+            <CodeEditor value={yaml} onChange={setYaml} language="yaml" label="docker-compose.yml" className="h-72" />
           </div>
           <div>
             <div className="mb-1 text-xs text-slate-400">.env (stored encrypted)</div>
-            <Textarea value={env} onChange={(e) => setEnv(e.target.value)} rows={5} spellCheck={false} />
+            <CodeEditor value={env} onChange={setEnv} language="env" label=".env" className="h-32" />
           </div>
 
           <div className="space-y-2">

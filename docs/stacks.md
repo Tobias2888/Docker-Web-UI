@@ -31,7 +31,7 @@ its named volumes, images and files on the host, so `docker compose up` brings i
 ## Backups
 
 The **Backups** tab of a stack lists its backups and lets an admin set a schedule. A backup holds every named volume the
-stack created, one `.tar.gz` each. Backups are taken
+stack created and the host folders in its stack folder that its containers mount (such as `./data`), one `.tar.gz` each. Backups are taken
 
 - **on a schedule** (daily, weekly, monthly or a cron expression); those due at the same time run one after the other,
 - **before every Pull & redeploy**, also when a schedule, a webhook or the API starts it. The new images are downloaded
@@ -43,10 +43,14 @@ While the files are read, the containers using them are **paused**: frozen, not 
 moment, as after a power cut, which databases recover from. Requests wait until it is over, which for large volumes can
 take minutes. If Docker Web UI is stopped in between, it resumes the containers when it starts again.
 
-**Not backed up:** host folders, including `./data` in the stack folder, `external` volumes, network shares (NFS, CIFS)
-and volumes of other drivers. The compose file and `.env` are in Docker Web UI's database, not in the archives.
+Folders elsewhere on the server (`/mnt/photos`) are listed in the settings and only backed up if an admin ticks them; any
+volume or folder can be left out there.
 
-**Restore** takes the stack down, puts its volumes back exactly as they were and starts it again.
+**Not backed up:** system folders, `external` volumes, network shares mounted as volumes (NFS, CIFS) and volumes of other
+drivers. The compose file and `.env` are in Docker Web UI's database, not in the archives.
+
+**Restore** takes the stack down, puts its volumes and folders back exactly as they were (files added since are deleted)
+and starts it again.
 
 Backups are kept in `/data/backups` in the app's container, so in its `appdata` volume: on the same disk as everything
 else. To keep them elsewhere, such as on a NAS, mount a folder there in `docker-compose.yml`. It must be writable for the
@@ -57,7 +61,7 @@ app's user:
       - /mnt/nas/docker-backups:/data/backups
 ```
 
-They are not encrypted. Backups of stacks on other [servers](environments.md) are stored here as well.
+They are not encrypted there; [off-site copies](backups.md#off-site-copies) can be. Backups of stacks on other [servers](environments.md) are stored here as well.
 
 ## Rolling back
 

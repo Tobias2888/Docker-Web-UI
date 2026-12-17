@@ -136,9 +136,6 @@ export default function Layout() {
                   title="An update for Docker Web UI or its database is available"
                 />
               )}
-              {n.shortcut && (
-                <span className="ml-auto hidden font-mono text-xs text-slate-500 md:inline">{n.shortcut}</span>
-              )}
             </NavLink>
           ))}
       </nav>

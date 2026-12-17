@@ -1,6 +1,7 @@
 import { Cron } from 'croner';
 import { listStacks, type Stack } from './db/repos/stacks';
 import { getActiveJob, startBackup, startJob, whenIdle } from './compose/jobs';
+import { appBackupSettings, backupApp } from './backups/app';
 import { serverTimezone } from './lib/schedule';
 import { notify } from './notifications/dispatch';
 
@@ -61,6 +62,30 @@ export async function refreshSchedules(): Promise<void> {
     }
   }
   refreshBackups(stacks);
+  await refreshAppBackup();
+}
+
+let appBackup: { key: string; cron: Cron } | null = null;
+
+/** The backup of Docker Web UI itself. */
+async function refreshAppBackup(): Promise<void> {
+  const s = await appBackupSettings().catch(() => null);
+  if (!s) return;
+  const timezone = s.timezone ?? serverTimezone();
+  const key = `${s.cron} ${timezone}`;
+  if (appBackup?.key === key) return;
+  appBackup?.cron.stop();
+  appBackup = null;
+  if (!s.cron) return;
+  try {
+    const cron = new Cron(s.cron, { timezone }, () => {
+      // Reported by a notification and in the UI.
+      backupApp('scheduled').catch((err: unknown) => console.error('[scheduler] backup of Docker Web UI:', err));
+    });
+    appBackup = { key, cron };
+  } catch {
+    // checked when it was saved
+  }
 }
 
 function refreshBackups(stacks: Stack[]): void {

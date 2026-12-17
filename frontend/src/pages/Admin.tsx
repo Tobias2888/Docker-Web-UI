@@ -6,18 +6,23 @@ import { useAuth } from '../auth';
 import UserEditModal from '../UserEdit';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
 import { isMcpToken } from './AiAgents';
+import { AppBackups } from '../appBackups';
 import { SelfUpdateCard } from '../selfUpdate';
 import type { ApiToken, PublicUser, Role, StackSummary } from '../types';
 
 const EMPTY_USER_FORM = { name: '', email: '', password: '', role: 'stack_member' as Role };
 const TOKEN_SCOPES = ['manifest', 'deploy', 'down', 'status', 'logs'] as const;
 
+const TABS = ['users', 'tokens', 'backups', 'updates'] as const;
+type Tab = (typeof TABS)[number];
+
 export default function Admin() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<'users' | 'tokens' | 'updates'>(
-    new URLSearchParams(window.location.search).get('tab') === 'updates' ? 'updates' : 'users'
-  );
+  const [tab, setTab] = useState<Tab>(() => {
+    const asked = new URLSearchParams(window.location.search).get('tab') as Tab;
+    return TABS.includes(asked) ? asked : 'users';
+  });
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [stacks, setStacks] = useState<StackSummary[]>([]);
@@ -146,9 +151,12 @@ export default function Admin() {
 
   return (
     <div>
-      <PageHeader title="Administration" desc="Users, API tokens and updates · who did what is under Activity" />
-      <div className="mb-4 flex gap-2">
-        {(['users', 'tokens', 'updates'] as const).map((t) => (
+      <PageHeader
+        title="Administration"
+        desc="Users, API tokens, backups and updates · who did what is under Activity"
+      />
+      <div className="mb-4 flex flex-wrap gap-2">
+        {TABS.map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -159,6 +167,7 @@ export default function Admin() {
         ))}
       </div>
 
+      {tab === 'backups' && <AppBackups />}
       {tab === 'updates' && <SelfUpdateCard />}
 
       {tab === 'users' && (

@@ -680,7 +680,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
       if (create) await docker.createVolume({ Name: name, Driver: 'local' });
 
       try {
-        await importVolume(docker, name, body);
+        await importVolume(docker, name, body, create);
       } catch (err) {
         if (create)
           await docker

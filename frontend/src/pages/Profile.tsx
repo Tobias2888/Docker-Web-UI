@@ -6,6 +6,7 @@ import { confirmDialog } from '../confirm';
 import { addPasskey, passkeysUnavailable, type Passkey } from '../passkeys';
 import { Badge, Button, Card, Field, Input, MiniBtn, Modal, PageHeader, PasswordInput, toast } from '../ui';
 import type { PublicUser } from '../types';
+import { SessionsCard } from '../sessions';
 import { CopyBlock } from './AiAgents';
 
 interface SecurityInfo {
@@ -67,7 +68,10 @@ export default function Profile() {
     <>
       <PageHeader title="Profile" desc="Your account and how you sign in" />
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-        <AccountCard user={user} onSaved={refresh} />
+        <div className="space-y-4">
+          <AccountCard user={user} onSaved={refresh} />
+          <SessionsCard />
+        </div>
         <div className="space-y-4">
           <Card
             title={

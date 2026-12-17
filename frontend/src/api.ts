@@ -3,7 +3,7 @@ import type { ContainerStats, ContainerSummary, HostInfo, StatsMap } from './typ
 export type { PublicUser } from './types';
 
 export interface ApiErrorBody {
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; fingerprint?: string };
   message?: string;
   statusCode?: number;
 }
@@ -11,10 +11,13 @@ export interface ApiErrorBody {
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, message: string, code = 'ERROR') {
+  /** Of a server whose host key has to be confirmed. */
+  fingerprint?: string;
+  constructor(status: number, message: string, code = 'ERROR', fingerprint?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.fingerprint = fingerprint;
   }
 }
 
@@ -65,7 +68,8 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     throw new ApiError(
       res.status,
       err?.error?.message ?? err?.message ?? `Request failed (${res.status})`,
-      err?.error?.code
+      err?.error?.code,
+      err?.error?.fingerprint
     );
   }
   return data as T;

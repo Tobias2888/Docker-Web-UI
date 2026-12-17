@@ -11,7 +11,7 @@ import type { StackJob } from './types';
 /** How the deploy went; `lost` if the connection broke before its end was known. */
 export type DeployResult = 'running' | 'ok' | 'failed' | 'lost';
 
-type Kind = 'Image' | 'Network' | 'Volume' | 'Container';
+type Kind = 'Image' | 'Network' | 'Volume' | 'Folder' | 'File' | 'Container';
 type Tone = 'active' | 'pending' | 'done' | 'failed';
 
 interface Resource {
@@ -27,6 +27,8 @@ const KINDS: { kind: Kind; title: string }[] = [
   { kind: 'Image', title: 'Images' },
   { kind: 'Network', title: 'Networks' },
   { kind: 'Volume', title: 'Volumes' },
+  { kind: 'Folder', title: 'Folders' },
+  { kind: 'File', title: 'Files' },
   { kind: 'Container', title: 'Containers' }
 ];
 
@@ -65,7 +67,7 @@ const STEPS: Record<string, { tone: Tone; label?: string }> = {
 
 /** ` Container shop-db-1  Started`, ` Image x Error failed to resolve …`; older versions: ` web Pulled`. */
 const STEP_RE = new RegExp(
-  `^\\s*(?:(Image|Network|Volume|Container|Service)\\s+)?"?([^\\s"]+)"?\\s+(${Object.keys(STEPS).join('|')})(?:\\s+(.*))?$`
+  `^\\s*(?:(Image|Network|Volume|Folder|File|Container|Service)\\s+)?"?([^\\s"]+)"?\\s+(${Object.keys(STEPS).join('|')})(?:\\s+(.*))?$`
 );
 
 function parseStep(line: string): Resource | null {

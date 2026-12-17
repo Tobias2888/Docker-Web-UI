@@ -9,15 +9,22 @@ import * as repo from '../db/repos/backups';
 import { findStackById, type Stack } from '../db/repos/stacks';
 import { listVersions } from '../db/repos/versions';
 import {
+  ACTIVE_STATES,
+  assertCanEmptyFolders,
   containerLabel,
   ensureHelperImage,
+  exportHostPath,
   exportVolume,
+  hostPathType,
+  importHostPath,
   importVolume,
   usesVolume
 } from '../dockerclient/volumeArchive';
 import { releaseExplorer } from '../dockerclient/volumeExplorer';
 import { driverForStack } from '../environments/registry';
 import { errorMessage } from '../lib/errors';
+import { archiveNameFor, folderChoices, outermost, usesFolder } from './folders';
+import { copyOffsite, dropOffsite } from './offsite';
 import { assertSpace, createFolder, folderFor, mb, readArchive, removeFolder, writeArchive } from './storage';
 
 /** Writes a line to the job's output. ` Volume x Backing up` and the like are shown as tiles. */
@@ -45,25 +52,52 @@ export async function ownVolumes(docker: Docker, stack: string): Promise<VolumeI
   return ((found.Volumes ?? []) as VolumeInfo[]).sort((a, b) => a.Name.localeCompare(b.Name));
 }
 
+/** Everything of a stack that a backup could hold, and whether it does. */
 export async function backupVolumeChoice(stack: Stack) {
-  return (await ownVolumes(driverForStack(stack).docker(), stack.name)).map((v) => ({
-    name: v.Name,
-    excluded: stack.backup_exclude.includes(v.Name),
-    reason: notBackedUp(v)
-  }));
+  const docker = driverForStack(stack).docker();
+  const [volumes, folders] = await Promise.all([ownVolumes(docker, stack.name), folderChoices(docker, stack)]);
+  return [
+    ...volumes.map((v) => ({
+      kind: 'volume',
+      name: v.Name,
+      excluded: stack.backup_exclude.includes(v.Name),
+      reason: notBackedUp(v)
+    })),
+    ...folders.map((f) => ({ kind: 'folder', name: f.path, own: f.own, excluded: !f.included, reason: f.reason }))
+  ];
+}
+
+/** One volume, folder or file of a backup. */
+type Item = Pick<repo.BackupVolume, 'name' | 'file' | 'driver' | 'options' | 'labels'> & {
+  kind: NonNullable<repo.BackupVolume['kind']>;
+};
+
+const TITLE = { volume: 'Volume', folder: 'Folder', file: 'File' } as const;
+
+const uses = (c: Docker.ContainerInfo, item: Pick<repo.BackupVolume, 'kind' | 'name'>) =>
+  item.kind === 'folder' || item.kind === 'file' ? usesFolder(c, item.name) : usesVolume(c, item.name);
+
+async function folderItems(docker: Docker, stack: Stack, print: Print): Promise<Item[]> {
+  const last = (await repo.listBackups(stack.id)).find((b) => b.status === 'success');
+  const chosen = (await folderChoices(docker, stack, last)).filter((f) => f.included).map((f) => f.path);
+  const items: Item[] = [];
+  for (const name of outermost(chosen)) {
+    const kind = await hostPathType(docker, name);
+    if (kind) items.push({ kind, name, file: archiveNameFor(name), driver: '', options: {}, labels: {} });
+    else print(`${name} is not backed up: there is no such folder or file on the host`);
+  }
+  return items;
 }
 
 /** An estimate from the last backup if there is one, else the uncompressed size. */
-async function spaceNeeded(docker: Docker, stack: Stack, volumes: VolumeInfo[]): Promise<number> {
+async function spaceNeeded(docker: Docker, stack: Stack, items: Item[]): Promise<number> {
   const last = (await repo.listBackups(stack.id)).find((b) => b.status === 'success');
   const before = new Map(last?.volumes.map((v) => [v.name, v.bytes]));
-  const unknown = volumes.some((v) => !before.has(v.Name));
+  const unknown = items.some((v) => v.kind === 'volume' && !before.has(v.name));
   const df = unknown ? ((await docker.df()) as { Volumes?: { Name: string; UsageData?: { Size?: number } }[] }) : {};
   const sizes = new Map((df.Volumes ?? []).map((v) => [v.Name, Math.max(0, v.UsageData?.Size ?? 0)]));
-  return volumes.reduce(
-    (sum, v) => sum + (before.get(v.Name) ?? 0) * 1.2 + (before.has(v.Name) ? 0 : (sizes.get(v.Name) ?? 0)),
-    0
-  );
+  // How much a folder holds is not known the first time; writing stops before the disk is full.
+  return items.reduce((sum, v) => sum + (before.has(v.name) ? before.get(v.name)! * 1.2 : (sizes.get(v.name) ?? 0)), 0);
 }
 
 async function unpause(docker: Docker, ids: string[]): Promise<string[]> {
@@ -92,7 +126,7 @@ async function unpause(docker: Docker, ids: string[]): Promise<string[]> {
 }
 
 /**
- * Backs up a stack's volumes. Returns null if there are none to back up; throws (after cleaning up) if any of
+ * Backs up a stack's volumes and host folders. Returns null if there are none to back up; throws (after cleaning up) if any of
  * them could not be: a backup is complete or it is not one.
  */
 export async function backupStack(
@@ -113,7 +147,19 @@ export async function backupStack(
     if (reason) print(`${v.Name} is not backed up: it ${reason}`);
     return !reason;
   });
-  if (volumes.length === 0) return null;
+  await ensureHelperImage(docker); // before anything is paused: it may have to be downloaded
+  const items: Item[] = [
+    ...volumes.map((v) => ({
+      kind: 'volume' as const,
+      name: v.Name,
+      file: `${v.Name}.tar.gz`,
+      driver: v.Driver,
+      options: v.Options ?? {},
+      labels: v.Labels ?? {}
+    })),
+    ...(await folderItems(docker, stack, print))
+  ];
+  if (items.length === 0) return null;
 
   const folder = folderFor(stack.environment_id, stack.name, kind);
   const backup = await repo.createBackup({ stackId, kind, folder, versionId });
@@ -121,30 +167,25 @@ export async function backupStack(
   let paused: string[] = [];
   try {
     await createFolder(folder);
-    await assertSpace(folder, await spaceNeeded(docker, stack, volumes));
-    await ensureHelperImage(docker); // before anything is paused: it may have to be downloaded
+    await assertSpace(folder, await spaceNeeded(docker, stack, items));
 
     try {
       if (stack.backup_pause)
-        paused = await pauseWriters(docker, stack, volumes, backup.id, print, driver.isOwnContainer.bind(driver));
-      for (const v of volumes) {
-        print(` Volume ${v.Name} Backing up`);
-        const { tar, removed } = await exportVolume(docker, v.Name);
+        paused = await pauseWriters(docker, stack, items, backup.id, print, driver.isOwnContainer.bind(driver));
+      for (const item of items) {
+        const label = `${TITLE[item.kind]} ${item.name}`;
+        print(` ${label} Backing up`);
+        const { tar, removed } =
+          item.kind === 'volume'
+            ? await exportVolume(docker, item.name)
+            : await exportHostPath(docker, item.name, item.kind);
         try {
-          const file = `${v.Name}.tar.gz`;
-          const bytes = await writeArchive(folder, file, tar);
-          done.push({
-            name: v.Name,
-            file,
-            bytes,
-            driver: v.Driver,
-            options: v.Options ?? {},
-            labels: v.Labels ?? {}
-          });
-          print(` Volume ${v.Name} Backed up ${mb(bytes)}`);
+          const bytes = await writeArchive(folder, item.file, tar);
+          done.push({ ...item, bytes });
+          print(` ${label} Backed up ${mb(bytes)}`);
         } catch (err) {
-          print(` Volume ${v.Name} Error ${errorMessage(err)}`);
-          throw new Error(`${v.Name}: ${errorMessage(err)}`);
+          print(` ${label} Error ${errorMessage(err)}`);
+          throw new Error(`${item.name}: ${errorMessage(err)}`);
         } finally {
           tar.destroy();
           await removed;
@@ -160,6 +201,13 @@ export async function backupStack(
     await repo.finishBackup(backup.id, { status: 'failed', error: errorMessage(err) }).catch(() => {});
     throw err;
   }
+  if (stack.backup_offsite) {
+    const names = await copyOffsite(folder).catch((err: unknown) => {
+      print(`The backup could not be queued for copying: ${errorMessage(err)}`);
+      return [];
+    });
+    if (names.length) print(`Copying it to ${names.join(', ')} in the background`);
+  }
   await dropOldBackups(stack, protect).catch((err: unknown) =>
     print(`Could not delete old backups: ${errorMessage(err)}`)
   );
@@ -169,7 +217,7 @@ export async function backupStack(
 async function pauseWriters(
   docker: Docker,
   stack: Stack,
-  volumes: VolumeInfo[],
+  items: Item[],
   backupId: number,
   print: Print,
   isOwn: (id: string) => boolean
@@ -182,7 +230,7 @@ async function pauseWriters(
     print('This stack runs Docker Web UI itself: backed up without pausing its containers');
     return [];
   }
-  const writers = containers.filter((c) => volumes.some((v) => usesVolume(c, v.Name)));
+  const writers = containers.filter((c) => items.some((item) => uses(c, item)));
   // Written down first: if the app is cut off now, its next start resumes them.
   await repo.setPaused(
     backupId,
@@ -229,35 +277,47 @@ async function dropOldBackups(stack: Stack, protect?: number): Promise<void> {
 
 export async function deleteBackup(backup: repo.Backup): Promise<void> {
   await removeFolder(backup.folder);
+  await dropOffsite(backup.folder);
   await repo.deleteBackupRow(backup.id);
 }
 
 /**
- * Puts volumes back exactly as they were: each is deleted and created anew, so nothing written since is left.
+ * Puts volumes and folders back exactly as they were: volumes are deleted and created anew, folders emptied first, so
+ * nothing written since is left.
  * The stack must be down (no containers): checked before the first volume is touched.
  */
 export async function restoreVolumes(stack: Stack, backup: repo.Backup, print: Print): Promise<void> {
   const driver = driverForStack(stack);
   const docker = driver.docker();
   await ensureHelperImage(docker);
-  for (const v of backup.volumes) await releaseExplorer(driver, v.name);
+  const isVolume = (v: repo.BackupVolume) => !v.kind || v.kind === 'volume';
+  if (!backup.volumes.every(isVolume)) await assertCanEmptyFolders(docker);
+  for (const v of backup.volumes.filter(isVolume)) await releaseExplorer(driver, v.name);
+  // A volume cannot be replaced while any container has it; a folder only must not be in use.
   const users = (await docker.listContainers({ all: true })).filter((c) =>
-    backup.volumes.some((v) => usesVolume(c, v.name))
+    backup.volumes.some((v) => uses(c, v) && (isVolume(v) || ACTIVE_STATES.includes(c.State)))
   );
   if (users.length) throw new Error(`still used by ${users.map(containerLabel).join(', ')}`);
 
   for (const v of backup.volumes) {
-    print(` Volume ${v.name} Restoring`);
+    const label = `${TITLE[v.kind ?? 'volume']} ${v.name}`;
+    print(` ${label} Restoring`);
     try {
+      if (v.kind === 'folder' || v.kind === 'file') {
+        const owners = await importHostPath(docker, v.name, v.kind, () => readArchive(backup.folder, v.file));
+        print(` ${label} Restored`);
+        if (!owners) print(`Note: this host does not let the owner of some files or links in ${v.name} be set`);
+        continue;
+      }
       const volume = docker.getVolume(v.name);
       await volume.remove().catch((err: { statusCode?: number }) => {
         if (err.statusCode !== 404) throw err;
       });
       await docker.createVolume({ Name: v.name, Driver: v.driver, DriverOpts: v.options, Labels: v.labels });
-      await importVolume(docker, v.name, readArchive(backup.folder, v.file));
-      print(` Volume ${v.name} Restored`);
+      await importVolume(docker, v.name, readArchive(backup.folder, v.file), true);
+      print(` ${label} Restored`);
     } catch (err) {
-      print(` Volume ${v.name} Error ${errorMessage(err)}`);
+      print(` ${label} Error ${errorMessage(err)}`);
       throw new Error(`${v.name}: ${errorMessage(err)}`);
     }
   }

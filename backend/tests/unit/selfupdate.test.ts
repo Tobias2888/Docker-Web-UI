@@ -6,6 +6,8 @@ vi.mock('../../src/dockerclient/client', () => ({
   registryAuthFor: vi.fn(async () => null)
 }));
 
+vi.mock('../../src/backups/app', () => ({ backupBeforeUpdate: vi.fn(async () => {}) }));
+
 import {
   HELPER_SCRIPT,
   helperOptions,
@@ -14,6 +16,7 @@ import {
   type OwnContainer
 } from '../../src/selfupdate';
 import { pullImage } from '../../src/dockerclient/client';
+import { backupBeforeUpdate } from '../../src/backups/app';
 
 const composeLabels = {
   'com.docker.compose.project': 'dwui',
@@ -101,6 +104,7 @@ describe('startSelfUpdate', () => {
   beforeEach(() => {
     vi.spyOn(os, 'hostname').mockReturnValue('abc123def456');
     vi.mocked(pullImage).mockReset().mockResolvedValue(undefined);
+    vi.mocked(backupBeforeUpdate).mockClear();
     vi.resetModules();
   });
 
@@ -146,6 +150,16 @@ describe('startSelfUpdate', () => {
     expect(await start(docker)).toMatchObject({ started: false, upToDate: true, services: [] });
     expect(vi.mocked(pullImage).mock.calls.map((c) => c[1])).toEqual([own().image, DB_IMAGE]);
     expect(docker.createContainer).not.toHaveBeenCalled();
+    expect(backupBeforeUpdate).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing when the backup before the update fails', async () => {
+    const { docker } = fakeDocker({ app: 'sha256:new', db: 'sha256:new' });
+    vi.mocked(backupBeforeUpdate).mockRejectedValueOnce(new Error('disk full'));
+    await expect(start(docker)).rejects.toThrow('disk full');
+    expect(docker.createContainer).not.toHaveBeenCalled();
+    // And another try is possible right away.
+    expect(await start(docker)).toMatchObject({ started: true });
   });
 
   it('recreates only the app when only its image changed, and refuses a second update meanwhile', async () => {

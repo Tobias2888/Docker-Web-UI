@@ -109,8 +109,8 @@ export function SelfUpdateCard() {
       message: (
         <>
           The newest images of the app and the other services in its stack, such as the database, are pulled, and the
-          containers with a new image are recreated. Data in volumes is kept. The UI is unavailable for about a minute,
-          and running deploys and terminals are cut off.
+          containers with a new image are recreated. The database is backed up first (see Admin → Backups) and its
+          volume is kept. The UI is unavailable for about a minute, and running deploys and terminals are cut off.
         </>
       ),
       confirmLabel: 'Update',

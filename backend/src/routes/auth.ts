@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { badRequest, conflict, invalidInput, tooMany, unauthorized, unprocessable } from '../lib/errors';
+import { badRequest, conflict, invalidInput, notFound, tooMany, unauthorized, unprocessable } from '../lib/errors';
 import { hashPassword, verifyPassword, hashToken, randomToken } from '../lib/crypto';
 import { TtlStore } from '../lib/ttlStore';
 import * as usersRepo from '../db/repos/users';
@@ -151,6 +151,40 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     return { user: u, stacks, ui: { publicHost: config.publicHost } };
+  });
+
+  /** Where the user is signed in. */
+  app.get('/api/auth/sessions', async (req) => {
+    const u = requireUser(req);
+    const sessions = await sessionsRepo.listSessionsForUser(u.id);
+    return {
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        current: s.id === req.authSessionId,
+        ip: s.ip,
+        userAgent: s.user_agent,
+        createdAt: s.created_at,
+        lastSeenAt: s.last_seen_at,
+        visitedAt: s.visited_at
+      }))
+    };
+  });
+
+  app.delete('/api/auth/sessions/:id', async (req) => {
+    const u = requireUser(req);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    if (id === req.authSessionId) throw badRequest('This is the session you are using: sign out instead');
+    if (!(await sessionsRepo.deleteSessionOfUser(u.id, id))) throw notFound('This session has already ended');
+    await auditUser(req, u, { action: 'auth.session.revoke', detail: { sessions: 1 } });
+    return { ok: true };
+  });
+
+  /** Signs out everywhere but here. */
+  app.post('/api/auth/sessions/revoke-others', async (req) => {
+    const u = requireUser(req);
+    const ended = await sessionsRepo.deleteSessionsForUser(u.id, req.authSessionId);
+    if (ended) await auditUser(req, u, { action: 'auth.session.revoke', detail: { sessions: ended } });
+    return { ended };
   });
 
   /** Users edit their own name, email and password. Changing email or password needs the current password. */

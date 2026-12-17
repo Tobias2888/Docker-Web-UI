@@ -33,6 +33,10 @@ export interface Stack {
   backup_keep_updates: number;
   /** Volumes left out. */
   backup_exclude: string[];
+  /** Host folders outside the stack's own one that are backed up too. */
+  backup_include: string[];
+  /** Backups are also copied to the storage locations. */
+  backup_offsite: boolean;
   last_deploy_status: DeployStatus | null;
   last_deploy_error: string | null;
   last_deployed_at: Date | null;
@@ -130,6 +134,8 @@ type StackPatch = Partial<
     | 'backup_keep'
     | 'backup_keep_updates'
     | 'backup_exclude'
+    | 'backup_include'
+    | 'backup_offsite'
     | 'last_deploy_status'
     | 'last_deploy_error'
     | 'last_deployed_at'
@@ -154,6 +160,8 @@ export async function updateStack(id: number, patch: StackPatch): Promise<Stack>
     backup_keep: patch.backup_keep,
     backup_keep_updates: patch.backup_keep_updates,
     backup_exclude: patch.backup_exclude,
+    backup_include: patch.backup_include,
+    backup_offsite: patch.backup_offsite,
     last_deploy_status: patch.last_deploy_status,
     last_deploy_error: patch.last_deploy_error,
     last_deployed_at: patch.last_deployed_at

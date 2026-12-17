@@ -70,6 +70,17 @@ export async function validateStackYaml(
  */
 export async function validateResolved(stack: Stack, withEnvFile: boolean): Promise<void> {
   if (stack.trusted) return;
+  const resolved = await resolvedConfig(stack, withEnvFile);
+  const { issues } = validateManifest(resolved, { ...(await policyContextFor(stack)), resolved: true });
+  if (issues.length)
+    throw badRequest(
+      `refused by the safe-compose policy:\n${manifestIssuesToMessage(issues).slice(0, 4000)}`,
+      'SAFE_COMPOSE_VIOLATION'
+    );
+}
+
+/** The stack's compose file as compose resolves it, as JSON. Relative paths stay relative. */
+export async function resolvedConfig(stack: Pick<Stack, 'name' | 'environment_id'>, withEnvFile: boolean) {
   const child = driverForStack(stack).runCompose(stack.name, { action: 'config', withEnvFile });
   let stdout = '';
   let stderr = '';
@@ -80,12 +91,7 @@ export async function validateResolved(stack: Stack, withEnvFile: boolean): Prom
     child.on('error', reject);
   });
   if (code !== 0) throw badRequest(`compose cannot read the file: ${stderr.trim().slice(0, 4000)}`);
-  const { issues } = validateManifest(stdout, { ...(await policyContextFor(stack)), resolved: true });
-  if (issues.length)
-    throw badRequest(
-      `refused by the safe-compose policy:\n${manifestIssuesToMessage(issues).slice(0, 4000)}`,
-      'SAFE_COMPOSE_VIOLATION'
-    );
+  return stdout;
 }
 
 export async function syncDockerConfig(): Promise<void> {

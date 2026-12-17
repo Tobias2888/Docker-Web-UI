@@ -1,3 +1,4 @@
+import { closeSockets } from '../../streaming/sockets';
 import { query, queryOne } from '../pool';
 
 export interface Session {
@@ -8,6 +9,8 @@ export interface Session {
   user_agent: string | null;
   created_at: Date;
   last_seen_at: Date;
+  /** Start of the latest visit: the first use after a break of VISIT_GAP_MINUTES. */
+  visited_at: Date;
   expires_at: Date;
   idle_expires_at: Date;
 }
@@ -32,10 +35,16 @@ export async function findByTokenHash(tokenHash: string): Promise<Session | null
   return queryOne<Session>('SELECT * FROM sessions WHERE token_hash = $1', [tokenHash]);
 }
 
+/** Unused for this long, the next use counts as coming back. */
+const VISIT_GAP_MINUTES = 30;
+
 export async function touchSession(id: number, idleHours: number, ip: string | null): Promise<void> {
+  // On the right of SET, last_seen_at is still the value from before.
   await query(
-    `UPDATE sessions SET last_seen_at = now(), idle_expires_at = now() + ($2 || ' hours')::interval, ip = COALESCE($3, ip) WHERE id = $1`,
-    [id, idleHours, ip]
+    `UPDATE sessions SET last_seen_at = now(), idle_expires_at = now() + ($2 || ' hours')::interval, ip = COALESCE($3, ip),
+       visited_at = CASE WHEN last_seen_at < now() - ($4 || ' minutes')::interval THEN now() ELSE visited_at END
+     WHERE id = $1`,
+    [id, idleHours, ip, VISIT_GAP_MINUTES]
   );
 }
 
@@ -43,11 +52,33 @@ export async function deleteSession(id: number): Promise<void> {
   await query('DELETE FROM sessions WHERE id = $1', [id]);
 }
 
-/** Signs a user out everywhere, optionally keeping one session (the one making the change). */
-export async function deleteSessionsForUser(userId: number, exceptSessionId?: number): Promise<void> {
-  if (exceptSessionId !== undefined)
-    await query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [userId, exceptSessionId]);
-  else await query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+/** The user's sessions that have not expired, the last used one first. */
+export async function listSessionsForUser(userId: number): Promise<Session[]> {
+  return query<Session>(
+    `SELECT * FROM sessions WHERE user_id = $1 AND expires_at > now() AND idle_expires_at > now()
+     ORDER BY last_seen_at DESC`,
+    [userId]
+  );
+}
+
+/** Ends one session of this user; false if there is no such session. */
+export async function deleteSessionOfUser(userId: number, id: number): Promise<boolean> {
+  const rows = await query<{ id: number }>('DELETE FROM sessions WHERE user_id = $1 AND id = $2 RETURNING id', [
+    userId,
+    id
+  ]);
+  closeSockets(rows.map((r) => r.id));
+  return rows.length > 0;
+}
+
+/** Signs a user out everywhere, optionally keeping one session (the one making the change). Returns how many. */
+export async function deleteSessionsForUser(userId: number, exceptSessionId?: number): Promise<number> {
+  const rows = await query<{ id: number }>(
+    'DELETE FROM sessions WHERE user_id = $1 AND id IS DISTINCT FROM $2 RETURNING id',
+    [userId, exceptSessionId ?? null]
+  );
+  closeSockets(rows.map((r) => r.id));
+  return rows.length;
 }
 
 export async function deleteSessionByTokenHash(tokenHash: string): Promise<void> {

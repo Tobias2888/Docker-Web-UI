@@ -6,7 +6,6 @@
  * changed are recreated. If the helper fails while this app still runs, its output is kept as `lastError`; helpers that
  * have exited are removed when the (new) app starts.
  */
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Docker from 'dockerode';
@@ -17,6 +16,8 @@ import { pullImage, registryAuthFor } from './dockerclient/client';
 import { updateReport, type ContainerUpdate, type UpdateStatus } from './updates/checker';
 import { badRequest, conflict } from './lib/errors';
 import { audit } from './audit';
+import { appVersion } from './version';
+import { backupBeforeUpdate } from './backups/app';
 
 export const SELF_UPDATE_LABEL = 'dwui.self-update';
 const PROJECT_LABEL = 'com.docker.compose.project';
@@ -27,19 +28,6 @@ const CONFIG_LABEL = 'com.docker.compose.project.config_files';
 const UPDATE_LOCK_MS = 5 * 60_000;
 const ONEOFF_LABEL = 'com.docker.compose.oneoff';
 const HOST_COMMAND = 'docker compose pull && docker compose up -d';
-
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    return pkg.version ?? 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
-
-export const appVersion = readVersion();
 
 export interface SelfInfo {
   version: string;
@@ -277,6 +265,8 @@ export async function startSelfUpdate(docker: Docker = getDriver(LOCAL_ENV_ID).d
       updatingSince = 0;
       return { started: false, upToDate: skipped.length === 0, image: own.image, services, skipped };
     }
+    // The last step that can fail without having changed anything.
+    await backupBeforeUpdate();
     lastError = null;
     const helper = await docker.createContainer(helperOptions(own, services));
     await helper.start();

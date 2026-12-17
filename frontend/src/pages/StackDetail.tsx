@@ -22,19 +22,7 @@ import {
   envUrl
 } from '../api';
 import { usePermissions } from '../auth';
-import {
-  Badge,
-  Button,
-  Card,
-  JobStatusPill,
-  MiniBtn,
-  PageHeader,
-  Select,
-  Spinner,
-  Textarea,
-  toast,
-  stateTone
-} from '../ui';
+import { Badge, Button, Card, JobStatusPill, MiniBtn, PageHeader, Select, Spinner, toast, stateTone } from '../ui';
 import {
   containerKey,
   containerOp,
@@ -45,6 +33,8 @@ import {
   useOps,
   useRefreshWhileRunning
 } from '../ops';
+import { CodeEditor, ReviewChanges } from '../codeEditor';
+import { useEvents } from '../ws';
 import { applyPullLine, isPullLine, NO_PULL } from '../pullProgress';
 import { DeployOutput, type DeployResult } from '../deployOutput';
 import type {
@@ -92,6 +82,11 @@ export default function StackDetail() {
   const [grantUserId, setGrantUserId] = useState('');
   const [grantLevel, setGrantLevel] = useState<GrantLevel>('view');
   const deployStream = useRef<EventSource | null>(null);
+  /** A job was asked for here and has not started yet. */
+  const starting = useRef(false);
+  /** The stack this page shows; null once it is left. */
+  const shown = useRef<string | null>(null);
+  const [review, setReview] = useState<'look' | 'deploy' | null>(null);
   // The tab lives in the URL (?tab=config), so reload and back/forward keep it.
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = (searchParams.get('tab') as Tab | null) ?? 'overview';
@@ -122,7 +117,15 @@ export default function StackDetail() {
 
   async function loadContainers() {
     try {
-      setContainers((await api.get<{ containers: StackContainer[] }>(`/api/stacks/${name}/status`)).containers);
+      const r = await api.get<{
+        containers: StackContainer[];
+        deploying: boolean;
+        job: StackJob | null;
+        pullAll: boolean;
+      }>(`/api/stacks/${name}/status`);
+      if (shown.current !== name) return;
+      setContainers(r.containers);
+      if (r.deploying) joinJob(r.job ?? 'up', r.pullAll);
     } catch {
       // keep the previous list; the next poll retries
     }
@@ -138,27 +141,18 @@ export default function StackDetail() {
   }
 
   useEffect(() => {
+    shown.current = name;
     setFlagEdits({});
     loadStack().catch((e: unknown) => toast(errorMessage(e), 'error'));
     void loadJobs();
     void loadContainers();
     void loadGrants();
-    // A deploy that is already running (page reloaded, or started elsewhere): show its output and pull progress.
-    let left = false;
-    api
-      .get<{ deploying: boolean; job: StackJob | null }>(`/api/stacks/${name}/status`)
-      .then((r) => {
-        if (!r.deploying || left || deployStream.current) return;
-        setJobKind(r.job ?? 'up');
-        followDeploy();
-      })
-      .catch(() => {});
     const t = setInterval(() => {
       void loadJobs();
       void loadContainers();
     }, 15000);
     return () => {
-      left = true;
+      shown.current = null;
       clearInterval(t);
       deployStream.current?.close();
       deployStream.current = null;
@@ -216,11 +210,16 @@ export default function StackDetail() {
     setTab('overview');
     setJobKind(action);
     openDeployOutput();
+    starting.current = true;
     void ops.run(
       stackDeployOp(name, action, {
         ...opts,
-        onJobStarted: followDeploy,
+        onJobStarted: () => {
+          starting.current = false;
+          followDeploy();
+        },
         onSettled: () => {
+          starting.current = false;
           // Refused before it started: there will be no output.
           if (!deployStream.current) setDeployResult((prev) => (prev === 'running' ? 'lost' : prev));
           void updates.reload();
@@ -232,6 +231,21 @@ export default function StackDetail() {
     );
   }
 
+  /**
+   * Follows a job that was not started on this page: by someone else, a schedule, a webhook, the API or an AI agent,
+   * or before the page was reloaded.
+   */
+  function joinJob(job: StackJob, pullAll: boolean) {
+    if (deployStream.current || starting.current) return;
+    setJobKind(job);
+    followDeploy();
+    // Progress bar and locked buttons; does nothing if this page has them already.
+    void ops.run(stackDeployOp(name, job, { pullAll: pullAll && job === 'up', resumed: true }));
+  }
+  useEvents((msg) => {
+    if (msg.type === 'stack.job' && msg.data.project === name) joinJob(msg.data.action, msg.data.pullAll);
+  });
+
   function followDeploy() {
     deployStream.current?.close();
     // The stream starts with everything logged so far.
@@ -242,6 +256,7 @@ export default function StackDetail() {
       es.close();
       setDeployResult(result);
       deployStream.current = null;
+      void updates.reload();
       void loadJobs();
       void loadContainers();
       loadStack({ keepEdits: true }).catch(() => {});
@@ -583,45 +598,59 @@ export default function StackDetail() {
           {stack.files_dir && <FilesDir dir={stack.files_dir} />}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
             <Card title="Compose manifest" className="xl:col-span-2">
-              <Textarea
-                rows={26}
+              <CodeEditor
                 value={yaml}
-                onChange={(e) => {
-                  setYaml(e.target.value);
+                onChange={(v) => {
+                  setYaml(v);
                   setDirty(true);
                 }}
-                spellCheck={false}
-                className="font-mono text-xs"
+                language="yaml"
+                label="Compose file"
+                className="h-[60dvh] min-h-72"
               />
             </Card>
             <Card title="Environment (.env)">
-              <Textarea
-                rows={26}
+              <CodeEditor
                 value={env}
-                onChange={(e) => {
-                  setEnv(e.target.value);
+                onChange={(v) => {
+                  setEnv(v);
                   setDirty(true);
                 }}
-                spellCheck={false}
-                className="font-mono text-xs"
-                placeholder="KEY=value lines (secrets encrypted at rest)"
+                language="env"
+                label=".env"
+                hint="KEY=value lines (secrets encrypted at rest)"
+                className="h-[40dvh] min-h-48 xl:h-[60dvh]"
               />
             </Card>
           </div>
           <StackBandwidthCard state={bandwidth} canManage={canManage} />
-          <div className="sticky bottom-0 flex items-center justify-end gap-3 rounded-lg border border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
+          <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 rounded-lg border border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur sm:gap-3 sm:px-4">
             <span className={`mr-auto text-xs ${configDirty ? 'text-amber-300' : 'text-slate-500'}`}>
               {configDirty ? 'Unsaved changes' : 'All changes saved'}
             </span>
+            {dirty && (
+              <Button variant="ghost" onClick={() => setReview('look')}>
+                Changes
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => void saveManifest()} loading={saving} disabled={!configDirty}>
               Save
             </Button>
             {canDeploy && (
-              <Button onClick={() => void saveAndDeploy()} disabled={saving || acting}>
+              <Button onClick={() => setReview('deploy')} disabled={saving || acting || !yaml.trim()}>
                 Save & deploy
               </Button>
             )}
           </div>
+          {review && (
+            <ReviewChanges
+              stack={name}
+              saved={{ manifest: stack.manifest ?? '', env: stack.env ?? '' }}
+              edited={{ manifest: yaml, env }}
+              onClose={() => setReview(null)}
+              onConfirm={review === 'deploy' ? () => void saveAndDeploy() : undefined}
+            />
+          )}
         </>
       )}
 
