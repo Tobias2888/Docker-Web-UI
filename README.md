@@ -29,9 +29,10 @@ newest of a series), if you would rather pin one.
    Signing in over plain HTTP from another machine needs `COOKIE_SECURE=false` (see `.env`).
 
 Update later from the UI as an admin (**Admin → Updates → Update Docker Web UI**), or on the host with
-`docker compose pull && docker compose up -d`. The in-app update pulls the new image and starts a short-lived
-helper container that runs `docker compose up -d --no-deps app` with your compose files, so the database keeps
-running; the page reloads by itself once the new version is up.
+`docker compose pull && docker compose up -d`. The in-app update pulls the images of all running services in the
+stack (the app and its database) and starts a short-lived helper container that runs `docker compose up -d --no-deps`
+with your compose files for the services whose image changed; the others keep running. The page reloads by itself once
+the update is done.
 
 <details>
 <summary><code>docker-compose.yml</code></summary>

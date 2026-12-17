@@ -28,7 +28,12 @@ export default async function selfUpdateRoutes(app: FastifyInstance): Promise<vo
         action: 'system.self_update',
         resource: 'system',
         resourceId: result.image,
-        detail: { started: result.started, upToDate: result.upToDate }
+        detail: {
+          started: result.started,
+          upToDate: result.upToDate,
+          services: result.services,
+          skipped: result.skipped
+        }
       });
       return result;
     } catch (err) {

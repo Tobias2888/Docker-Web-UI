@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, errorMessage } from './api';
+import { api, ApiError, errorMessage } from './api';
 import { confirmDialog } from './confirm';
 import { Badge, Button, Card, Spinner, toast } from './ui';
+import { versionChange, type ContainerUpdate } from './updates';
 
 /** Docker Web UI's own version and updating it (see the server's selfupdate.ts). */
 
@@ -15,11 +16,20 @@ export interface SelfInfo {
   configFiles: string[];
   updateStatus: 'up_to_date' | 'update_available' | 'unknown';
   updateReason?: string;
+  /** The app and the other running services of its project (the database), updated together. */
+  services: ContainerUpdate[];
   supported: boolean;
   reason?: string;
   hostCommand: string;
   updating: boolean;
   lastError: string | null;
+}
+
+interface SelfUpdateResult {
+  started: boolean;
+  upToDate: boolean;
+  services: string[];
+  skipped: Array<{ service: string; image: string; error: string }>;
 }
 
 const POLL_MS = 2000;
@@ -44,8 +54,9 @@ export function useSelfInfo(enabled: boolean) {
 }
 
 /**
- * Waits for the new container: the server goes away while compose replaces it and comes back with another
- * container id. Resolves 'done', 'failed' (the old app kept running and the helper reported an error) or 'timeout'.
+ * Waits for the update to finish: either the app comes back with another container id, or (when only other
+ * services such as the database had a new image) the same app reports that the helper is done.
+ * Resolves 'done', 'failed' (the old app kept running and the helper reported an error) or 'timeout'.
  */
 async function waitForNewVersion(oldContainerId: string | null): Promise<'done' | 'failed' | 'timeout'> {
   const start = Date.now();
@@ -58,11 +69,12 @@ async function waitForNewVersion(oldContainerId: string | null): Promise<'done' 
         wentAway = true;
         continue;
       }
-      const self = await api.get<SelfInfo>('/api/self').catch(() => null);
-      if (self && self.containerId !== oldContainerId) return 'done';
-      if (wentAway && !self) return 'done';
-      if (self && !self.updating && self.lastError) return 'failed';
-    } catch {
+      const self = await api.get<SelfInfo>('/api/self');
+      if (self.containerId !== oldContainerId) return 'done';
+      if (!self.updating) return self.lastError ? 'failed' : 'done';
+    } catch (e) {
+      // Back, but refusing this request (signed out, say): reloading sorts it out. A 5xx is the database restarting.
+      if (wentAway && e instanceof ApiError && e.status < 500) return 'done';
       wentAway = true;
     }
   }
@@ -80,7 +92,7 @@ export function SelfUpdateCard() {
       const next = await api.post<SelfInfo>('/api/self/check');
       setInfo(next);
       toast(
-        next.updateStatus === 'update_available' ? 'A new version is available' : 'Docker Web UI is up to date',
+        next.updateStatus === 'update_available' ? 'An update is available' : 'Docker Web UI is up to date',
         'success'
       );
     } catch (e) {
@@ -96,9 +108,9 @@ export function SelfUpdateCard() {
       title: 'Update Docker Web UI?',
       message: (
         <>
-          The newest <span className="font-mono">{info.image}</span> is pulled and the app container is recreated with
-          it. The database keeps running. The UI is unavailable for about a minute, and running deploys and terminals
-          are cut off.
+          The newest images of the app and the other services in its stack, such as the database, are pulled, and the
+          containers with a new image are recreated. Data in volumes is kept. The UI is unavailable for about a minute,
+          and running deploys and terminals are cut off.
         </>
       ),
       confirmLabel: 'Update',
@@ -107,9 +119,10 @@ export function SelfUpdateCard() {
     if (!ok) return;
     setPhase('pulling');
     try {
-      const r = await api.post<{ started: boolean; upToDate: boolean }>('/api/self/update');
-      if (r.upToDate) {
-        toast('Already running the newest image', 'success');
+      const r = await api.post<SelfUpdateResult>('/api/self/update');
+      for (const s of r.skipped) toast(`Could not pull ${s.image} for ${s.service}: ${s.error}`, 'error');
+      if (!r.started) {
+        if (r.upToDate) toast('Already running the newest images', 'success');
         setPhase('idle');
         void reload();
         return;
@@ -124,7 +137,7 @@ export function SelfUpdateCard() {
       await reload();
       toast(
         outcome === 'failed'
-          ? 'The update failed; Docker Web UI is still running the old version'
+          ? 'The update failed; see the error on this page'
           : `Docker Web UI did not come back in time. Check it on the host: ${info.hostCommand}`,
         'error'
       );
@@ -168,6 +181,30 @@ export function SelfUpdateCard() {
               )}
             </dd>
           </dl>
+
+          {info.services.length > 1 && (
+            <ul className="divide-y divide-slate-800 rounded-md border border-slate-800 text-sm">
+              {info.services.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-slate-200">{s.service ?? s.name}</div>
+                    <div className="break-all font-mono text-xs text-slate-500">{s.image}</div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    {s.status === 'update_available' ? (
+                      <Badge tone="cyan">{versionChange(s)}</Badge>
+                    ) : s.status === 'up_to_date' ? (
+                      <Badge tone="green">up to date</Badge>
+                    ) : (
+                      <span className="text-xs text-slate-400" title={s.reason}>
+                        unknown
+                      </span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
 
           {info.lastError && (
             <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
