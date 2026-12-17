@@ -4,7 +4,8 @@ import { auditUser } from '../audit';
 import { requireAdmin, requireStackLevel, requireUser } from '../auth/guard';
 import type { PublicUser } from '../db/repos/users';
 import { deleteBackup, backupVolumeChoice } from '../backups/run';
-import { readArchive, resolveInside } from '../backups/storage';
+import { copiesBelow, listTargets, type CopyInfo } from '../db/repos/backupTargets';
+import { assertArchives, readArchive, resolveInside, stackFolder } from '../backups/storage';
 import {
   backupOfVersion,
   getActiveJob,
@@ -29,7 +30,11 @@ const settingsSchema = z.object({
   pause: z.boolean(),
   keep: z.number().int().min(1).max(365),
   keepUpdates: z.number().int().min(1).max(100),
-  exclude: z.array(z.string().max(255)).max(200)
+  exclude: z.array(z.string().max(4096)).max(200),
+  /** Host folders outside the stack's own one. */
+  include: z.array(z.string().startsWith('/').max(4096)).max(200).default([]),
+  /** Also copy them to the storage locations. */
+  offsite: z.boolean().default(true)
 });
 const rollbackSchema = z.object({
   versionId: z.number().int().positive(),
@@ -53,7 +58,7 @@ const actorOf = (req: FastifyRequest, user: PublicUser): JobActor => ({
   ip: req.ip
 });
 
-const publicBackup = (b: Backup) => ({
+const publicBackup = (b: Backup, copies: CopyInfo[]) => ({
   id: b.id,
   kind: b.kind,
   status: b.status,
@@ -61,15 +66,19 @@ const publicBackup = (b: Backup) => ({
   started_at: b.started_at,
   finished_at: b.finished_at,
   version_id: b.version_id,
-  volumes: b.volumes.map((v) => ({ name: v.name, bytes: v.bytes }))
+  volumes: b.volumes.map((v) => ({ name: v.name, kind: v.kind ?? 'volume', file: v.file, bytes: v.bytes })),
+  /** Where else it is, or is on its way to. */
+  copies: copies.filter((c) => c.folder === b.folder).map(({ target, status, error }) => ({ target, status, error }))
 });
 
 export default async function backupRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stacks/:name/backups', async (req) => {
     const { stack, level } = await stackAccess(req, 'view');
-    const [backups, versions, volumes] = await Promise.all([
+    const [backups, versions, copies, targets, volumes] = await Promise.all([
       listBackups(stack.id),
       listVersions(stack.id),
+      copiesBelow(`${stackFolder(stack.environment_id, stack.name)}/`),
+      listTargets(),
       // Null while the server cannot be reached: the backups themselves are kept here.
       backupVolumeChoice(stack).catch(() => null)
     ]);
@@ -81,12 +90,16 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
         pause: stack.backup_pause,
         keep: stack.backup_keep,
         keepUpdates: stack.backup_keep_updates,
-        exclude: stack.backup_exclude
+        exclude: stack.backup_exclude,
+        include: stack.backup_include,
+        offsite: stack.backup_offsite
       },
       nextRun: stack.backup_cron ? (nextRuns(stack.backup_cron, stack.backup_timezone)[0] ?? null) : null,
       volumes,
       folder: level === 'manage' ? resolveInside(String(stack.environment_id), stack.name) : null,
-      backups: backups.map(publicBackup),
+      /** Names of the storage locations in use. */
+      targets: targets.filter((t) => t.enabled).map((t) => t.name),
+      backups: backups.map((b) => publicBackup(b, copies)),
       versions: versions.map((v, i) => ({
         id: v.id,
         current: i === 0,
@@ -114,15 +127,17 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
       backup_pause: s.pause,
       backup_keep: s.keep,
       backup_keep_updates: s.keepUpdates,
-      backup_exclude: s.exclude
+      backup_exclude: s.exclude,
+      backup_include: s.include,
+      backup_offsite: s.offsite
     });
     await refreshSchedules();
-    const { exclude, ...detail } = s;
+    const { exclude, include, ...detail } = s;
     await auditUser(req, admin, {
       action: 'stack.backup.settings',
       resource: 'stack',
       resourceId: name,
-      detail: { ...detail, excluded: exclude.length }
+      detail: { ...detail, excluded: exclude.length, folders: include }
     });
     return { ok: true };
   });
@@ -159,19 +174,20 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
     const { user, name, stack } = await stackAccess(req, 'manage');
     const { id, volume } = idParams.extend({ volume: z.string().max(255) }).parse(req.params);
     const backup = await getBackup(stack.id, id);
-    const file = backup.volumes.find((v) => v.name === volume);
+    const file = backup.volumes.find((v) => v.file === volume || v.name === volume);
     if (!file) throw notFound('This backup has no such volume');
+    await assertArchives(backup.folder, [file]);
     await auditUser(req, user, {
       action: 'stack.backup.download',
       resource: 'stack',
       resourceId: name,
-      detail: { backup: id, volume }
+      detail: { backup: id, volume: file.name }
     });
     const stamp = backup.started_at.toISOString().slice(0, 19).replace(/[T:]/g, '-');
     return reply
       .header('Content-Type', 'application/gzip')
       .header('Content-Length', file.bytes)
-      .header('Content-Disposition', `attachment; filename="${volume}-${stamp}.tar.gz"`)
+      .header('Content-Disposition', `attachment; filename="${file.file.replace(/\.tar\.gz$/, '')}-${stamp}.tar.gz"`)
       .header('Cache-Control', 'no-store')
       .send(readArchive(backup.folder, file.file));
   });

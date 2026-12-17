@@ -33,7 +33,9 @@ import { stackVolumes } from '../compose/volumes';
 import { volumesInManifest } from '../auth/scope';
 import { parseLogQuery, SSE_HEADERS, streamProjectLogs } from '../compose/logs';
 import { latestJobs } from '../db/repos/jobs';
-import { dropKeptImages } from '../compose/versions';
+import { filesOf, dropKeptImages } from '../compose/versions';
+import { listVersions } from '../db/repos/versions';
+import { dropOffsite } from '../backups/offsite';
 import { removeFolder, stackFolder } from '../backups/storage';
 
 const nameParam = z.object({ name: z.string().min(1).max(64) });
@@ -182,7 +184,10 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       images: parsed.data.images === 'true'
     });
     await dropKeptImages(driverForStack(stack).docker(), stack.id).catch(() => {});
-    if (parsed.data.backups === 'true') await removeFolder(stackFolder(stack.environment_id, name));
+    if (parsed.data.backups === 'true') {
+      await removeFolder(stackFolder(stack.environment_id, name));
+      await dropOffsite(`${stackFolder(stack.environment_id, name)}/`);
+    }
     await deleteStack(stack.id);
     await auditUser(req, admin, {
       action: 'stack.delete',
@@ -209,6 +214,15 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       env,
       files_dir: level === 'manage' ? manager.stackDirFor(stack) : null
     };
+  });
+
+  /** The files of the last successful deploy, to show what the next one changes; null if none is known. */
+  app.get('/api/stacks/:name/deployed', async (req) => {
+    const { stack } = await stackAccess(req, 'manage');
+    const [version] = await listVersions(stack.id);
+    if (!version) return { deployed: null };
+    const { composeYaml, env } = filesOf(version);
+    return { deployed: { manifest: composeYaml, env: env ?? '' } };
   });
 
   app.put('/api/stacks/:name/manifest', async (req) => {
@@ -309,7 +323,13 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     reply.raw.writeHead(200, SSE_HEADERS);
     const write = (e: unknown) => reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
     if (!job || job.done) {
-      write({ type: 'done', ok: true, loaded: false });
+      // Over before the viewer got here: what came of it, rather than leaving that to guesswork.
+      const [last] = await latestJobs(stack.id, 1);
+      const justNow = last?.finished_at && Date.now() - last.finished_at.getTime() < 60_000;
+      if (justNow)
+        for (const line of last.output.split('\n').filter(Boolean))
+          write({ type: 'log', stream: 'stdout', line, ts: 0 });
+      write({ type: 'done', ok: !justNow || last.status === 'success', loaded: false });
       reply.raw.end();
       return;
     }
@@ -325,7 +345,13 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     const containers = await containerStatusesForProject(driverForStack(stack).docker(), name);
     const job = getActiveJob(stack.id);
     const active = job && !job.done ? job : null;
-    return { stack: publicStack(stack, level), containers, deploying: !!active, job: active?.action ?? null };
+    return {
+      stack: publicStack(stack, level),
+      containers,
+      deploying: !!active,
+      job: active?.action ?? null,
+      pullAll: active?.pull === 'always'
+    };
   });
 
   // Found by compose's labels, not through containers: still listed after `down`, when backups are possible.

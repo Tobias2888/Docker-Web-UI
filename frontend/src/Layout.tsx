@@ -133,11 +133,8 @@ export default function Layout() {
               {n.to === '/admin' && selfUpdate && (
                 <span
                   className="h-2 w-2 rounded-full bg-cyan-400"
-                  title="A new version of Docker Web UI is available"
+                  title="An update for Docker Web UI or its database is available"
                 />
-              )}
-              {n.shortcut && (
-                <span className="ml-auto hidden font-mono text-xs text-slate-500 md:inline">{n.shortcut}</span>
               )}
             </NavLink>
           ))}

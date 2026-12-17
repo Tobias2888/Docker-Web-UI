@@ -11,7 +11,9 @@ import { createJob, appendJobOutput, finishJob, type JobAction } from '../db/rep
 import { getBackup, listBackups, type Backup, type BackupKind } from '../db/repos/backups';
 import { getVersion, type StackVersion } from '../db/repos/versions';
 import { backupStack, restoreVolumes } from '../backups/run';
-import { assertArchives } from '../backups/storage';
+import { fetchArchives, locateArchives } from '../backups/offsite';
+import { assertCanEmptyFolders } from '../dockerclient/volumeArchive';
+import { hub } from '../streaming/hub';
 import * as versions from './versions';
 import { config } from '../config';
 import { encryptSecret } from '../lib/crypto';
@@ -325,6 +327,11 @@ async function launch(
     job.actor = actor;
     job.pull = opts.pull ?? null;
     activeJobs.set(stack.id, job);
+    // Everyone who has the stack open follows it, whoever started it.
+    hub.broadcast({
+      type: 'stack.job',
+      data: { project: stack.name, env: stack.environment_id, action, pullAll: opts.pull === 'always' }
+    });
     void work(job)
       .catch((err: unknown) => {
         job.print(errorMessage(err), 'stderr');
@@ -363,7 +370,8 @@ export async function startBackup(target: Pick<Stack, 'id'>, kind: BackupKind, a
   return launch(stack, 'backup', actor, reserve(stack.id), async (job) => {
     await auditJob(job, { kind });
     const backup = await backupStack(stack.id, kind, await versionNow(stack), (line) => job.print(line));
-    if (!backup) job.print('There is nothing to back up: the stack has no volumes of its own, or all are left out.');
+    if (!backup)
+      job.print('There is nothing to back up: the stack has no volumes or folders of its own, or all are left out.');
     return 0;
   });
 }
@@ -381,10 +389,11 @@ export async function startRestore(target: Pick<Stack, 'id'>, backupId: number, 
   if (!stack) throw badRequest('Stack not found');
   const backup = await getBackup(stack.id, backupId);
   if (backup.status !== 'success') throw badRequest('This backup is not complete');
-  await assertArchives(backup);
+  await locateArchives(backup.folder, backup.volumes);
   await refuseOwnStack(stack);
   return launch(stack, 'restore', actor, reserve(stack.id), async (job) => {
     await auditJob(job, { backup: backup.id, takenAt: backup.started_at });
+    await prepareRestore(stack, backup, (line) => job.print(line));
     const wasUp = (await containerStatusesForProject(driverForStack(stack).docker(), stack.name)).some(
       (c) => c.state === 'running' || c.state === 'restarting'
     );
@@ -392,12 +401,21 @@ export async function startRestore(target: Pick<Stack, 'id'>, backupId: number, 
     const envText = manager.envContentFor(stack);
     await manager.ensureStackFiles(stack, stack.compose_yaml, envText);
     if (!(await takeDownAndRestore(job, backup, envText !== null))) return 1;
+    // Again: a backup of the whole stack folder has put back the files from then.
+    await manager.ensureStackFiles(stack, stack.compose_yaml, envText);
     if (!wasUp) {
       job.print('The stack was down before, so it stays down. Deploy it to start it.');
       return 0;
     }
     return composeStep(job, { action: 'up', pull: 'missing', withEnvFile: envText !== null });
   });
+}
+
+/** What can fail while nothing has been changed yet. */
+async function prepareRestore(stack: Stack, backup: Backup, print: (line: string) => void): Promise<void> {
+  if (backup.volumes.some((v) => v.kind === 'folder' || v.kind === 'file'))
+    await assertCanEmptyFolders(driverForStack(stack).docker());
+  await fetchArchives(backup.folder, await locateArchives(backup.folder, backup.volumes), print);
 }
 
 async function takeDownAndRestore(job: ActiveJob, backup: Backup, withEnvFile: boolean): Promise<boolean> {
@@ -431,7 +449,7 @@ export async function startRollback(
   const files = versions.filesOf(version);
   const backup = opts.restoreData ? backupOfVersion(await listBackups(stack.id), version.id) : null;
   if (opts.restoreData && !backup) throw badRequest('There is no backup from the time of this version');
-  if (backup) await assertArchives(backup);
+  if (backup) await locateArchives(backup.folder, backup.volumes);
   await refuseOwnStack(stack);
   const envText = withOverrides(files.env, files.overrides);
   // The rules may have changed since: an old compose file gets no exception.
@@ -442,6 +460,7 @@ export async function startRollback(
     await auditJob(job, { version: version.id, from: version.active_at, restoreData: !!backup });
     // First what can fail without having changed anything.
     await versions.fetchImages(docker, version, print);
+    if (backup) await prepareRestore(stack, backup, print);
     const current = await versionNow(stack);
     if (stack.backup_before_update || backup)
       await backupStack(stack.id, backup ? 'restore' : 'update', current, print, backup?.id);
@@ -449,7 +468,10 @@ export async function startRollback(
     await manager.ensureStackFiles(stack, files.composeYaml, envText);
     await manager.syncDockerConfig();
     await manager.validateResolved({ ...stack, compose_yaml: files.composeYaml }, envText !== null);
-    if (backup && !(await takeDownAndRestore(job, backup, envText !== null))) return 1;
+    if (backup) {
+      if (!(await takeDownAndRestore(job, backup, envText !== null))) return 1;
+      await manager.ensureStackFiles(stack, files.composeYaml, envText);
+    }
     await versions.applyImages(docker, stack.name, version, print);
     await updateStack(stack.id, {
       compose_yaml: files.composeYaml,

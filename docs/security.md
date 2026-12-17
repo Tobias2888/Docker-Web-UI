@@ -50,6 +50,7 @@ read-only tokens that cover only what is needed.
   `APP_SECRET` and never logged.
 - Sessions are stored in the database and revocable; cookies are httpOnly, SameSite=Strict and Secure in
   production, with absolute and idle expiry.
+- Your **profile** lists the devices you are signed in on. Signing one out also ends its open terminals and live views.
 - Logins are throttled and accounts lock after repeated failures (per IP and per account).
 - API requests are rate-limited per client IP (`RATE_LIMIT_PER_MINUTE`, default 300).
 - Mutating requests whose `Origin` header does not match the host are rejected (CSRF).

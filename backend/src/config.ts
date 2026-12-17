@@ -29,6 +29,8 @@ export type Config = {
   /** API requests one client IP may make per minute. */
   rateLimitPerMinute: number;
   dockerSocket: string;
+  /** The rclone program, for cloud drives. */
+  rclonePath: string;
   sessionCookieName: string;
   allowedPortRange: [number, number];
   publicRegistries: string[];
@@ -72,6 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dockerSocket:
       env.DOCKER_SOCKET ||
       (env.DOCKER_HOST?.startsWith('unix://') ? env.DOCKER_HOST.slice('unix://'.length) : '/var/run/docker.sock'),
+    rclonePath: env.RCLONE_PATH || 'rclone',
     sessionCookieName: 'dwu_session',
     allowedPortRange: [1024, 65535],
     publicRegistries: [

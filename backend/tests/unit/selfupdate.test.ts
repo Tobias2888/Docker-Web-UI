@@ -6,15 +6,17 @@ vi.mock('../../src/dockerclient/client', () => ({
   registryAuthFor: vi.fn(async () => null)
 }));
 
+vi.mock('../../src/backups/app', () => ({ backupBeforeUpdate: vi.fn(async () => {}) }));
+
 import {
   HELPER_SCRIPT,
   helperOptions,
   ownFromInspect,
-  startSelfUpdate,
   unsupportedReason,
   type OwnContainer
 } from '../../src/selfupdate';
 import { pullImage } from '../../src/dockerclient/client';
+import { backupBeforeUpdate } from '../../src/backups/app';
 
 const composeLabels = {
   'com.docker.compose.project': 'dwui',
@@ -67,8 +69,8 @@ describe('self-update support', () => {
 });
 
 describe('helperOptions', () => {
-  it('recreates only the app service with the host compose files, values as argv', () => {
-    const opts = helperOptions(own());
+  it('recreates only the given services with the host compose files, values as argv', () => {
+    const opts = helperOptions(own(), ['app', 'db']);
     expect(opts.Image).toBe('ghcr.io/tobias2888/docker-web-ui:latest');
     expect(opts.Entrypoint).toEqual(['sh', '-c', HELPER_SCRIPT, 'dwui-self-update']);
     // The image's own variables (PORT=3000, …) must not win over the project's .env.
@@ -85,7 +87,8 @@ describe('helperOptions', () => {
       'up',
       '-d',
       '--no-deps',
-      'app'
+      'app',
+      'db'
     ]);
     expect(opts.HostConfig?.Binds).toEqual([
       '/var/run/docker.sock:/var/run/docker.sock',
@@ -100,39 +103,111 @@ describe('helperOptions', () => {
 describe('startSelfUpdate', () => {
   beforeEach(() => {
     vi.spyOn(os, 'hostname').mockReturnValue('abc123def456');
-    vi.mocked(pullImage).mockClear();
+    vi.mocked(pullImage).mockReset().mockResolvedValue(undefined);
+    vi.mocked(backupBeforeUpdate).mockClear();
+    vi.resetModules();
   });
 
-  function fakeDocker(pulledId: string) {
+  const DB_IMAGE = 'postgres:17-alpine';
+  const dbLabels = { ...composeLabels, 'com.docker.compose.service': 'db' };
+
+  /** The app and a database, both running `sha256:old` images; `pulled` is what each tag points to after a pull. */
+  function fakeDocker(pulled: { app: string; db: string }, siblingLabels: Record<string, string> = dbLabels) {
     const helper = { start: vi.fn(async () => {}), wait: vi.fn(() => new Promise(() => {})) };
+    const containers: Record<string, unknown> = {
+      abc123def456: {
+        Id: own().id,
+        Image: 'sha256:old',
+        Config: { Image: own().image, Labels: composeLabels },
+        Mounts: []
+      },
+      dbid: { Id: 'dbid', Image: 'sha256:old', Config: { Image: DB_IMAGE, Labels: siblingLabels }, Mounts: [] }
+    };
     const docker = {
-      getContainer: () => ({
-        inspect: async () => ({
-          Id: own().id,
-          Image: 'sha256:old',
-          Config: { Image: own().image, Labels: composeLabels },
-          Mounts: []
-        })
-      }),
-      getImage: () => ({ inspect: async () => ({ Id: pulledId }) }),
-      createContainer: vi.fn(async () => helper)
+      getContainer: (id: string) => ({ inspect: async () => containers[id] }),
+      listContainers: vi.fn(async () => [
+        { Id: own().id, Labels: composeLabels },
+        { Id: 'dbid', Labels: siblingLabels }
+      ]),
+      getImage: (ref: string) => ({ inspect: async () => ({ Id: ref === DB_IMAGE ? pulled.db : pulled.app }) }),
+      createContainer: vi.fn(async (_opts: { Cmd: string[] }) => helper)
     };
     return { docker, helper };
   }
 
-  it('does nothing when the pulled image is the one running', async () => {
-    const { docker } = fakeDocker('sha256:old');
-    const r = await startSelfUpdate(docker as never);
-    expect(r).toMatchObject({ started: false, upToDate: true });
-    expect(pullImage).toHaveBeenCalledOnce();
+  /** The module remembers a running update, so every test gets a fresh one. */
+  async function start(docker: unknown) {
+    const mod = await import('../../src/selfupdate');
+    return mod.startSelfUpdate(docker as never);
+  }
+  const servicesOf = (docker: ReturnType<typeof fakeDocker>['docker']) => {
+    const cmd = docker.createContainer.mock.calls[0][0].Cmd;
+    return cmd.slice(cmd.indexOf('--no-deps') + 1);
+  };
+
+  it('does nothing when the pulled images are the ones running', async () => {
+    const { docker } = fakeDocker({ app: 'sha256:old', db: 'sha256:old' });
+    expect(await start(docker)).toMatchObject({ started: false, upToDate: true, services: [] });
+    expect(vi.mocked(pullImage).mock.calls.map((c) => c[1])).toEqual([own().image, DB_IMAGE]);
     expect(docker.createContainer).not.toHaveBeenCalled();
+    expect(backupBeforeUpdate).not.toHaveBeenCalled();
   });
 
-  it('starts the helper for a new image, and refuses a second update meanwhile', async () => {
-    const { docker, helper } = fakeDocker('sha256:new');
-    const r = await startSelfUpdate(docker as never);
-    expect(r).toMatchObject({ started: true, upToDate: false });
+  it('changes nothing when the backup before the update fails', async () => {
+    const { docker } = fakeDocker({ app: 'sha256:new', db: 'sha256:new' });
+    vi.mocked(backupBeforeUpdate).mockRejectedValueOnce(new Error('disk full'));
+    await expect(start(docker)).rejects.toThrow('disk full');
+    expect(docker.createContainer).not.toHaveBeenCalled();
+    // And another try is possible right away.
+    expect(await start(docker)).toMatchObject({ started: true });
+  });
+
+  it('recreates only the app when only its image changed, and refuses a second update meanwhile', async () => {
+    const { docker, helper } = fakeDocker({ app: 'sha256:new', db: 'sha256:old' });
+    expect(await start(docker)).toMatchObject({ started: true, upToDate: false, services: ['app'] });
+    expect(servicesOf(docker)).toEqual(['app']);
     expect(helper.start).toHaveBeenCalled();
-    await expect(startSelfUpdate(docker as never)).rejects.toThrow(/already running/);
+    await expect(start(docker)).rejects.toThrow(/already running/);
+  });
+
+  it('recreates the database when only its image changed', async () => {
+    const { docker, helper } = fakeDocker({ app: 'sha256:old', db: 'sha256:new' });
+    expect(await start(docker)).toMatchObject({ started: true, upToDate: false, services: ['db'] });
+    expect(servicesOf(docker)).toEqual(['db']);
+    expect(helper.start).toHaveBeenCalled();
+  });
+
+  it('recreates both when both changed', async () => {
+    const { docker } = fakeDocker({ app: 'sha256:new', db: 'sha256:new' });
+    await start(docker);
+    expect(servicesOf(docker)).toEqual(['app', 'db']);
+  });
+
+  it('still updates the app when another image cannot be pulled, and says so', async () => {
+    vi.mocked(pullImage).mockImplementation(async (_d, image) => {
+      if (image === DB_IMAGE) throw new Error('rate limited');
+    });
+    const skipped = [{ service: 'db', image: DB_IMAGE, error: 'rate limited' }];
+    const { docker } = fakeDocker({ app: 'sha256:new', db: 'sha256:new' });
+    expect(await start(docker)).toMatchObject({ started: true, services: ['app'], skipped });
+    expect(servicesOf(docker)).toEqual(['app']);
+  });
+
+  it('does not claim to be up to date when an image could not be pulled', async () => {
+    vi.mocked(pullImage).mockImplementation(async (_d, image) => {
+      if (image === DB_IMAGE) throw new Error('rate limited');
+    });
+    const { docker } = fakeDocker({ app: 'sha256:old', db: 'sha256:new' });
+    expect(await start(docker)).toMatchObject({ started: false, upToDate: false });
+  });
+
+  it('leaves containers of other compose files and one-off runs alone', async () => {
+    for (const extra of [
+      { 'com.docker.compose.project.config_files': '/elsewhere/compose.yml' },
+      { 'com.docker.compose.oneoff': 'True' }
+    ]) {
+      const { docker } = fakeDocker({ app: 'sha256:old', db: 'sha256:new' }, { ...dbLabels, ...extra });
+      expect(await start(docker)).toMatchObject({ started: false, upToDate: true });
+    }
   });
 });

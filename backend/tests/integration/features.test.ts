@@ -2901,6 +2901,9 @@ describe('docker-web-ui integration', () => {
     it('backs up while the stack runs, and restores exactly that', { timeout: 120000 }, async () => {
       if (!netOk) return;
       write('a', 'one');
+      // As a program that does not run as root needs it.
+      const top = (cmd: string) => docker('run', '--rm', '-v', `${VOLUME}:/d`, ALPINE, 'sh', '-c', cmd);
+      top('chown 472:473 /d && chmod 750 /d');
       const job = await ok('POST', `${base}/backups`);
       expect(job.action).toBe('backup');
       expect(job.output).toContain(`Volume ${VOLUME} Backed up`);
@@ -2913,6 +2916,7 @@ describe('docker-web-ui integration', () => {
       write('b', 'added-later');
       await ok('POST', `${base}/backups/${backup.id}/restore`);
       expect(read()).toBe('one');
+      expect(top('stat -c "%a %u:%g" /d')).toBe('750 472:473');
       expect(docker('inspect', '-f', '{{.State.Status}}', `${STACK}-app-1`)).toBe('running');
       // The volume still belongs to the stack, and what was replaced can be had back.
       expect(docker('volume', 'inspect', '-f', '{{index .Labels "com.docker.compose.project"}}', VOLUME)).toBe(STACK);
@@ -3010,7 +3014,7 @@ describe('docker-web-ui integration', () => {
     it('checks settings and cleans up old backups', { timeout: 120000 }, async () => {
       if (!netOk) return;
       const { settings, volumes } = await overview();
-      expect(volumes).toEqual([{ name: VOLUME, excluded: false, reason: null }]);
+      expect(volumes).toEqual([{ kind: 'volume', name: VOLUME, excluded: false, reason: null }]);
       const put = (over: object, status: number) =>
         expectStatus(admin, 'PUT', `${base}/backups/settings`, status, { ...settings, ...over });
       await put({ cron: 'nonsense' }, 422);
@@ -3028,6 +3032,45 @@ describe('docker-web-ui integration', () => {
       await put({ cron: null, exclude: [VOLUME] }, 200);
       expect((await ok('POST', `${base}/backups`)).output).toContain('nothing to back up');
       await put({ cron: null, exclude: [] }, 200);
+    });
+
+    it('backs up host folders of the stack, and restores exactly that', { timeout: 180000 }, async () => {
+      if (!netOk) return;
+      const dir = (await admin.get(base)).json.files_dir as string;
+      const files = [path.join(dir, 'data', 'sub', 'a'), path.join(dir, 'app.conf')];
+      fs.mkdirSync(path.dirname(files[0]), { recursive: true });
+      for (const f of files) fs.writeFileSync(f, 'one');
+      // Docker Desktop cannot set the owner of a link in a shared folder.
+      fs.symlinkSync('sub/a', path.join(dir, 'data', 'link'));
+      await expectStatus(admin, 'PUT', `${base}/flags`, 200, { trusted: true });
+      await expectStatus(admin, 'PUT', `${base}/manifest`, 200, {
+        yaml: yaml().replace(
+          '["data:/d"]',
+          '["data:/d", "./data:/e", "./app.conf:/app.conf", "/var/run/docker.sock:/s"]'
+        )
+      });
+      await ok('POST', `${base}/deploy`, { action: 'up', pull: 'missing' });
+      const { volumes } = await overview();
+      const folder = volumes.find((v: any) => v.name === path.join(dir, 'data'));
+      expect(folder).toEqual({
+        kind: 'folder',
+        name: path.join(dir, 'data'),
+        own: true,
+        excluded: false,
+        reason: null
+      });
+      expect(volumes.find((v: any) => v.name.endsWith('docker.sock')).reason).not.toBeNull();
+
+      await ok('POST', `${base}/backups`);
+      const [backup] = (await overview()).backups;
+      expect(backup.volumes.map((v: any) => v.kind).sort()).toEqual(['file', 'folder', 'volume']);
+      for (const f of files) fs.writeFileSync(f, 'changed');
+      fs.writeFileSync(path.join(dir, 'data', '.added'), 'later');
+      await ok('POST', `${base}/backups/${backup.id}/restore`);
+      for (const f of files) expect(fs.readFileSync(f, 'utf8')).toBe('one');
+      expect(fs.readdirSync(path.join(dir, 'data'))).toEqual(['link', 'sub']);
+      expect(fs.readlinkSync(path.join(dir, 'data', 'link'))).toBe('sub/a');
+      expect(docker('exec', `${STACK}-app-1`, 'cat', '/app.conf')).toBe('one');
     });
 
     it('resumes containers that were paused when the app was cut off', { timeout: 60000 }, async () => {

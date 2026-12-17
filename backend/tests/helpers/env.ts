@@ -50,7 +50,7 @@ export function dockerRun(opts: { name: string; image: string; cmd: string[]; en
 
 export function dockerRm(name: string): void {
   try {
-    execFileSync(dockerPath(), ['rm', '-f', name], { stdio: 'ignore' });
+    execFileSync(dockerPath(), ['rm', '-f', '-v', name], { stdio: 'ignore' });
   } catch {
     // container did not exist
   }
@@ -141,6 +141,7 @@ export interface ServerHandle {
   wsUrl: string;
   pid: number;
   dataDir: string;
+  appSecret: string;
   /** Everything the server wrote to stdout / stderr so far. */
   logs: () => string;
 }
@@ -149,14 +150,18 @@ export async function bootServer(opts: {
   databaseUrl: string;
   port: number;
   dockerSocket: string;
+  /** To start again where another server stopped. */
+  dataDir?: string;
+  appSecret?: string;
 }): Promise<ServerHandle> {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dwui-it-data-'));
+  const dataDir = opts.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'dwui-it-data-'));
+  const appSecret = opts.appSecret ?? crypto.randomBytes(32).toString('hex');
   const env = {
     ...process.env,
     NODE_ENV: 'test',
     PORT: String(opts.port),
     DATABASE_URL: opts.databaseUrl,
-    APP_SECRET: crypto.randomBytes(32).toString('hex'),
+    APP_SECRET: appSecret,
     DATA_DIR: dataDir,
     DOCKER_SOCKET: opts.dockerSocket,
     // Every test client shares 127.0.0.1, so the whole suite would count against one client's limit.
@@ -176,6 +181,7 @@ export async function bootServer(opts: {
     wsUrl: `ws://127.0.0.1:${opts.port}`,
     pid: child.pid!,
     dataDir,
+    appSecret,
     logs: () => logs
   };
   const up = await waitFor(90, 1000, async () => {

@@ -5,6 +5,9 @@ import { notFound } from '../../lib/errors';
 export type BackupKind = 'manual' | 'scheduled' | 'update' | 'restore';
 
 export interface BackupVolume {
+  /** `folder` and `file` are paths on the host; backups from before they were possible have volumes only. */
+  kind?: 'volume' | 'folder' | 'file';
+  /** The volume's name, or the path. */
   name: string;
   /** Archive in the backup's folder. */
   file: string;
@@ -71,6 +74,24 @@ export async function getBackup(stackId: number, id: number): Promise<Backup> {
   const b = await queryOne<Backup>('SELECT * FROM stack_backups WHERE stack_id = $1 AND id = $2', [stackId, id]);
   if (!b) throw notFound('Backup not found');
   return b;
+}
+
+export interface BackupWithStack extends Backup {
+  stack: string;
+  environment: string;
+  backup_offsite: boolean;
+}
+
+/** Every finished backup of every stack, with where it belongs. */
+export const listAllBackups = () =>
+  query<BackupWithStack>(
+    `SELECT b.*, s.name AS stack, e.name AS environment, s.backup_offsite
+     FROM stack_backups b JOIN stacks s ON s.id = b.stack_id JOIN environments e ON e.id = s.environment_id
+     WHERE b.status = 'success' ORDER BY b.started_at DESC, b.id DESC`
+  );
+
+export async function findBackupByFolder(folder: string): Promise<Backup | null> {
+  return queryOne<Backup>(`SELECT * FROM stack_backups WHERE folder = $1 AND status = 'success'`, [folder]);
 }
 
 export async function listUnfinishedBackups(): Promise<Backup[]> {

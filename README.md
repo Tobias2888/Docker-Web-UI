@@ -4,6 +4,11 @@ Self-hosted web UI and API to manage Docker stacks, containers, images, volumes 
 
 - **Compose stacks**: validated manifests, env, scheduled auto-redeploy, live deploy output and logs
 - **Backups** of volumes on a schedule and before every update, and **rollback** to an earlier version
+- **Off-site copies** of all backups over SFTP, WebDAV, S3 or FTP, or to Google Drive, OneDrive, Dropbox or Proton Drive, encrypted if you like, and backups of Docker Web UI itself
+  - Cloud drives sign in through the app registration [rclone](https://rclone.org) shares with all its users, which may
+    stop working: Google is retiring it for Google Drive, and the other providers could stop accepting it too. You can
+    already use your own registration instead, see [Cloud drives](docs/backups.md#cloud-drives). Proton Drive has no
+    official access for other apps yet; rclone's may break when Proton changes something.
 - **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`) and a volume file explorer (browse, edit, upload, download, rename and delete files)
 - **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, or on demand), with one-click Pull & redeploy
 - **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants
@@ -29,9 +34,10 @@ newest of a series), if you would rather pin one.
    Signing in over plain HTTP from another machine needs `COOKIE_SECURE=false` (see `.env`).
 
 Update later from the UI as an admin (**Admin → Updates → Update Docker Web UI**), or on the host with
-`docker compose pull && docker compose up -d`. The in-app update pulls the new image and starts a short-lived
-helper container that runs `docker compose up -d --no-deps app` with your compose files, so the database keeps
-running; the page reloads by itself once the new version is up.
+`docker compose pull && docker compose up -d`. The in-app update pulls the images of all running services in the
+stack (the app and its database) and starts a short-lived helper container that runs `docker compose up -d --no-deps`
+with your compose files for the services whose image changed; the others keep running. Its database is [backed up](docs/backups.md) first. The page reloads by itself once
+the update is done.
 
 <details>
 <summary><code>docker-compose.yml</code></summary>
@@ -186,6 +192,7 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 | | |
 |---|---|
 | [Stacks](docs/stacks.md) | Stack folder, deploying, importing, deleting |
+| [Backups](docs/backups.md) | Off-site copies, backing up Docker Web UI, moving to a new server |
 | [Servers](docs/environments.md) | Managing other Docker hosts over SSH |
 | [Bandwidth limits](docs/bandwidth.md) | Capping a container's internet speed |
 | [Security & roles](docs/security.md) | Permission matrix, safe-compose policy, secrets, activity log |

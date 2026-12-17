@@ -264,6 +264,8 @@ export type HubEvent =
   | { type: 'ready' }
   | { type: 'containers.upsert'; data: LiveContainer }
   | { type: 'containers.remove'; data: { id: string } }
+  /** A deploy, backup … of a stack has started, whoever started it. */
+  | { type: 'stack.job'; data: { project: string; action: StackJob; pullAll: boolean } }
   | { type: 'event'; data: { kind: string; action?: string; id: string } };
 
 // ---- Admin ----

@@ -14,6 +14,16 @@ interface BackupSettings {
   keep: number;
   keepUpdates: number;
   exclude: string[];
+  /** Host folders outside the stack's own one. */
+  include: string[];
+  offsite: boolean;
+}
+
+/** A copy of a backup at a storage location. */
+export interface BackupCopy {
+  target: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  error: string | null;
 }
 
 interface BackupInfo {
@@ -24,7 +34,8 @@ interface BackupInfo {
   started_at: string;
   finished_at: string | null;
   version_id: number | null;
-  volumes: { name: string; bytes: number }[];
+  volumes: { name: string; kind: 'volume' | 'folder' | 'file'; file: string; bytes: number }[];
+  copies: BackupCopy[];
 }
 
 interface VersionInfo {
@@ -42,7 +53,10 @@ interface Overview {
   settings: BackupSettings;
   nextRun: string | null;
   /** Null while the server cannot be reached. */
-  volumes: { name: string; excluded: boolean; reason: string | null }[] | null;
+  volumes:
+    { kind: 'volume' | 'folder'; name: string; own?: boolean; excluded: boolean; reason: string | null }[] | null;
+  /** Names of the storage locations backups are copied to. */
+  targets: string[];
   folder: string | null;
   backups: BackupInfo[];
   versions: VersionInfo[];
@@ -61,7 +75,8 @@ const KIND: Record<BackupInfo['kind'], { label: string; tone: Tone; title: strin
   restore: { label: 'before restore', tone: 'amber', title: 'What the volumes held before another backup was restored' }
 };
 
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+export const when = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 export function BackupsTab({
   stack,
@@ -147,7 +162,9 @@ export function BackupsTab({
   async function remove(b: BackupInfo) {
     const ok = await confirmDialog({
       title: `Delete the backup from ${when(b.started_at)}?`,
-      message: 'Its archives are deleted from the backup folder. This cannot be undone.',
+      message: b.copies.length
+        ? `Its archives are deleted here and at ${b.copies.map((c) => c.target).join(', ')}. This cannot be undone.`
+        : 'Its archives are deleted from the backup folder. This cannot be undone.',
       confirmLabel: 'Delete backup'
     });
     if (!ok) return;
@@ -230,7 +247,7 @@ export function BackupsTab({
         {backups.length === 0 ? (
           <p className="text-sm text-slate-500">
             {volumes?.length === 0
-              ? 'This stack has no volumes of its own, so there is nothing to back up.'
+              ? 'This stack has no volumes or folders of its own, so there is nothing to back up.'
               : 'No backups yet.'}
           </p>
         ) : (
@@ -247,6 +264,7 @@ export function BackupsTab({
                     </Badge>
                     {b.status === 'running' && <Badge tone="cyan">running</Badge>}
                     {b.status === 'failed' && <Badge tone="rose">failed</Badge>}
+                    <CopyBadges copies={b.copies} />
                   </div>
                   {b.error ? (
                     <p className="mt-0.5 break-words text-xs text-rose-300">{b.error}</p>
@@ -257,7 +275,7 @@ export function BackupsTab({
                           {i > 0 && ' · '}
                           {canManage ? (
                             <a
-                              href={envUrl(`${base}/backups/${b.id}/files/${encodeURIComponent(v.name)}`)}
+                              href={envUrl(`${base}/backups/${b.id}/files/${encodeURIComponent(v.file)}`)}
                               download
                               className="text-cyan-400 hover:underline"
                               title="Download as .tar.gz"
@@ -368,6 +386,16 @@ export function BackupsTab({
                 label="Pause containers while their files are read"
                 hint="So that all files are from the same moment. Without it, the backup of a running database can be unusable."
               />
+              <Check
+                checked={settings.offsite}
+                onChange={(offsite) => edit({ offsite })}
+                label="Also copy backups off-site"
+                hint={
+                  data.targets.length
+                    ? `To ${data.targets.join(', ')}. Deleting a backup deletes its copies too.`
+                    : 'To the storage locations under Admin → Backups. There are none yet.'
+                }
+              />
             </div>
             <div className="flex flex-wrap gap-3">
               <Field label="Scheduled backups to keep">
@@ -379,28 +407,30 @@ export function BackupsTab({
             </div>
             {volumes && volumes.length > 0 && (
               <div>
-                <div className="mb-1.5 text-xs text-slate-400">Volumes</div>
+                <div className="mb-1.5 text-xs text-slate-400">Volumes and folders</div>
                 <div className="space-y-2">
                   {volumes.map((v) => (
                     <Check
                       key={v.name}
-                      checked={!v.reason && !settings.exclude.includes(v.name)}
+                      checked={!v.reason && isIncluded(v, settings)}
                       disabled={!!v.reason}
-                      onChange={(on) =>
-                        edit({
-                          exclude: on ? settings.exclude.filter((n) => n !== v.name) : [...settings.exclude, v.name]
-                        })
-                      }
+                      onChange={(on) => edit(include(v, on, settings))}
                       label={v.name}
-                      hint={v.reason ? `Not possible: it ${v.reason}` : undefined}
+                      hint={
+                        v.reason
+                          ? `Not possible: it ${v.reason}`
+                          : v.kind === 'folder' && !v.own
+                            ? "On the server, outside the stack's own folder. Restoring a backup replaces what is in it."
+                            : undefined
+                      }
                     />
                   ))}
                 </div>
               </div>
             )}
             <p className="text-xs text-slate-500">
-              Only named volumes are backed up. Files in the stack folder or other host folders (such as ./data) are
-              not.
+              Folders in the stack folder, such as ./data, are backed up unless you leave them out. Folders elsewhere on
+              the server only if you choose them.
             </p>
             <Button onClick={() => void save()} loading={saving} disabled={!dirty}>
               Save
@@ -436,7 +466,39 @@ function ImageChanges({ version, current }: { version: VersionInfo; current: Ver
   );
 }
 
-function Check({
+/** Where else a backup is, or is on its way to. */
+export function CopyBadges({ copies }: { copies: BackupCopy[] }) {
+  return copies.map((c) => (
+    <Badge
+      key={c.target}
+      tone={c.status === 'done' ? 'green' : c.status === 'failed' ? 'rose' : 'slate'}
+      title={
+        c.status === 'done'
+          ? `Copied to ${c.target}`
+          : c.status === 'failed'
+            ? `Could not be copied to ${c.target}: ${c.error}`
+            : c.error
+              ? `Not copied to ${c.target} yet, tried again later: ${c.error}`
+              : `Being copied to ${c.target}`
+      }
+    >
+      {c.status === 'done' ? '✓' : c.status === 'failed' ? '✕' : '…'} {c.target}
+    </Badge>
+  ));
+}
+
+type Choice = NonNullable<Overview['volumes']>[number];
+type Chosen = Pick<BackupSettings, 'exclude' | 'include'>;
+/** Volumes and the stack's own folders are in unless left out, other folders the other way round. */
+const optIn = (v: Choice) => v.kind === 'folder' && !v.own;
+const isIncluded = (v: Choice, s: Chosen) => (optIn(v) ? s.include.includes(v.name) : !s.exclude.includes(v.name));
+function include(v: Choice, on: boolean, s: Chosen): Partial<Chosen> {
+  const key = optIn(v) ? 'include' : 'exclude';
+  const without = s[key].filter((n) => n !== v.name);
+  return { [key]: on === optIn(v) ? [...without, v.name] : without };
+}
+
+export function Check({
   checked,
   onChange,
   label,
@@ -459,14 +521,14 @@ function Check({
         className="mt-0.5 h-4 w-4 shrink-0 accent-cyan-500"
       />
       <span className="min-w-0">
-        <span className="break-words text-slate-200">{label}</span>
+        <span className="break-all text-slate-200 sm:break-words">{label}</span>
         {hint && <span className="block text-xs text-slate-500">{hint}</span>}
       </span>
     </label>
   );
 }
 
-function NumberInput({ value, max, onChange }: { value: number; max: number; onChange: (n: number) => void }) {
+export function NumberInput({ value, max, onChange }: { value: number; max: number; onChange: (n: number) => void }) {
   return (
     <Input
       type="number"

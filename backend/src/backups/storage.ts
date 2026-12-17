@@ -7,18 +7,18 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { config } from '../config';
 import { unprocessable } from '../lib/errors';
-import type { Backup, BackupKind } from '../db/repos/backups';
+import type { BackupKind } from '../db/repos/backups';
 
 /** Left free on the disk whatever happens: a full disk stops databases. */
 const RESERVE_BYTES = 500 * 1024 * 1024;
 
 export const stackFolder = (environmentId: number, stack: string) => path.join(String(environmentId), stack);
 
+/** A time as it starts folder names: `2026-01-31_04-00-00-000` (UTC). */
+export const stampOf = (at: Date) => at.toISOString().slice(0, 23).replace('T', '_').replace(/[:.]/g, '-');
+
 export const folderFor = (environmentId: number, stack: string, kind: BackupKind, at = new Date()) =>
-  path.join(
-    stackFolder(environmentId, stack),
-    `${at.toISOString().slice(0, 23).replace('T', '_').replace(/[:.]/g, '-')}-${kind}`
-  );
+  path.join(stackFolder(environmentId, stack), `${stampOf(at)}-${kind}`);
 
 /** A path below BACKUP_DIR; refuses anything that would lead out of it. */
 export function resolveInside(...parts: string[]): string {
@@ -70,30 +70,113 @@ class TarEndCheck extends Transform {
   }
 }
 
-/** Compresses a tar stream into the backup's folder. The file has its name only once it is complete. */
-export async function writeArchive(folder: string, file: string, tar: Readable): Promise<number> {
+/** Stops a write before the disk is full: the estimate beforehand does not know everything. */
+class SpaceGuard extends Transform {
+  private unchecked = 0;
+
+  constructor(private readonly folder: string) {
+    super();
+  }
+
+  override _transform(chunk: Buffer, _enc: BufferEncoding, done: (err: Error | null, data?: Buffer) => void) {
+    this.unchecked += chunk.length;
+    if (this.unchecked < RESERVE_BYTES / 10) return done(null, chunk);
+    this.unchecked = 0;
+    fs.statfs(resolveInside(this.folder)).then(
+      ({ bavail, bsize }) =>
+        bavail * bsize < RESERVE_BYTES / 2
+          ? done(new Error('the disk of the backup folder is almost full'))
+          : done(null, chunk),
+      () => done(null, chunk)
+    );
+  }
+}
+
+/** Writes a file that has its name only once it is complete; returns its size. */
+async function writeWhole(folder: string, file: string, ...streams: [Readable, ...Transform[]]): Promise<number> {
   const target = resolveInside(folder, file);
   const part = `${target}.part`;
   try {
-    // A low level: containers are paused meanwhile, so speed matters more than the last few percent.
-    await pipeline(tar, new TarEndCheck(), createGzip({ level: 3 }), createWriteStream(part, { mode: 0o600 }));
+    await pipeline([...streams, new SpaceGuard(folder), createWriteStream(part, { mode: 0o600 })]);
+    const { size } = await fs.stat(part);
     await fs.rename(part, target);
-    return (await fs.stat(target)).size;
+    return size;
   } catch (err) {
     await fs.rm(part, { force: true }).catch(() => {});
     throw err;
   }
 }
 
-export async function assertArchives(backup: Pick<Backup, 'folder' | 'volumes'>): Promise<void> {
-  for (const v of backup.volumes) {
-    const size = await fs.stat(resolveInside(backup.folder, v.file)).then(
-      (s) => s.size,
-      () => -1
-    );
-    if (size !== v.bytes)
-      throw unprocessable(`The archive of ${v.name} is ${size < 0 ? 'missing' : 'damaged'} in the backup folder`);
+/** Compresses a tar stream into the backup's folder. */
+export const writeArchive = (folder: string, file: string, tar: Readable): Promise<number> =>
+  // A low level: containers are paused meanwhile, so speed matters more than the last few percent.
+  writeWhole(folder, file, tar, new TarEndCheck(), createGzip({ level: 3 }));
+
+export const writeCompressed = (folder: string, file: string, data: Readable): Promise<number> =>
+  writeWhole(folder, file, data, createGzip());
+
+/** Stores an archive that came from elsewhere, as it is. `bytes`: how long it must be, if that is known. */
+export async function saveArchive(folder: string, file: string, data: Readable, bytes?: number): Promise<number> {
+  await createFolder(folder);
+  const size = await writeWhole(folder, file, data);
+  if (bytes !== undefined && size !== bytes) {
+    await fs.rm(resolveInside(folder, file), { force: true });
+    throw new Error(`${file} has ${size} instead of ${bytes} bytes`);
   }
+  return size;
+}
+
+const sizeOf = (folder: string, file: string) =>
+  fs.stat(resolveInside(folder, file)).then(
+    (s) => s.size,
+    () => -1
+  );
+
+export async function assertArchives(
+  folder: string,
+  files: { name: string; file: string; bytes: number }[]
+): Promise<void> {
+  for (const f of files) {
+    const size = await sizeOf(folder, f.file);
+    if (size !== f.bytes)
+      throw unprocessable(`The archive of ${f.name} is ${size < 0 ? 'missing' : 'damaged'} in the backup folder`);
+  }
+}
+
+/** Those that are not there, or not as long as they should be. */
+export async function missingFiles<T extends { file: string; bytes: number }>(
+  folder: string,
+  files: T[]
+): Promise<T[]> {
+  const sizes = await Promise.all(files.map((f) => sizeOf(folder, f.file)));
+  return files.filter((f, i) => sizes[i] !== f.bytes);
+}
+
+/** The complete files of a backup; none if it does not exist. */
+export async function filesIn(folder: string): Promise<{ name: string; size: number }[]> {
+  const names = await fs.readdir(resolveInside(folder)).catch(() => [] as string[]);
+  const files = await Promise.all(
+    names.filter((n) => !n.endsWith('.part')).map(async (name) => ({ name, size: await sizeOf(folder, name) }))
+  );
+  return files.filter((f) => f.size >= 0);
+}
+
+/** Names of the folders in a folder, newest first (they start with the time). */
+export async function foldersIn(folder: string): Promise<string[]> {
+  const entries = await fs.readdir(resolveInside(folder), { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort()
+    .reverse();
+}
+
+/** Backups of Docker Web UI itself: their folder below BACKUP_DIR, and the file each of them has. */
+export const APP_ROOT = 'app';
+export const APP_FILE = 'docker-web-ui.json.gz';
+
+export async function removeFile(folder: string, file: string): Promise<void> {
+  await fs.rm(resolveInside(folder, file), { force: true });
 }
 
 export const readArchive = (folder: string, file: string): Readable => createReadStream(resolveInside(folder, file));

@@ -1,11 +1,11 @@
 /**
  * Updating Docker Web UI from Docker Web UI. A container cannot recreate itself (it would be stopped halfway),
- * so after the new image is pulled a short-lived helper container from that image runs
- * `docker compose up -d --no-deps <service>` for the project the app was started in, using the compose files
- * on the host. If the helper fails while this app still runs, its output is kept as `lastError`; helpers that
+ * so after the new images are pulled a short-lived helper container from the app image runs
+ * `docker compose up -d --no-deps <services>` for the project the app was started in, using the compose files
+ * on the host. Every running service of that project is covered (the database too), and only those whose image
+ * changed are recreated. If the helper fails while this app still runs, its output is kept as `lastError`; helpers that
  * have exited are removed when the (new) app starts.
  */
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Docker from 'dockerode';
@@ -13,9 +13,11 @@ import { config } from './config';
 import { getDriver } from './environments/registry';
 import { LOCAL_ENV_ID } from './environments/types';
 import { pullImage, registryAuthFor } from './dockerclient/client';
-import { updateReport, type UpdateStatus } from './updates/checker';
+import { updateReport, type ContainerUpdate, type UpdateStatus } from './updates/checker';
 import { badRequest, conflict } from './lib/errors';
 import { audit } from './audit';
+import { appVersion } from './version';
+import { backupBeforeUpdate } from './backups/app';
 
 export const SELF_UPDATE_LABEL = 'dwui.self-update';
 const PROJECT_LABEL = 'com.docker.compose.project';
@@ -24,20 +26,8 @@ const WORKDIR_LABEL = 'com.docker.compose.project.working_dir';
 const CONFIG_LABEL = 'com.docker.compose.project.config_files';
 /** How long a started update blocks another one (the app is normally replaced well before). */
 const UPDATE_LOCK_MS = 5 * 60_000;
+const ONEOFF_LABEL = 'com.docker.compose.oneoff';
 const HOST_COMMAND = 'docker compose pull && docker compose up -d';
-
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    return pkg.version ?? 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
-
-export const appVersion = readVersion();
 
 export interface SelfInfo {
   version: string;
@@ -47,8 +37,11 @@ export interface SelfInfo {
   service: string | null;
   workingDir: string | null;
   configFiles: string[];
+  /** `update_available` when any service of the app's project has one, else the app's own status. */
   updateStatus: UpdateStatus;
   updateReason?: string;
+  /** The app and the other running services of its project, which are updated with it. */
+  services: ContainerUpdate[];
   /** Whether the app can update itself; otherwise `reason` says why and what to run instead. */
   supported: boolean;
   reason?: string;
@@ -56,6 +49,24 @@ export interface SelfInfo {
   updating: boolean;
   /** Output of the last update that failed while this app kept running. */
   lastError: string | null;
+}
+
+/** A container an update covers: the app itself or another running service of its project. */
+export interface ProjectContainer {
+  id: string;
+  service: string;
+  image: string;
+  imageId: string;
+}
+
+export interface SelfUpdateResult {
+  started: boolean;
+  upToDate: boolean;
+  image: string;
+  /** Services that are recreated because their image changed. */
+  services: string[];
+  /** Services left alone because their image could not be pulled. */
+  skipped: Array<{ service: string; image: string; error: string }>;
 }
 
 /** What self-update needs to know about the container, from `docker inspect`. */
@@ -68,7 +79,11 @@ export interface OwnContainer {
   socketSource: string;
 }
 
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isImageId = (ref: string) => ref.startsWith('sha256:') || /^[0-9a-f]{12,64}$/.test(ref);
+
+/** Whether the reference is a tag, which can move to a newer image (not a digest or an image id). */
+const isTag = (ref: string) => !!ref && !ref.includes('@') && !isImageId(ref);
 
 export function ownFromInspect(info: Docker.ContainerInspectInfo, socketPath = config.dockerSocket): OwnContainer {
   const socketMount = (info.Mounts ?? []).find((m) => m.Destination === socketPath);
@@ -87,7 +102,7 @@ export function unsupportedReason(own: OwnContainer | null): string | null {
   const l = own.labels;
   if (!l[PROJECT_LABEL] || !l[SERVICE_LABEL] || !l[WORKDIR_LABEL] || !l[CONFIG_LABEL])
     return 'Docker Web UI was not started with Docker Compose, so it cannot recreate itself.';
-  if (!own.image || own.image.includes('@') || isImageId(own.image))
+  if (!isTag(own.image))
     return 'The app image is pinned to a digest or an image id; change the tag on the host to update.';
   return null;
 }
@@ -95,8 +110,8 @@ export function unsupportedReason(own: OwnContainer | null): string | null {
 /** Waits for the app to answer the update request, then runs compose with a clean environment. */
 export const HELPER_SCRIPT = 'sleep 3 && exec env -i PATH="$PATH" HOME=/root docker compose "$@"';
 
-/** The helper container that recreates the app service with compose. Values go in as argv, never as shell code. */
-export function helperOptions(own: OwnContainer): Docker.ContainerCreateOptions {
+/** The helper container that recreates `services` with compose. Values go in as argv, never as shell code. */
+export function helperOptions(own: OwnContainer, services: string[]): Docker.ContainerCreateOptions {
   const l = own.labels;
   const workingDir = l[WORKDIR_LABEL];
   const configFiles = l[CONFIG_LABEL].split(',').filter(Boolean);
@@ -111,7 +126,7 @@ export function helperOptions(own: OwnContainer): Docker.ContainerCreateOptions 
     'up',
     '-d',
     '--no-deps',
-    l[SERVICE_LABEL]
+    ...services
   ];
   return {
     name: `dwui-self-update-${Date.now()}`,
@@ -140,6 +155,39 @@ async function inspectOwn(docker: Docker): Promise<OwnContainer | null> {
   }
 }
 
+/**
+ * The other running services of the app's project. Containers started with other compose files are left out:
+ * the helper uses the app's files, where those services may not exist.
+ */
+async function siblingsOf(docker: Docker, own: OwnContainer): Promise<ProjectContainer[]> {
+  const project = own.labels[PROJECT_LABEL];
+  if (!project) return [];
+  const listed = await docker.listContainers({
+    filters: JSON.stringify({ label: [`${PROJECT_LABEL}=${project}`] })
+  });
+  const siblings = listed.filter((c) => {
+    const service = c.Labels[SERVICE_LABEL];
+    return (
+      service &&
+      service !== own.labels[SERVICE_LABEL] &&
+      c.Labels[ONEOFF_LABEL] !== 'True' &&
+      c.Labels[CONFIG_LABEL] === own.labels[CONFIG_LABEL]
+    );
+  });
+  // Inspected, because the list shows an image id instead of the tag once the tag has moved.
+  const found = await Promise.all(
+    siblings.map(async (c): Promise<ProjectContainer | null> => {
+      try {
+        const info = await docker.getContainer(c.Id).inspect();
+        return { id: c.Id, service: c.Labels[SERVICE_LABEL], image: info.Config?.Image ?? '', imageId: info.Image };
+      } catch {
+        return null; // removed meanwhile
+      }
+    })
+  );
+  return found.filter((c) => c !== null);
+}
+
 let updatingSince = 0;
 let lastError: string | null = null;
 const isUpdating = () => Date.now() - updatingSince < UPDATE_LOCK_MS;
@@ -150,12 +198,20 @@ export async function selfInfo(): Promise<SelfInfo> {
   const reason = unsupportedReason(own);
   let updateStatus: UpdateStatus = 'unknown';
   let updateReason: string | undefined;
+  let services: ContainerUpdate[] = [];
   if (own) {
-    const mine = (await updateReport(driver).catch(() => null))?.containers.find((c) => c.id === own.id);
+    const [report, siblings] = await Promise.all([
+      updateReport(driver).catch(() => null),
+      siblingsOf(driver.docker(), own).catch(() => [])
+    ]);
+    const find = (id: string) => report?.containers.find((c) => c.id === id);
+    const mine = find(own.id);
+    services = [mine, ...siblings.map((c) => find(c.id))].filter((c) => c !== undefined);
     if (mine) {
       updateStatus = mine.status;
       updateReason = mine.reason;
     }
+    if (services.some((c) => c.status === 'update_available')) updateStatus = 'update_available';
   }
   return {
     version: appVersion,
@@ -167,6 +223,7 @@ export async function selfInfo(): Promise<SelfInfo> {
     configFiles: (own?.labels[CONFIG_LABEL] ?? '').split(',').filter(Boolean),
     updateStatus,
     updateReason,
+    services,
     supported: !reason,
     reason: reason ?? undefined,
     hostCommand: HOST_COMMAND,
@@ -176,36 +233,55 @@ export async function selfInfo(): Promise<SelfInfo> {
 }
 
 /**
- * Pulls the app's image and, when it changed, starts the helper that recreates the app with it.
- * Resolves before the app goes down; the caller should expect the server to restart shortly after.
+ * Pulls the images of the app and the other services of its project and starts the helper that recreates those
+ * whose image changed. A service whose image cannot be pulled (a local build, say) is skipped; only the app's own
+ * must succeed. Resolves before anything goes down; the caller should expect the app or its database to restart
+ * shortly after.
  */
-export async function startSelfUpdate(
-  docker: Docker = getDriver(LOCAL_ENV_ID).docker()
-): Promise<{ started: boolean; upToDate: boolean; image: string }> {
+export async function startSelfUpdate(docker: Docker = getDriver(LOCAL_ENV_ID).docker()): Promise<SelfUpdateResult> {
   if (isUpdating()) throw conflict('An update of Docker Web UI is already running');
   const own = await inspectOwn(docker);
   const reason = unsupportedReason(own);
   if (reason || !own) throw badRequest(`${reason} Update it on the host instead: ${HOST_COMMAND}`);
   updatingSince = Date.now();
   try {
-    await pullImage(docker, own.image, await registryAuthFor(own.image));
-    const pulled = await docker.getImage(own.image).inspect();
-    if (pulled.Id === own.imageId) {
-      updatingSince = 0;
-      return { started: false, upToDate: true, image: own.image };
+    const pull = async (image: string) => {
+      await pullImage(docker, image, await registryAuthFor(image));
+      return (await docker.getImage(image).inspect()).Id;
+    };
+    const changed = new Set<string>();
+    const skipped: SelfUpdateResult['skipped'] = [];
+    if ((await pull(own.image)) !== own.imageId) changed.add(own.labels[SERVICE_LABEL]);
+    for (const c of await siblingsOf(docker, own)) {
+      if (!isTag(c.image)) continue;
+      try {
+        if ((await pull(c.image)) !== c.imageId) changed.add(c.service);
+      } catch (err) {
+        skipped.push({ service: c.service, image: c.image, error: errorText(err) });
+      }
     }
+    const services = [...changed];
+    if (services.length === 0) {
+      updatingSince = 0;
+      return { started: false, upToDate: skipped.length === 0, image: own.image, services, skipped };
+    }
+    // The last step that can fail without having changed anything.
+    await backupBeforeUpdate();
     lastError = null;
-    const helper = await docker.createContainer(helperOptions(own));
+    const helper = await docker.createContainer(helperOptions(own, services));
     await helper.start();
     void watchHelper(helper);
-    return { started: true, upToDate: false, image: own.image };
+    return { started: true, upToDate: false, image: own.image, services, skipped };
   } catch (err) {
     updatingSince = 0;
     throw err;
   }
 }
 
-/** Still running when the helper exits means the update did not replace this app: keep why, then clean up. */
+/**
+ * Still running when the helper exits means the update did not replace this app: it failed, or only other
+ * services had a new image. Keeps why it failed, then cleans up.
+ */
 async function watchHelper(helper: Docker.Container): Promise<void> {
   try {
     const { StatusCode } = (await helper.wait()) as { StatusCode: number };
