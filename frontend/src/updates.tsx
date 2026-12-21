@@ -38,6 +38,8 @@ export function versionChange(u: ContainerUpdate): string | null {
 export interface UpdateReport {
   checkedAt: string | null;
   checking: boolean;
+  /** The versions behind moving tags are still being looked up. */
+  resolvingVersions: boolean;
   intervalHours: number;
   error: string | null;
   containers: ContainerUpdate[];
@@ -53,6 +55,9 @@ export interface Updates {
   /** Containers of the compose project that have an update. */
   forProject: (project: string) => ContainerUpdate[];
 }
+
+/** How often a report is asked for again while the versions of new images are being looked up. */
+export const RESOLVE_POLL_MS = 3000;
 
 export function useUpdates(): Updates {
   const [report, setReport] = useState<UpdateReport | null>(null);
@@ -71,6 +76,14 @@ export function useUpdates(): Updates {
     const t = setInterval(() => void reload(), 60_000);
     return () => clearInterval(t);
   }, [reload]);
+
+  // Which version "newer" is comes in after the check: asked for again until it is known.
+  const resolving = !!report?.resolvingVersions;
+  useEffect(() => {
+    if (!resolving) return;
+    const t = setTimeout(() => void reload(), RESOLVE_POLL_MS);
+    return () => clearTimeout(t);
+  }, [resolving, report, reload]);
 
   const check = useCallback(async () => {
     setChecking(true);
