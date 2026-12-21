@@ -3,6 +3,7 @@ import { listStacks, type Stack } from './db/repos/stacks';
 import { getActiveJob, startBackup, startJob, whenIdle } from './compose/jobs';
 import { appBackupSettings, backupApp } from './backups/app';
 import { serverTimezone } from './lib/schedule';
+import { AppError } from './lib/errors';
 import { notify } from './notifications/dispatch';
 
 /** Running redeploy schedules by stack, with what they were made from. */
@@ -111,8 +112,19 @@ function refreshBackups(stacks: Stack[]): void {
 /** One scheduled backup after the other, also of different stacks: most are set to the same hour. */
 let queue: Promise<void> = Promise.resolve();
 
+/** Stacks with a scheduled backup that is queued or running, so a redeploy set to the same hour waits for it. */
+const pendingBackups = new Map<number, number>();
+
 function queueBackup(stackId: number): void {
-  queue = queue.then(() => backupNow(stackId)).catch((err: unknown) => console.error('[scheduler] backup:', err));
+  pendingBackups.set(stackId, (pendingBackups.get(stackId) ?? 0) + 1);
+  queue = queue
+    .then(() => backupNow(stackId))
+    .catch((err: unknown) => console.error('[scheduler] backup:', err))
+    .finally(() => {
+      const left = (pendingBackups.get(stackId) ?? 1) - 1;
+      if (left > 0) pendingBackups.set(stackId, left);
+      else pendingBackups.delete(stackId);
+    });
 }
 
 const BACKUP_WAIT_MS = 60 * 60_000;
@@ -154,19 +166,32 @@ async function triggerAuto(stackId: number): Promise<void> {
   const { findStackById } = await import('./db/repos/stacks');
   const stack: Stack | null = await findStackById(stackId);
   if (!stack) return;
-  // A backup set to the same hour is waited for.
-  if (getActiveJob(stack.id)?.action === 'backup') await whenIdle(stack.id, BACKUP_WAIT_MS);
-  if (getActiveJob(stack.id)) {
-    void notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
-    return;
-  }
-  try {
-    await startJob(stack, 'up', { type: 'system', id: null, label: 'schedule' });
-  } catch (err) {
-    void notify('deploy.failed', {
-      stack: stack.name,
-      action: 'up',
-      error: err instanceof Error ? err.message : 'scheduled deploy could not start'
-    });
+  // A backup set to the same hour goes first, and is waited for: also one that is only queued, or that reserved
+  // the stack while this deploy was still being checked (startJob looks at the server before it reserves).
+  const until = Date.now() + BACKUP_WAIT_MS;
+  for (;;) {
+    while (pendingBackups.has(stack.id) && Date.now() < until) await new Promise((r) => setTimeout(r, 2000));
+    if (getActiveJob(stack.id)?.action === 'backup') await whenIdle(stack.id, Math.max(0, until - Date.now()));
+    if (getActiveJob(stack.id)) {
+      void notify('deploy.skipped', { stack: stack.name, reason: 'already deploying' });
+      return;
+    }
+    try {
+      await startJob(stack, 'up', { type: 'system', id: null, label: 'schedule' });
+      return;
+    } catch (err) {
+      if (err instanceof AppError && err.status === 409) {
+        if (Date.now() < until && (pendingBackups.has(stack.id) || getActiveJob(stack.id)?.action === 'backup'))
+          continue;
+        void notify('deploy.skipped', { stack: stack.name, reason: err.message });
+        return;
+      }
+      void notify('deploy.failed', {
+        stack: stack.name,
+        action: 'up',
+        error: err instanceof Error ? err.message : 'scheduled deploy could not start'
+      });
+      return;
+    }
   }
 }
