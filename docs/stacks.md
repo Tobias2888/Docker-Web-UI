@@ -42,6 +42,8 @@ stack created and the host folders in its stack folder that its containers mount
 While the files are read, the containers using them are **paused**: frozen, not stopped. All files are then from the same
 moment, as after a power cut, which databases recover from. Requests wait until it is over, which for large volumes can
 take minutes. If Docker Web UI is stopped in between, it resumes the containers when it starts again.
+Docker calls a paused container unhealthy until its next health check succeeds, so a backup only ends (and an update only
+goes on) once the containers that have such a check passed it, at most 5 minutes later.
 
 Folders elsewhere on the server (`/mnt/photos`) are listed in the settings and only backed up if an admin ticks them; any
 volume or folder can be left out there.

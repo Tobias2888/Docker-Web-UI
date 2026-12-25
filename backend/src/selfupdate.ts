@@ -42,6 +42,8 @@ export interface SelfInfo {
   updateReason?: string;
   /** The app and the other running services of its project, which are updated with it. */
   services: ContainerUpdate[];
+  /** The versions of new images are still being looked up: asking again soon may name them. */
+  resolvingVersions: boolean;
   /** Whether the app can update itself; otherwise `reason` says why and what to run instead. */
   supported: boolean;
   reason?: string;
@@ -199,11 +201,13 @@ export async function selfInfo(): Promise<SelfInfo> {
   let updateStatus: UpdateStatus = 'unknown';
   let updateReason: string | undefined;
   let services: ContainerUpdate[] = [];
+  let resolvingVersions = false;
   if (own) {
     const [report, siblings] = await Promise.all([
       updateReport(driver).catch(() => null),
       siblingsOf(driver.docker(), own).catch(() => [])
     ]);
+    resolvingVersions = !!report?.resolvingVersions;
     const find = (id: string) => report?.containers.find((c) => c.id === id);
     const mine = find(own.id);
     services = [mine, ...siblings.map((c) => find(c.id))].filter((c) => c !== undefined);
@@ -224,6 +228,7 @@ export async function selfInfo(): Promise<SelfInfo> {
     updateStatus,
     updateReason,
     services,
+    resolvingVersions,
     supported: !reason,
     reason: reason ?? undefined,
     hostCommand: HOST_COMMAND,

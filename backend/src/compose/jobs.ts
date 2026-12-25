@@ -549,8 +549,16 @@ async function runJob(
       // Downloaded first: the backup is then from right before the switch, and a failed download costs nothing.
       // Built images are left to `up`, which pulls what they are based on.
       if (!stack.allow_build) {
-        const code = await composeStep(job, { action: 'pull', withEnvFile: envText !== null });
-        if (code !== 0) return code;
+        const op: ComposeOperation = { action: 'pull', withEnvFile: envText !== null };
+        if ((await composeStep(job, op)) !== 0) {
+          // An image that has `build` as well may exist on this host only. All others are needed.
+          const code = await composeStep(job, { ...op, ignoreBuildable: true });
+          if (code !== 0) return code;
+          job.print(
+            'WARNING: images of services with `build` could not be downloaded, see above. The ones on the host are used.',
+            'stderr'
+          );
+        }
         pull = 'missing';
       }
       try {

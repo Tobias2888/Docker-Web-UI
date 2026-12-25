@@ -3011,6 +3011,81 @@ describe('docker-web-ui integration', () => {
       }
     });
 
+    it(
+      'updates a stack whose services wait for a healthy one, right after its backup',
+      { timeout: 240000 },
+      async () => {
+        if (!netOk || !dockerPull('registry:2')) return;
+        const name = `dwui-upd-${process.pid}`;
+        const api = `/api/stacks/${name}`;
+        const registry = `${name}-registry`;
+        const image = `localhost:${await freePort()}/app:latest`;
+        const onlyHere = `dwui-it/only-here-${process.pid}:latest`;
+        const deploy = async () => {
+          await expectStatus(admin, 'POST', `${api}/deploy`, 200, { action: 'up', pull: 'always' });
+          await waitForCondition(async () => !(await admin.get(`${api}/status`)).json.deploying, 90000, 300);
+          return (await admin.get(`${api}/jobs`)).json.jobs[0];
+        };
+        // Asked in the container: an image from a registry can have another id than the one it was pushed from.
+        const runsNginx = (service: string) =>
+          docker('exec', `${name}-${service}-1`, 'sh', '-c', 'command -v nginx || echo no') !== 'no';
+        const push = (from: string) => {
+          docker('tag', from, image);
+          docker('push', '-q', image);
+        };
+        docker('run', '-d', '--name', registry, '-p', `127.0.0.1:${image.split(/[:/]/)[1]}:5000`, 'registry:2');
+        try {
+          await waitForCondition(async () => {
+            try {
+              push(ALPINE);
+              return true;
+            } catch {
+              return false;
+            }
+          }, 30000);
+          docker('tag', ALPINE, onlyHere);
+          await expectStatus(admin, 'POST', '/api/stacks', 200, { name });
+          // Without it a compose file with `build` is refused; building stays off.
+          await expectStatus(admin, 'PUT', `${api}/flags`, 200, { trusted: true });
+          await expectStatus(admin, 'PUT', `${api}/manifest`, 200, {
+            yaml:
+              `services:\n` +
+              `  app:\n    image: ${image}\n    build: .\n    init: true\n    command: sleep 600\n` +
+              `    depends_on: { database: { condition: service_healthy } }\n` +
+              `  local:\n    image: ${onlyHere}\n    build: .\n    init: true\n    command: sleep 600\n` +
+              `  database:\n    image: ${ALPINE}\n    init: true\n    command: sleep 600\n    volumes: ["data:/d"]\n` +
+              `    healthcheck: { test: ["CMD", "true"], interval: 8s, start_period: 5s, start_interval: 1s }\n` +
+              `volumes: { data: }\n`
+          });
+          await expectStatus(admin, 'POST', `${api}/deploy`, 200, { action: 'up', pull: 'missing' });
+          await waitForCondition(async () => !(await admin.get(`${api}/status`)).json.deploying, 90000, 300);
+          expect(runsNginx('app')).toBe(false);
+          await new Promise((r) => setTimeout(r, 6000)); // past the start period, in which checks are more frequent
+
+          // A new version in the registry; on this host the tag is still the old one.
+          push(NGINX);
+          docker('tag', ALPINE, image);
+          const job = await deploy();
+          expect(job.status, job.output).toBe('success');
+          expect(job.output).toContain(`Volume ${name}_data Backed up`);
+          expect(runsNginx('app')).toBe(true);
+          // What no registry has is no reason to fail, but is said.
+          expect(runsNginx('local')).toBe(false);
+          expect(job.output).toContain('could not be downloaded');
+        } finally {
+          await admin.del(`${api}?data=true&backups=true`);
+          dockerRm(registry);
+          for (const ref of [image, onlyHere]) {
+            try {
+              docker('rmi', ref);
+            } catch {
+              // gone already
+            }
+          }
+        }
+      }
+    );
+
     it('checks settings and cleans up old backups', { timeout: 120000 }, async () => {
       if (!netOk) return;
       const { settings, volumes } = await overview();

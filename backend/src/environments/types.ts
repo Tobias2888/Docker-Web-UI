@@ -17,6 +17,8 @@ export interface ComposeOperation {
   action: 'up' | 'down' | 'pull' | 'config';
   /** `up` only: `always` re-pulls every image, `missing` pulls only images not on the host. */
   pull?: 'always' | 'missing';
+  /** `pull` only: leave out images that compose could also build. */
+  ignoreBuildable?: boolean;
   /** The stack has a .env that compose must read for ${VAR} interpolation. */
   withEnvFile: boolean;
   /** `up` only: build images (the stack's allow-build flag). */
