@@ -24,6 +24,7 @@ import { releaseExplorer } from '../dockerclient/volumeExplorer';
 import { driverForStack } from '../environments/registry';
 import { errorMessage } from '../lib/errors';
 import { archiveNameFor, folderChoices, outermost, usesFolder } from './folders';
+import { healthBeforePause, waitUntilHealthy, type HealthCheck } from './health';
 import { copyOffsite, dropOffsite } from './offsite';
 import { assertSpace, createFolder, folderFor, mb, readArchive, removeFolder, writeArchive } from './storage';
 
@@ -165,13 +166,21 @@ export async function backupStack(
   const backup = await repo.createBackup({ stackId, kind, folder, versionId });
   const done: repo.BackupVolume[] = [];
   let paused: string[] = [];
+  let checks: HealthCheck[] = [];
   try {
     await createFolder(folder);
     await assertSpace(folder, await spaceNeeded(docker, stack, items));
 
     try {
       if (stack.backup_pause)
-        paused = await pauseWriters(docker, stack, items, backup.id, print, driver.isOwnContainer.bind(driver));
+        ({ paused, checks } = await pauseWriters(
+          docker,
+          stack,
+          items,
+          backup.id,
+          print,
+          driver.isOwnContainer.bind(driver)
+        ));
       for (const item of items) {
         const label = `${TITLE[item.kind]} ${item.name}`;
         print(` ${label} Backing up`);
@@ -211,6 +220,12 @@ export async function backupStack(
   await dropOldBackups(stack, protect).catch((err: unknown) =>
     print(`Could not delete old backups: ${errorMessage(err)}`)
   );
+  // What gets restored is taken down next anyway.
+  if (checks.length && kind !== 'restore') {
+    print(`Waiting until ${checks.map((c) => c.name).join(', ')} passed a health check again`);
+    const late = await waitUntilHealthy(docker, checks);
+    if (late.length) print(`WARNING: ${late.join(', ')} did not get healthy again after the backup`);
+  }
   return { ...backup, status: 'success', volumes: done };
 }
 
@@ -221,14 +236,14 @@ async function pauseWriters(
   backupId: number,
   print: Print,
   isOwn: (id: string) => boolean
-): Promise<string[]> {
+): Promise<{ paused: string[]; checks: HealthCheck[] }> {
   const containers = await docker.listContainers({
     filters: JSON.stringify({ label: [`${PROJECT_LABEL}=${stack.name}`], status: ['running'] })
   });
   // Docker Web UI's own stack: pausing it or its database would leave nobody to resume them.
   if (containers.some((c) => isOwn(c.Id))) {
     print('This stack runs Docker Web UI itself: backed up without pausing its containers');
-    return [];
+    return { paused: [], checks: [] };
   }
   const writers = containers.filter((c) => items.some((item) => uses(c, item)));
   // Written down first: if the app is cut off now, its next start resumes them.
@@ -237,18 +252,21 @@ async function pauseWriters(
     writers.map((c) => c.Id)
   );
   const paused: string[] = [];
+  const checks: HealthCheck[] = [];
   await Promise.all(
     writers.map(async (c) => {
       try {
+        const check = await healthBeforePause(docker, c.Id);
         await docker.getContainer(c.Id).pause();
         paused.push(c.Id);
+        if (check) checks.push(check);
       } catch (err) {
         print(`Could not pause ${containerLabel(c)}, backing up while it runs: ${errorMessage(err)}`);
       }
     })
   );
   if (paused.length) print(`Paused while their files are read: ${writers.map(containerLabel).join(', ')}`);
-  return paused;
+  return { paused, checks };
 }
 
 /**
