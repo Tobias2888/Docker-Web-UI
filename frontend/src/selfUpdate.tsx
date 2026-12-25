@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, errorMessage } from './api';
 import { confirmDialog } from './confirm';
 import { Badge, Button, Card, Spinner, toast } from './ui';
-import { versionChange, type ContainerUpdate } from './updates';
+import { RESOLVE_POLL_MS, versionChange, type ContainerUpdate } from './updates';
 
 /** Docker Web UI's own version and updating it (see the server's selfupdate.ts). */
 
@@ -18,6 +18,8 @@ export interface SelfInfo {
   updateReason?: string;
   /** The app and the other running services of its project (the database), updated together. */
   services: ContainerUpdate[];
+  /** The versions of new images are still being looked up. */
+  resolvingVersions: boolean;
   supported: boolean;
   reason?: string;
   hostCommand: string;
@@ -50,6 +52,13 @@ export function useSelfInfo(enabled: boolean) {
     const t = setInterval(() => void reload(), 5 * 60_000);
     return () => clearInterval(t);
   }, [enabled, reload]);
+  // Which version "newer" is comes in after the check: asked for again until it is known.
+  const resolving = enabled && !!info?.resolvingVersions;
+  useEffect(() => {
+    if (!resolving) return;
+    const t = setTimeout(() => void reload(), RESOLVE_POLL_MS);
+    return () => clearTimeout(t);
+  }, [resolving, info, reload]);
   return { info, setInfo, reload };
 }
 

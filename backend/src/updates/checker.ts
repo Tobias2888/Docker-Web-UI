@@ -133,17 +133,21 @@ async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<voi
   state.failed = results.some((x) => x.unreachable) && !results.some((x) => x.digest);
 
   // Versions behind moving tags are extra information: looked up after the check has answered, shown once
-  // found, never an error.
-  if (state.resolving) return;
+  // found, never an error. A lookup still running from an earlier check is waited for, then this one's digests too.
   const localDigests = new Map(images.map((i) => [i.Id, (i.RepoDigests ?? []).map(digestOf)]));
-  state.resolving = eachLimited(refs, async (ref) => {
-    const now = remote.get(ref)?.digest;
-    if (!now) return;
-    const running = withRefs.filter((x) => x.ref === ref).flatMap((x) => localDigests.get(x.c.ImageID) ?? []);
-    await resolveVersions(ref, [now, ...new Set(running)]).catch(() => {});
-  }).finally(() => {
-    state.resolving = null;
-  });
+  const resolving: Promise<void> = (state.resolving ?? Promise.resolve())
+    .then(() =>
+      eachLimited(refs, async (ref) => {
+        const now = remote.get(ref)?.digest;
+        if (!now) return;
+        const running = withRefs.filter((x) => x.ref === ref).flatMap((x) => localDigests.get(x.c.ImageID) ?? []);
+        await resolveVersions(ref, [now, ...new Set(running)]).catch(() => {});
+      })
+    )
+    .finally(() => {
+      if (state.resolving === resolving) state.resolving = null;
+    });
+  state.resolving = resolving;
 }
 
 /** Looks up the registries now (or joins a check already running). */
@@ -169,6 +173,8 @@ export async function checkEnvironment(driver: EnvironmentDriver, opts: { force?
 export interface UpdateReport {
   checkedAt: string | null;
   checking: boolean;
+  /** The versions behind moving tags are still being looked up: asking again soon may name them. */
+  resolvingVersions: boolean;
   /** Hours between automatic checks; 0 = only when asked. */
   intervalHours: number;
   error: string | null;
@@ -200,6 +206,7 @@ export async function updateReport(driver: EnvironmentDriver): Promise<UpdateRep
   return {
     checkedAt: state.checkedAt?.toISOString() ?? null,
     checking: !!state.running,
+    resolvingVersions: !!state.resolving,
     intervalHours: config.updateCheckHours,
     error: state.lastError,
     containers: containers.map(({ c, ref }) => {
