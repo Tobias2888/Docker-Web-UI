@@ -17,7 +17,7 @@ export type Config = {
   publicHost: string | null;
   /** Audit log entries older than this are deleted daily; 0 keeps them forever. */
   auditRetentionDays: number;
-  /** Hours between automatic checks for newer container images; 0 = only when asked. */
+  /** Hours between automatic checks for newer container images; 0 = only when asked and after deploys. */
   updateCheckHours: number;
   /**
    * Seconds between background readings of container stats, which keep the last two minutes ready for the usage

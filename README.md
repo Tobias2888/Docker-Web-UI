@@ -10,7 +10,7 @@ Self-hosted web UI and API to manage Docker stacks, containers, images, volumes 
     already use your own registration instead, see [Cloud drives](docs/backups.md#cloud-drives). Proton Drive has no
     official access for other apps yet; rclone's may break when Proton changes something.
 - **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`) and a volume file explorer (browse, edit, upload, download, rename and delete files)
-- **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, or on demand), with one-click Pull & redeploy
+- **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, after each deploy of a stack, or on demand), with one-click Pull & redeploy
 - **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants
 - **Registries**, **webhooks** (GitHub, Docker Hub, notifications), an **external API** and **MCP for AI agents**
 - Encrypted secrets, revocable sessions, login throttling and a full **activity log**
@@ -164,7 +164,7 @@ STACKS_DIR=/home/you/docker-web-ui/stacks
 # Only send outgoing webhooks to public addresses (by default LAN targets like ntfy are allowed).
 # WEBHOOK_BLOCK_PRIVATE=false
 
-# Hours between checks for newer container images in their registries (0 = only when asked).
+# Hours between checks for newer container images in their registries (0 = only when asked and after deploys).
 # UPDATE_CHECK_HOURS=6
 
 # Seconds between background readings of container CPU, memory and I/O, so the usage charts open with the last

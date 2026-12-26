@@ -266,6 +266,8 @@ export type HubEvent =
   | { type: 'containers.remove'; data: { id: string } }
   /** A deploy, backup … of a stack has started, whoever started it. */
   | { type: 'stack.job'; data: { project: string; action: StackJob; pullAll: boolean } }
+  /** A stack's images were looked up in their registries after a deploy: `/api/updates` has news. */
+  | { type: 'updates.checked'; data: { project: string } }
   | { type: 'event'; data: { kind: string; action?: string; id: string } };
 
 // ---- Admin ----
