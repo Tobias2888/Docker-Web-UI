@@ -19,6 +19,9 @@ resolve to `$STACKS_DIR/<stack>/n8n` on the host, where the Docker engine looks 
 newest version of every image first. **Down** stops and removes the stack's containers. Stacks can also be
 redeployed on a schedule, by [webhooks](API.md) or from [CI](github-actions.md).
 
+After every successful deploy or rollback, however it was started, the stack's images are looked up in their registries
+again, so its update badge is current.
+
 **Settings → Redeploy automatically** (admins) pulls and redeploys a stack every day, week or month at a time you
 pick, or on a cron expression. Times are in your browser's time zone when you switch it on, and follow daylight
 saving. Only containers whose image or settings changed are recreated, and a stack that is down is started. Tags like

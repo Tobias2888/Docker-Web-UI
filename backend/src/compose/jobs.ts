@@ -21,6 +21,7 @@ import { updateStack } from '../db/repos/stacks';
 import { audit } from '../audit';
 import * as manager from './manager';
 import { notify } from '../notifications/dispatch';
+import { checkProject } from '../updates/checker';
 
 export interface ContainerStatus {
   id: string;
@@ -636,6 +637,12 @@ const TRANSIENT_PULL_RE = /^\s*[0-9a-f]{12}\s+(Pulling fs layer|Waiting|Download
 /** Layer progress lines compose repeats while pulling (the final "Pull complete" etc. are kept). */
 export const isTransientPullLine = (line: string) => TRANSIENT_PULL_RE.test(line);
 
+/** Looks for newer images of a stack that was just deployed, and tells the open pages when that is known. */
+async function checkForUpdates(stack: Stack): Promise<void> {
+  await checkProject(driverForStack(stack), stack.name);
+  hub.broadcast({ type: 'updates.checked', data: { project: stack.name, env: stack.environment_id } });
+}
+
 async function finishUp(job: ActiveJob, code: number) {
   try {
     job.setStatuses(await containerStatusesForProject(driverForStack(job.stack).docker(), job.stack.name));
@@ -645,6 +652,9 @@ async function finishUp(job: ActiveJob, code: number) {
   const ok = code === 0;
   const isBackup = job.action === 'backup';
   job.finish(code);
+  // In the background: a slow registry must not hold up the next job. A restore changes no images.
+  if (ok && (job.action === 'up' || job.action === 'rollback'))
+    void checkForUpdates(job.stack).catch((err: unknown) => console.error('[jobs] update check failed:', err));
   await finishJob(job.id, ok ? 'success' : 'failed');
   // A backup says nothing about whether the stack is deployed.
   if (!isBackup)

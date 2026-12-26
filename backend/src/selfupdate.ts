@@ -13,7 +13,7 @@ import { config } from './config';
 import { getDriver } from './environments/registry';
 import { LOCAL_ENV_ID } from './environments/types';
 import { pullImage, registryAuthFor } from './dockerclient/client';
-import { updateReport, type ContainerUpdate, type UpdateStatus } from './updates/checker';
+import { checkProject, updateReport, type ContainerUpdate, type UpdateStatus } from './updates/checker';
 import { badRequest, conflict } from './lib/errors';
 import { audit } from './audit';
 import { appVersion } from './version';
@@ -275,7 +275,7 @@ export async function startSelfUpdate(docker: Docker = getDriver(LOCAL_ENV_ID).d
     lastError = null;
     const helper = await docker.createContainer(helperOptions(own, services));
     await helper.start();
-    void watchHelper(helper);
+    void watchHelper(helper, own.labels[PROJECT_LABEL]);
     return { started: true, upToDate: false, image: own.image, services, skipped };
   } catch (err) {
     updatingSince = 0;
@@ -287,7 +287,7 @@ export async function startSelfUpdate(docker: Docker = getDriver(LOCAL_ENV_ID).d
  * Still running when the helper exits means the update did not replace this app: it failed, or only other
  * services had a new image. Keeps why it failed, then cleans up.
  */
-async function watchHelper(helper: Docker.Container): Promise<void> {
+async function watchHelper(helper: Docker.Container, project: string): Promise<void> {
   try {
     const { StatusCode } = (await helper.wait()) as { StatusCode: number };
     // Give the old container a moment to be stopped by a successful run before calling it a failure.
@@ -301,6 +301,9 @@ async function watchHelper(helper: Docker.Container): Promise<void> {
         resource: 'system',
         detail: { exitCode: StatusCode, output: lastError.slice(-2000) }
       });
+    } else {
+      // Only other services were replaced. A replaced app checks everything soon after it starts, unless that is off.
+      await checkProject(getDriver(LOCAL_ENV_ID), project);
     }
     await helper.remove({ force: true }).catch(() => {});
   } catch (err) {

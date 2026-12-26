@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, errorMessage, timeAgo } from './api';
 import { Badge, Button, toast } from './ui';
+import { useEvents } from './ws';
 
 /** Newer images in the registries than the containers run (see the server's update checker). */
 
@@ -76,6 +77,11 @@ export function useUpdates(): Updates {
     const t = setInterval(() => void reload(), 60_000);
     return () => clearInterval(t);
   }, [reload]);
+
+  // After a deploy the server checks that stack again, whoever started it.
+  useEvents((msg) => {
+    if (msg.type === 'updates.checked') void reload();
+  });
 
   // Which version "newer" is comes in after the check: asked for again until it is known.
   const resolving = !!report?.resolvingVersions;

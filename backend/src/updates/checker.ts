@@ -1,5 +1,5 @@
 /**
- * Image update checks. Every few hours (and when asked) each image tag that a container uses is looked up in
+ * Image update checks. Every few hours, when asked, and for a stack right after it was deployed, each image tag that a container uses is looked up in
  * its registry; only those remote digests are kept. Whether a container is out of date is worked out on every
  * request from the host's current containers and images, so a redeploy shows as up to date at once.
  */
@@ -79,12 +79,21 @@ function stateFor(envId: number): EnvState {
 const isImageId = (ref: string) => ref.startsWith('sha256:') || /^[0-9a-f]{12,64}$/.test(ref);
 const digestOf = (repoDigest: string) => repoDigest.slice(repoDigest.indexOf('@') + 1);
 
+interface ContainerRef {
+  c: Docker.ContainerInfo;
+  ref: string;
+}
+
 /**
  * Each container with the image reference it was created from. When its tag has since moved to another image,
- * Docker lists the container's image as an id: then the reference comes from inspecting it.
+ * Docker lists the container's image as an id: then the reference comes from inspecting it. With `project`, only
+ * that compose project's containers.
  */
-async function containersWithRefs(docker: Docker): Promise<Array<{ c: Docker.ContainerInfo; ref: string }>> {
-  const containers = await docker.listContainers({ all: true });
+async function containersWithRefs(docker: Docker, project?: string): Promise<ContainerRef[]> {
+  const containers = await docker.listContainers({
+    all: true,
+    ...(project ? { filters: JSON.stringify({ label: [`${PROJECT_LABEL}=${project}`] }) } : {})
+  });
   return Promise.all(
     containers.map(async (c) => {
       if (!isImageId(c.Image)) return { c, ref: c.Image };
@@ -108,10 +117,13 @@ async function eachLimited<T>(items: T[], work: (item: T) => Promise<void>): Pro
   );
 }
 
-async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<void> {
-  const docker = driver.docker();
-  const [withRefs, images] = await Promise.all([containersWithRefs(docker), docker.listImages()]);
-  const refs = [...new Set(withRefs.map((x) => x.ref).filter((r) => !isImageId(r) && !r.includes('@')))];
+/** The tags the containers use, each once; images named by id or digest have nothing to look up. */
+const tagsOf = (withRefs: ContainerRef[]) => [
+  ...new Set(withRefs.map((x) => x.ref).filter((r) => !isImageId(r) && !r.includes('@')))
+];
+
+/** Asks the registries which image each tag points to now. */
+async function lookUp(refs: string[]): Promise<Map<string, Remote>> {
   const remote = new Map<string, Remote>();
   await eachLimited(refs, async (ref) => {
     try {
@@ -127,18 +139,23 @@ async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<voi
       remote.set(ref, { error: message, unreachable: e.name === 'TimeoutError' || !!e.cause?.code });
     }
   });
-  state.remote = remote;
-  state.checkedAt = new Date();
-  const results = [...remote.values()];
-  state.failed = results.some((x) => x.unreachable) && !results.some((x) => x.digest);
+  return remote;
+}
 
-  // Versions behind moving tags are extra information: looked up after the check has answered, shown once
-  // found, never an error. A lookup still running from an earlier check is waited for, then this one's digests too.
+/**
+ * Versions behind moving tags are extra information: looked up after the check has answered, shown once
+ * found, never an error. A lookup still running from an earlier check is waited for, then this one's digests too.
+ */
+function resolveInBackground(
+  state: EnvState,
+  remote: Map<string, Remote>,
+  withRefs: ContainerRef[],
+  images: Docker.ImageInfo[]
+): void {
   const localDigests = new Map(images.map((i) => [i.Id, (i.RepoDigests ?? []).map(digestOf)]));
   const resolving: Promise<void> = (state.resolving ?? Promise.resolve())
     .then(() =>
-      eachLimited(refs, async (ref) => {
-        const now = remote.get(ref)?.digest;
+      eachLimited([...remote], async ([ref, { digest: now }]) => {
         if (!now) return;
         const running = withRefs.filter((x) => x.ref === ref).flatMap((x) => localDigests.get(x.c.ImageID) ?? []);
         await resolveVersions(ref, [now, ...new Set(running)]).catch(() => {});
@@ -148,6 +165,37 @@ async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<voi
       if (state.resolving === resolving) state.resolving = null;
     });
   state.resolving = resolving;
+}
+
+async function runCheck(driver: EnvironmentDriver, state: EnvState): Promise<void> {
+  const docker = driver.docker();
+  const [withRefs, images] = await Promise.all([containersWithRefs(docker), docker.listImages()]);
+  const remote = await lookUp(tagsOf(withRefs));
+  state.remote = remote;
+  state.checkedAt = new Date();
+  const results = [...remote.values()];
+  state.failed = results.some((x) => x.unreachable) && !results.some((x) => x.digest);
+  resolveInBackground(state, remote, withRefs, images);
+}
+
+/**
+ * Looks up the images of one compose project now, for right after it was deployed: what the last check found is
+ * older than what the deploy may have pulled. The other containers keep their results, and the next full check
+ * comes when it would have anyway. Never throws: the deploy it follows is done.
+ */
+export async function checkProject(driver: EnvironmentDriver, project: string): Promise<void> {
+  const state = stateFor(driver.id);
+  try {
+    // A full check that began before the deploy ended would replace these results with older ones.
+    await state.running;
+    const docker = driver.docker();
+    const [withRefs, images] = await Promise.all([containersWithRefs(docker, project), docker.listImages()]);
+    const remote = await lookUp(tagsOf(withRefs));
+    for (const [ref, result] of remote) state.remote.set(ref, result);
+    resolveInBackground(state, remote, withRefs, images);
+  } catch (err) {
+    console.error(`[updates] checking ${project} after its deploy failed:`, (err as Error).message);
+  }
 }
 
 /** Looks up the registries now (or joins a check already running). */
@@ -175,7 +223,7 @@ export interface UpdateReport {
   checking: boolean;
   /** The versions behind moving tags are still being looked up: asking again soon may name them. */
   resolvingVersions: boolean;
-  /** Hours between automatic checks; 0 = only when asked. */
+  /** Hours between automatic checks; 0 = only when asked and after deploys. */
   intervalHours: number;
   error: string | null;
   containers: ContainerUpdate[];
