@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseChallenge, parseImageRef } from '../../src/updates/registryClient';
+import { parseChallenge, parseImageRef, pickPlatform } from '../../src/updates/registryClient';
 
 describe('parseImageRef', () => {
   it('fills in Docker Hub defaults', () => {
@@ -56,5 +56,20 @@ describe('parseChallenge', () => {
       }
     });
     expect(parseChallenge('Basic realm="Registry"').scheme).toBe('basic');
+  });
+});
+
+describe('pickPlatform', () => {
+  const entry = (digest: string, architecture: string, variant?: string) => ({
+    digest,
+    size: 1,
+    platform: { os: 'linux', architecture, variant }
+  });
+  const index = { manifests: [entry('v6', 'arm', 'v6'), entry('v7', 'arm', 'v7'), entry('arm64', 'arm64', 'v8')] };
+
+  it('prefers the exact variant, and takes the first of the architecture otherwise', () => {
+    expect(pickPlatform(index, { os: 'linux', architecture: 'arm', variant: 'v7' })).toBe('v7');
+    expect(pickPlatform(index, { os: 'linux', architecture: 'arm64' })).toBe('arm64');
+    expect(pickPlatform(index, { os: 'linux', architecture: 'amd64' })).toBeNull();
   });
 });

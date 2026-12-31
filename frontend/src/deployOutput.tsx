@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PullProgress, type Layers } from './pullProgress';
+import { PullProgress, type PullState } from './pullProgress';
 import { Badge, Button, Card } from './ui';
 import type { StackJob } from './types';
 
@@ -109,14 +109,14 @@ const TITLES: Record<StackJob, string> = {
 
 export function DeployOutput({
   lines,
-  layers,
+  pull,
   result,
   project,
   job,
   onClose
 }: {
   lines: string[];
-  layers: Layers;
+  pull: PullState;
   result: DeployResult;
   project: string;
   job: StackJob;
@@ -153,7 +153,7 @@ export function DeployOutput({
         </div>
       }
     >
-      <PullProgress layers={layers} />
+      <PullProgress pull={pull} />
       {raw ? (
         <OutputBox lines={lines} />
       ) : (

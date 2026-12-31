@@ -35,7 +35,7 @@ import {
 } from '../ops';
 import { CodeEditor, ReviewChanges } from '../codeEditor';
 import { useEvents } from '../ws';
-import { applyPullLine, isPullLine, NO_PULL } from '../pullProgress';
+import { applyPullLine, applySizes, isPullLine, NO_PULL, settlePull } from '../pullProgress';
 import { DeployOutput, type DeployResult } from '../deployOutput';
 import type {
   DeployJob,
@@ -254,6 +254,7 @@ export default function StackDetail() {
     deployStream.current = es;
     const finish = (result: DeployResult) => {
       es.close();
+      setPull(settlePull);
       setDeployResult(result);
       deployStream.current = null;
       void updates.reload();
@@ -268,6 +269,7 @@ export default function StackDetail() {
         setPull((prev) => applyPullLine(prev, line));
         if (!isPullLine(line)) setDeployLines((prev) => appendLine(prev, line));
       }
+      if (msg.type === 'sizes') setPull((prev) => applySizes(prev, msg.images));
       if (msg.type === 'status') setContainers(msg.containers);
       if (msg.type === 'done') finish(msg.ok ? 'ok' : 'failed');
     };
@@ -466,7 +468,7 @@ export default function StackDetail() {
           {deployOpen && (
             <DeployOutput
               lines={deployLines}
-              layers={pull.layers}
+              pull={pull}
               result={deployResult}
               project={stack.name}
               job={jobKind}
