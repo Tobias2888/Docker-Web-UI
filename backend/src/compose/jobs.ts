@@ -22,6 +22,7 @@ import { audit } from '../audit';
 import * as manager from './manager';
 import { notify } from '../notifications/dispatch';
 import { checkProject } from '../updates/checker';
+import { pullSizes, type ImagePull } from '../updates/pullSizes';
 
 export interface ContainerStatus {
   id: string;
@@ -60,6 +61,7 @@ export function containerMounts(mounts: Docker.ContainerInfo['Mounts'] | undefin
 export type JobEvent =
   | { type: 'log'; stream: 'stdout' | 'stderr'; line: string; ts: number }
   | { type: 'status'; containers: ContainerStatus[]; ts: number }
+  | { type: 'sizes'; images: ImagePull[] }
   | { type: 'done'; exitCode: number; ok: boolean; durationMs: number };
 
 /** Running (and just finished) deploys, by stack id: names repeat across environments. */
@@ -169,8 +171,11 @@ export class ActiveJob {
   private emit(e: JobEvent) {
     this.replay.set(replayKey(e) ?? this.nextReplayKey++, e);
     if (this.replay.size > MAX_REPLAY) {
-      const [oldest] = this.replay.keys();
-      this.replay.delete(oldest);
+      for (const [key, old] of this.replay) {
+        if (old.type === 'sizes') continue;
+        this.replay.delete(key);
+        break;
+      }
     }
     this.emitter.emit('event', e);
   }
@@ -190,6 +195,11 @@ export class ActiveJob {
 
   flush(): Promise<void> {
     return this.stored;
+  }
+
+  /** What the pull that just started will download; empty if that is nothing or not known. */
+  setSizes(images: ImagePull[]) {
+    this.emit({ type: 'sizes', images });
   }
 
   setStatuses(containers: ContainerStatus[]) {
@@ -591,6 +601,7 @@ async function composeStep(job: ActiveJob, op: ComposeOperation): Promise<number
     job.print(`could not start compose: ${errorMessage(err)}`, 'stderr');
     return 1;
   }
+  if (op.action === 'up' || op.action === 'pull') void announceSizes(job, op);
   const stdout = lineSplitter((line) => job.print(line));
   const stderr = lineSplitter((line) => job.print(line, 'stderr'));
   child.stdout?.on('data', (buf: Buffer) => stdout.push(buf.toString()));
@@ -614,6 +625,24 @@ async function composeStep(job: ActiveJob, op: ComposeOperation): Promise<number
   stdout.flush();
   stderr.flush();
   return code;
+}
+
+const SIZES_TIMEOUT_MS = 10_000;
+
+/** Tells the viewers how much compose will download. Runs beside compose, so it never holds up a deploy. */
+async function announceSizes(job: ActiveJob, op: ComposeOperation): Promise<void> {
+  const look = async () =>
+    pullSizes(driverForStack(job.stack).docker(), await manager.resolvedConfig(job.stack, op.withEnvFile), {
+      onlyMissing: op.action === 'up' && op.pull === 'missing',
+      skipBuildable: !!(op.build || op.ignoreBuildable)
+    });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ImagePull[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), SIZES_TIMEOUT_MS);
+  });
+  const images = await Promise.race([look().catch(() => []), timeout]);
+  clearTimeout(timer);
+  if (!job.done) job.setSizes(images);
 }
 
 /** Calls `onLine` for each complete line; output chunks can end mid-line. */

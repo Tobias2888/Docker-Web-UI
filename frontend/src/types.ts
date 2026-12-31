@@ -247,9 +247,17 @@ export interface DeployJob {
 }
 
 /** Events on `/api/stacks/:name/stream`. */
+/** What a deploy downloads for one image, nothing if it is up to date: its layers that are not on the server yet, with their bytes. */
+export interface ImagePull {
+  image: string;
+  services: string[];
+  layers: Record<string, number>;
+}
+
 export type JobEvent =
   | { type: 'log'; stream: 'stdout' | 'stderr'; line: string; ts: number }
   | { type: 'status'; containers: StackContainer[]; ts: number }
+  | { type: 'sizes'; images: ImagePull[] }
   | { type: 'done'; ok: boolean; exitCode?: number; durationMs?: number; loaded?: boolean };
 
 export interface Grant {
