@@ -23,13 +23,13 @@ function RatesFields({
   up,
   onDown,
   onUp,
-  disabled
+  disabled = false
 }: {
   down: string;
   up: string;
   onDown: (v: string) => void;
   onUp: (v: string) => void;
-  disabled: boolean;
+  disabled?: boolean;
 }) {
   return (
     <>
@@ -185,13 +185,16 @@ export function ContainerBandwidthCard({ id, canManage }: { id: string; canManag
 /**
  * A stack's default limit, edited as part of its "Compose & env" page: the page's one Save button saves it
  * along with the compose file and .env (see `save`).
+ *
+ * @param enabled whether the user may manage the stack; the server tells nobody else the limit
  */
-export function useStackBandwidth(name: string) {
+export function useStackBandwidth(name: string, enabled: boolean) {
   const [info, setInfo] = useState<StackBandwidth | null>(null);
   const [down, setDown] = useState('');
   const [up, setUp] = useState('');
 
   useEffect(() => {
+    if (!enabled) return;
     api
       .get<StackBandwidth>(`/api/stacks/${name}/bandwidth`)
       .then((next) => {
@@ -200,7 +203,7 @@ export function useStackBandwidth(name: string) {
         setUp(toField(next.limit?.upMbit));
       })
       .catch((e) => toast(errorMessage(e), 'error'));
-  }, [name]);
+  }, [name, enabled]);
 
   const dirty = !!info && (down.trim() !== toField(info.limit?.downMbit) || up.trim() !== toField(info.limit?.upMbit));
 
@@ -228,7 +231,7 @@ export function useStackBandwidth(name: string) {
 
 export type StackBandwidthState = ReturnType<typeof useStackBandwidth>;
 
-export function StackBandwidthCard({ state, canManage }: { state: StackBandwidthState; canManage: boolean }) {
+export function StackBandwidthCard({ state }: { state: StackBandwidthState }) {
   return (
     <Card title="Default bandwidth limit (per container)">
       {!state.info ? (
@@ -236,13 +239,7 @@ export function StackBandwidthCard({ state, canManage }: { state: StackBandwidth
       ) : (
         <div className="space-y-3 text-sm">
           <div className="flex flex-wrap items-end gap-3">
-            <RatesFields
-              down={state.down}
-              up={state.up}
-              onDown={state.setDown}
-              onUp={state.setUp}
-              disabled={!canManage}
-            />
+            <RatesFields down={state.down} up={state.up} onDown={state.setDown} onUp={state.setUp} />
           </div>
           <p className="text-xs text-slate-500">
             Applies to each container of this stack that has no limit of its own. Leave both fields empty for no limit.{' '}

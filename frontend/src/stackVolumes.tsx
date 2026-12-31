@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage, fmtSize } from './api';
-import { usePermissions } from './auth';
 import { Badge, Card } from './ui';
 import { VolumeBackupActions } from './volumeBackup';
 import type { StackVolume } from './types';
@@ -16,7 +15,6 @@ import type { StackVolume } from './types';
  * @param stopHint how to stop this kind of stack, shown while volumes are in use
  */
 export function StackVolumesCard({ url, refreshKey, stopHint }: { url: string; refreshKey: string; stopHint: string }) {
-  const { canManage: canBackup } = usePermissions();
   const [volumes, setVolumes] = useState<StackVolume[] | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -36,7 +34,8 @@ export function StackVolumesCard({ url, refreshKey, stopHint }: { url: string; r
     };
   }, [url, refreshKey, reload]);
 
-  const anyActive = volumes?.some((v) => v.activeUsers.length > 0);
+  const canBackup = !!volumes?.some((v) => v.files);
+  const anyActive = volumes?.some((v) => v.files && v.activeUsers.length > 0);
   return (
     <Card title="Volumes">
       {error && !volumes ? (
@@ -52,7 +51,7 @@ export function StackVolumesCard({ url, refreshKey, stopHint }: { url: string; r
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                 <th className="pb-1">Name</th>
-                <th className="pb-1">Size</th>
+                <th className="hidden pb-1 sm:table-cell">Size</th>
                 <th className="pb-1">Used by</th>
                 {canBackup && <th className="pb-1 text-right">Actions</th>}
               </tr>
@@ -72,7 +71,7 @@ export function StackVolumesCard({ url, refreshKey, stopHint }: { url: string; r
                     </div>
                     {v.key && v.key !== v.name && <div className="text-xs text-slate-500">{v.key}</div>}
                   </td>
-                  <td className="py-1.5 text-slate-400">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
+                  <td className="hidden py-1.5 text-slate-400 sm:table-cell">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
                   <td className="py-1.5">
                     {v.containers.length === 0 ? (
                       <span className="text-slate-600">—</span>
@@ -94,11 +93,13 @@ export function StackVolumesCard({ url, refreshKey, stopHint }: { url: string; r
                   </td>
                   {canBackup && (
                     <td className="whitespace-nowrap py-1.5 text-right">
-                      <VolumeBackupActions
-                        name={v.name}
-                        activeUsers={v.activeUsers}
-                        onDone={() => setReload((n) => n + 1)}
-                      />
+                      {v.files && (
+                        <VolumeBackupActions
+                          name={v.name}
+                          activeUsers={v.activeUsers}
+                          onDone={() => setReload((n) => n + 1)}
+                        />
+                      )}
                     </td>
                   )}
                 </tr>

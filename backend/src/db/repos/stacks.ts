@@ -3,7 +3,7 @@ import { notFound, unprocessable } from '../../lib/errors';
 
 export const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-export type GrantLevel = 'view' | 'deploy' | 'manage';
+export type GrantLevel = 'view' | 'deploy' | 'manage' | 'admin';
 export type DeployStatus = 'idle' | 'running' | 'success' | 'failed';
 
 export interface Stack {
@@ -221,6 +221,20 @@ export async function levelForUser(stackId: number, userId: number): Promise<Gra
     [stackId, userId]
   );
   return r?.level ?? null;
+}
+
+/** Every managed stack on a server by name, with the level the user was granted on it (null: no grant). */
+export async function grantLevelsForUser(
+  userId: number,
+  environmentId: number
+): Promise<Map<string, GrantLevel | null>> {
+  const rows = await query<{ name: string; level: GrantLevel | null }>(
+    `SELECT s.name, sp.level FROM stacks s
+     LEFT JOIN stack_permissions sp ON sp.stack_id = s.id AND sp.user_id = $1
+     WHERE s.environment_id = $2`,
+    [userId, environmentId]
+  );
+  return new Map(rows.map((r) => [r.name, r.level]));
 }
 
 export async function updateStackStatus(id: number, status: DeployStatus, error: string | null): Promise<void> {

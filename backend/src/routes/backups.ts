@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { auditUser } from '../audit';
-import { requireAdmin, requireStackLevel, requireUser } from '../auth/guard';
+import { hasLevel, requireStackLevel, requireUser } from '../auth/guard';
 import type { PublicUser } from '../db/repos/users';
 import { deleteBackup, backupVolumeChoice } from '../backups/run';
 import { copiesBelow, listTargets, type CopyInfo } from '../db/repos/backupTargets';
@@ -18,7 +18,7 @@ import { getBackup, listBackups, type Backup } from '../db/repos/backups';
 import { getStack, updateStack, type GrantLevel } from '../db/repos/stacks';
 import { listVersions } from '../db/repos/versions';
 import { conflict, invalidInput, notFound } from '../lib/errors';
-import { assertSchedule, nextRuns, serverTimezone } from '../lib/schedule';
+import { assertSchedule, serverTimezone } from '../lib/schedule';
 import { refreshSchedules } from '../scheduler';
 
 const nameParam = z.object({ name: z.string().min(1).max(64) });
@@ -39,7 +39,7 @@ const settingsSchema = z.object({
 const rollbackSchema = z.object({
   versionId: z.number().int().positive(),
   restoreData: z.boolean().default(false),
-  /** Admins only: also switch off the schedule that would install the newer version again. */
+  /** Stack admins only: also switch off the schedule that would install the newer version again. */
   stopSchedule: z.boolean().default(false)
 });
 
@@ -71,6 +71,8 @@ const publicBackup = (b: Backup, copies: CopyInfo[]) => ({
   copies: copies.filter((c) => c.folder === b.folder).map(({ target, status, error }) => ({ target, status, error }))
 });
 
+const isLeftOut = (v: { excluded: boolean; reason: string | null }) => v.excluded || !!v.reason;
+
 export default async function backupRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stacks/:name/backups', async (req) => {
     const { stack, level } = await stackAccess(req, 'view');
@@ -83,22 +85,28 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
       backupVolumeChoice(stack).catch(() => null)
     ]);
     return {
-      settings: {
-        cron: stack.backup_cron,
-        timezone: stack.backup_timezone ?? serverTimezone(),
-        beforeUpdate: stack.backup_before_update,
-        pause: stack.backup_pause,
-        keep: stack.backup_keep,
-        keepUpdates: stack.backup_keep_updates,
-        exclude: stack.backup_exclude,
-        include: stack.backup_include,
-        offsite: stack.backup_offsite
-      },
-      nextRun: stack.backup_cron ? (nextRuns(stack.backup_cron, stack.backup_timezone)[0] ?? null) : null,
-      volumes,
-      folder: level === 'manage' ? resolveInside(String(stack.environment_id), stack.name) : null,
-      /** Names of the storage locations in use. */
-      targets: targets.filter((t) => t.enabled).map((t) => t.name),
+      /** Null for those who cannot change them. */
+      config: hasLevel(level, 'admin')
+        ? {
+            settings: {
+              cron: stack.backup_cron,
+              timezone: stack.backup_timezone ?? serverTimezone(),
+              beforeUpdate: stack.backup_before_update,
+              pause: stack.backup_pause,
+              keep: stack.backup_keep,
+              keepUpdates: stack.backup_keep_updates,
+              exclude: stack.backup_exclude,
+              include: stack.backup_include,
+              offsite: stack.backup_offsite
+            },
+            volumes,
+            /** Names of the storage locations in use. */
+            targets: targets.filter((t) => t.enabled).map((t) => t.name)
+          }
+        : null,
+      /** Whether a backup now would hold anything: `none` without volumes and folders, `excluded` if all are left out. */
+      content: !volumes ? 'unknown' : !volumes.length ? 'none' : volumes.every(isLeftOut) ? 'excluded' : 'some',
+      folder: hasLevel(level, 'manage') ? resolveInside(String(stack.environment_id), stack.name) : null,
       backups: backups.map((b) => publicBackup(b, copies)),
       versions: versions.map((v, i) => ({
         id: v.id,
@@ -114,8 +122,7 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.put('/api/stacks/:name/backups/settings', async (req) => {
-    const admin = requireAdmin(req);
-    const { name, stack } = await stackAccess(req, 'manage');
+    const { user, name, stack } = await stackAccess(req, 'admin');
     const parsed = settingsSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid backup settings', parsed.error);
     const s = parsed.data;
@@ -133,7 +140,7 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
     });
     await refreshSchedules();
     const { exclude, include, ...detail } = s;
-    await auditUser(req, admin, {
+    await auditUser(req, user, {
       action: 'stack.backup.settings',
       resource: 'stack',
       resourceId: name,
@@ -160,9 +167,9 @@ export default async function backupRoutes(app: FastifyInstance): Promise<void> 
     const parsed = rollbackSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid rollback', parsed.error);
     const { versionId, restoreData, stopSchedule } = parsed.data;
-    const { user, name, stack } = await stackAccess(req, restoreData ? 'manage' : 'deploy');
+    const { user, name, stack, level } = await stackAccess(req, restoreData ? 'manage' : 'deploy');
     const job = await startRollback(stack, { versionId, restoreData }, actorOf(req, user));
-    if (stopSchedule && user.role === 'admin' && stack.auto_redeploy_cron) {
+    if (stopSchedule && hasLevel(level, 'admin') && stack.auto_redeploy_cron) {
       await updateStack(stack.id, { auto_redeploy_cron: null });
       await refreshSchedules();
       await auditUser(req, user, { action: 'stack.flags.update', resource: 'stack', resourceId: name });

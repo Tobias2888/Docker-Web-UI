@@ -88,11 +88,9 @@ async function authenticate(req: FastifyRequest, reply: FastifyReply): Promise<C
 }
 
 function visibleTools(caller: Caller): AnyTool[] {
-  const isGlobal = caller.user.role !== 'stack_member';
   return TOOLS.filter(
     (t) =>
       (caller.access === 'operate' || t.access === 'read') &&
-      (isGlobal || !('globalOnly' in t && t.globalOnly)) &&
       (caller.user.role === 'admin' || !('adminOnly' in t && t.adminOnly))
   );
 }

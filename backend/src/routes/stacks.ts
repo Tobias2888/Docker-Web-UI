@@ -1,7 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { badRequest, invalidInput, unprocessable } from '../lib/errors';
-import { requireActiveUser, requireUser, requireAdmin, requireStackLevel, stackLevelForUser } from '../auth/guard';
+import { badRequest, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
+import {
+  hasLevel,
+  requireActiveUser,
+  requireUser,
+  requireAdmin,
+  requireStackLevel,
+  stackLevelForUser
+} from '../auth/guard';
+import { volumeFilesAccess } from '../auth/access';
 import {
   createStack,
   deleteStack,
@@ -16,7 +24,8 @@ import {
   type GrantLevel,
   type Stack
 } from '../db/repos/stacks';
-import { listUsers } from '../db/repos/users';
+import { findById as findUserById, listUsers, type PublicUser } from '../db/repos/users';
+import { closeSocketsOfUser } from '../streaming/sockets';
 import { encryptSecret, decryptSecret } from '../lib/crypto';
 import { config } from '../config';
 import { auditUser } from '../audit';
@@ -63,7 +72,7 @@ const deploySchema = z.object({
 });
 const grantSchema = z.object({
   userId: z.coerce.number().int().positive(),
-  level: z.enum(['view', 'deploy', 'manage'])
+  level: z.enum(['view', 'deploy', 'manage', 'admin'])
 });
 const flagsSchema = z.object({
   trusted: z.boolean().optional(),
@@ -137,6 +146,15 @@ async function adminStack(req: FastifyRequest) {
   return { admin, name, stack };
 }
 
+/** Whether someone who is not a global admin may give this user access: only stack members need any. */
+const canBeGranted = (target: Pick<PublicUser, 'id' | 'role' | 'is_active'>, by: PublicUser) =>
+  target.role === 'stack_member' && target.is_active && target.id !== by.id;
+
+/** Stack admins could lock themselves out, with nobody but a global admin to let them back in. */
+function refuseOwnGrant(user: PublicUser, userId: number): void {
+  if (user.role === 'stack_member' && user.id === userId) throw badRequest('You cannot change your own access');
+}
+
 export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stacks', async (req) => {
     const u = requireUser(req);
@@ -169,7 +187,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       envEncrypted: null
     });
     await auditUser(req, admin, { action: 'stack.create', resource: 'stack', resourceId: name });
-    return publicStack(stack, 'manage');
+    return publicStack(stack, 'admin');
   });
 
   app.delete('/api/stacks/:name', async (req) => {
@@ -200,8 +218,9 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/stacks/:name', async (req) => {
     const { stack, level } = await stackAccess(req, 'view');
+    const canManage = hasLevel(level, 'manage');
     let env: string | null = null;
-    if (level === 'manage' && stack.env_encrypted) {
+    if (canManage && stack.env_encrypted) {
       try {
         env = decryptSecret(stack.env_encrypted, config.appSecret);
       } catch {
@@ -210,9 +229,10 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
     }
     return {
       ...publicStack(stack, level),
-      manifest: stack.compose_yaml,
+      /** Null for those who may not edit it: like the .env, it can hold passwords. */
+      manifest: canManage ? stack.compose_yaml : null,
       env,
-      files_dir: level === 'manage' ? manager.stackDirFor(stack) : null
+      files_dir: canManage ? manager.stackDirFor(stack) : null
     };
   });
 
@@ -283,10 +303,16 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.put('/api/stacks/:name/flags', async (req) => {
-    const { admin, name, stack } = await adminStack(req);
+    const { user, name, stack } = await stackAccess(req, 'admin');
     const parsed = flagsSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid flags', parsed.error);
     const { trusted, allowBuild, mcpEnvAccess, autoRedeployCron: cron, autoRedeployTimezone: timezone } = parsed.data;
+    // These lift the safe-compose policy, and with it what keeps a stack from taking over the server.
+    if (
+      user.role !== 'admin' &&
+      ((trusted ?? stack.trusted) !== stack.trusted || (allowBuild ?? stack.allow_build) !== stack.allow_build)
+    )
+      throw forbidden('Only global admins can change whether a stack is trusted or may build images');
     const nextCron = cron === undefined ? stack.auto_redeploy_cron : cron;
     const nextTimezone = timezone === undefined ? stack.auto_redeploy_timezone : timezone;
     const rescheduled = nextCron !== stack.auto_redeploy_cron || nextTimezone !== stack.auto_redeploy_timezone;
@@ -299,7 +325,7 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
       auto_redeploy_timezone: timezone
     });
     if (rescheduled) await refreshSchedules();
-    await auditUser(req, admin, {
+    await auditUser(req, user, {
       action: 'stack.flags.update',
       resource: 'stack',
       resourceId: name,
@@ -356,27 +382,38 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
 
   // Found by compose's labels, not through containers: still listed after `down`, when backups are possible.
   app.get('/api/stacks/:name/volumes', async (req) => {
-    const { user, name, stack } = await stackAccess(req, 'view');
+    const { user, name, stack, level } = await stackAccess(req, 'view');
     const volumes = await stackVolumes(driverForStack(stack).docker(), name, {
       manifestVolumes: volumesInManifest(stack),
       showForeignNames: user.role !== 'stack_member'
     });
-    return { volumes };
+    // An external volume may belong to another stack, so being admin of this one is not enough for it.
+    return { volumes: volumes.map((v) => ({ ...v, files: volumeFilesAccess(user, v.external ? null : level) })) };
   });
 
   app.get('/api/stacks/:name/grants', async (req) => {
-    const { stack } = await adminStack(req);
+    const { user, stack } = await stackAccess(req, 'admin');
     const [grants, users] = await Promise.all([listGrants(stack.id), listUsers()]);
-    return { grants, users: users.map((u) => ({ id: u.id, email: u.email, name: u.name })) };
+    return {
+      grants,
+      /** Whom access can be given to. The full list of users is for global admins only. */
+      users: users
+        .filter((u) => user.role === 'admin' || canBeGranted(u, user))
+        .map((u) => ({ id: u.id, email: u.email, name: u.name }))
+    };
   });
 
   app.post('/api/stacks/:name/grants', async (req) => {
-    const { admin, name, stack } = await adminStack(req);
+    const { user, name, stack } = await stackAccess(req, 'admin');
     const parsed = grantSchema.safeParse(req.body);
     if (!parsed.success) throw invalidInput('Invalid grant', parsed.error);
     const { userId, level } = parsed.data;
-    await setGrant(stack.id, userId, level, admin.id);
-    await auditUser(req, admin, {
+    refuseOwnGrant(user, userId);
+    const target = await findUserById(userId);
+    if (!target || (user.role !== 'admin' && !canBeGranted(target, user))) throw notFound('User not found');
+    await setGrant(stack.id, userId, level, user.id);
+    closeSocketsOfUser(userId);
+    await auditUser(req, user, {
       action: 'stack.grant',
       resource: 'stack',
       resourceId: name,
@@ -386,11 +423,12 @@ export default async function stackRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.delete('/api/stacks/:name/grants/:userId', async (req) => {
-    const admin = requireAdmin(req);
-    const { name, userId } = grantParams.parse(req.params);
-    const stack = await getStack(req.envId, name);
+    const { user, name, stack } = await stackAccess(req, 'admin');
+    const { userId } = grantParams.parse(req.params);
+    refuseOwnGrant(user, userId);
     await removeGrant(stack.id, userId);
-    await auditUser(req, admin, { action: 'stack.grant.revoke', resource: 'stack', resourceId: name });
+    closeSocketsOfUser(userId);
+    await auditUser(req, user, { action: 'stack.grant.revoke', resource: 'stack', resourceId: name });
     return { ok: true };
   });
 

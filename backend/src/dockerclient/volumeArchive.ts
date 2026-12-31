@@ -60,15 +60,22 @@ export const containerLabel = (c: Pick<Docker.ContainerInfo, 'Id' | 'Names'>): s
  * Names of containers that use the volume and may be writing to it (running, restarting or paused). A backup
  * taken under them can be inconsistent, e.g. a database caught halfway through writing its files, and a
  * restore under them can damage their live data.
+ * @param project for those who may only know this compose project: others' containers appear as "another container".
  */
-export async function activeVolumeUsers(docker: Docker, volume: string): Promise<string[]> {
+export async function activeVolumeUsers(docker: Docker, volume: string, project?: string): Promise<string[]> {
   const containers = await docker.listContainers({
     all: true,
     filters: JSON.stringify({ volume: [volume], status: ACTIVE_STATES })
   });
   // The `volume` filter also matches a mount *destination* of that name: keep real uses of the volume.
   // The volume explorer's own helper does not count: it only acts when asked to.
-  return containers.filter((c) => usesVolume(c, volume) && !c.Labels?.['dwui.volume-explorer']).map(containerLabel);
+  return containers
+    .filter((c) => usesVolume(c, volume) && !c.Labels?.['dwui.volume-explorer'])
+    .map((c) =>
+      project === undefined || c.Labels?.['com.docker.compose.project'] === project
+        ? containerLabel(c)
+        : 'another container'
+    );
 }
 
 const removeQuietly = (c: Docker.Container) => c.remove({ force: true, v: false }).catch(() => undefined);

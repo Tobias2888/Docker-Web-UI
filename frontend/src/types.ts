@@ -1,7 +1,7 @@
 /** Shapes of the backend API responses used by the UI. */
 
-export type Role = 'admin' | 'global_operator' | 'global_auditor' | 'stack_member';
-export type GrantLevel = 'view' | 'deploy' | 'manage';
+export type Role = 'admin' | 'global_maintainer' | 'global_operator' | 'global_auditor' | 'stack_member';
+export type GrantLevel = 'view' | 'deploy' | 'manage' | 'admin';
 export type DeployStatus = 'idle' | 'running' | 'success' | 'failed';
 
 export interface PublicUser {
@@ -38,6 +38,14 @@ export interface EnvironmentSummary {
   publicHost: string | null;
 }
 
+/** What the current user may do with a container; the server decides (backend: auth/access.ts). */
+export interface ContainerAccess {
+  /** Start, stop, restart, kill, and its own bandwidth limit. */
+  control: boolean;
+  remove: boolean;
+  terminal: boolean;
+}
+
 export interface ContainerSummary {
   Id: string;
   Names: string[];
@@ -50,6 +58,7 @@ export interface ContainerSummary {
   Health?: { Status: string };
   /** The container Docker Web UI itself runs in. */
   Self?: boolean;
+  access: ContainerAccess;
   /** Id of the image the container runs (sha256:…). */
   ImageID?: string;
   Mounts?: Array<{ Type: string; Name?: string; Source?: string; Destination?: string }>;
@@ -72,6 +81,7 @@ export interface ContainerStats {
 export type StatsMap = Record<string, ContainerStats | null>;
 
 export interface ContainerInspect {
+  access: ContainerAccess;
   /** The full container id. */
   Id: string;
   Name: string;
@@ -101,6 +111,8 @@ export interface VolumeSummary {
   CreatedAt?: string;
   size: number;
   refCount: number;
+  /** Whether the user may export, import and browse its files. */
+  files: boolean;
 }
 
 export interface NetworkSummary {
@@ -157,7 +169,8 @@ export interface StackSummary {
 }
 
 export interface StackDetail extends StackSummary {
-  manifest: string;
+  /** Null without manage access, like `env`. */
+  manifest: string | null;
   env: string | null;
   /** Host folder of the stack's files; only for users who can manage the stack. */
   files_dir: string | null;
@@ -206,6 +219,8 @@ export interface StackVolume {
   containers: Array<{ id: string; name: string; state: string }>;
   /** Containers that may be writing to it; export and import are refused while there are any. */
   activeUsers: string[];
+  /** Whether the user may export and import its files. */
+  files: boolean;
 }
 
 /** A volume or host folder mounted into a container (backend: compose/jobs.ts). */
@@ -232,9 +247,17 @@ export interface DeployJob {
 }
 
 /** Events on `/api/stacks/:name/stream`. */
+/** What a deploy downloads for one image, nothing if it is up to date: its layers that are not on the server yet, with their bytes. */
+export interface ImagePull {
+  image: string;
+  services: string[];
+  layers: Record<string, number>;
+}
+
 export type JobEvent =
   | { type: 'log'; stream: 'stdout' | 'stderr'; line: string; ts: number }
   | { type: 'status'; containers: StackContainer[]; ts: number }
+  | { type: 'sizes'; images: ImagePull[] }
   | { type: 'done'; ok: boolean; exitCode?: number; durationMs?: number; loaded?: boolean };
 
 export interface Grant {

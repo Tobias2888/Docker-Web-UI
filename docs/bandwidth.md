@@ -5,7 +5,7 @@ You can cap how fast a container may download from and upload to the internet.
 - **Per container:** the *Bandwidth limit* card on the container page.
 - **Per stack:** the *Default bandwidth limit* card on the stack's *Config* tab. It applies to each container of the stack that has no limit of its own; a container's own limit always wins.
 
-Values are in Mbit/s. Leave a field empty for unlimited. Setting a container limit needs the global *manage* permission; a stack default needs *manage* on the stack.
+Values are in Mbit/s. Leave a field empty for unlimited. Both need `manage` on the stack; for containers outside a managed stack, the role `global_operator`, `global_maintainer` or `admin`.
 
 ## What is limited
 

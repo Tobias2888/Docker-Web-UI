@@ -40,6 +40,14 @@ describe('deploy job replay for viewers joining later', () => {
     expect(events.filter((e) => e.type === 'status')).toHaveLength(1);
   });
 
+  it('keeps the download sizes, however long the log gets', () => {
+    const job = newJob();
+    const images = [{ image: 'nginx:1', services: ['web'], layers: { aaaaaaaaaaaa: 5 } }];
+    job.setSizes(images);
+    for (let i = 0; i < 6000; i++) job.log('stdout', `line ${i}`);
+    expect(replayed(job).filter((e) => e.type === 'sizes')).toEqual([{ type: 'sizes', images }]);
+  });
+
   it('drops the oldest lines of a very long log', () => {
     const job = newJob();
     for (let i = 0; i < 6000; i++) job.log('stdout', `line ${i}`);

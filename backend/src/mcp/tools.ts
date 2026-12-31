@@ -1,9 +1,9 @@
 /**
  * Tools offered to AI agents over MCP. Every call acts with the current rights of the user who created
  * the token: a stack member's agent sees only their granted stacks (and what belongs to them), exactly as
- * in the web UI. With an "operate" token agents can start/stop/restart, deploy, edit compose files (under the
+ * in the web UI, and what a role cannot see there it cannot get here either. With an "operate" token agents can start/stop/restart, deploy, edit compose files (under the
  * stack's safe-compose policy, like in the web UI) and import external stacks (admins only). The .env values
- * are only within reach for stacks where an admin turned that on (mcp_env_access). Still out of reach even for
+ * are only within reach for stacks where a stack admin turned that on (mcp_env_access). Still out of reach even for
  * admins: deleting anything, shells, that setting itself, and the trusted / allow-build flags that lift the
  * safe-compose policy: with those an agent would effectively be root.
  */
@@ -23,7 +23,8 @@ import {
   findStacksNamed
 } from '../db/repos/stacks';
 import type { PublicUser } from '../db/repos/users';
-import { requireStackLevel, stackLevelForUser } from '../auth/guard';
+import { hasLevel, requireStackLevel, stackLevelForUser } from '../auth/guard';
+import { containerAccess, stackLevels } from '../auth/access';
 import { inScope, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
 import { getJob, latestJobs } from '../db/repos/jobs';
 import { containerStatusesForProject, getActiveJob, startJob } from '../compose/jobs';
@@ -62,8 +63,6 @@ interface Tool<S extends z.ZodTypeAny = z.ZodTypeAny> {
   name: string;
   description: string;
   access: Access;
-  /** Only for global roles: stack members cannot do this in the web UI either. */
-  globalOnly?: boolean;
   /** Only for admins: like the matching web UI action. */
   adminOnly?: boolean;
   input: S;
@@ -111,6 +110,11 @@ async function inspectVisible(ref: string, ctx: ToolContext) {
   return info;
 }
 
+async function mayControl(info: Docker.ContainerInspectInfo, ctx: ToolContext): Promise<boolean> {
+  const levelOf = await stackLevels(ctx.user, ctx.driver.id);
+  return containerAccess(ctx.user, levelOf(info.Config.Labels), ctx.driver.isOwnContainer(info.Id)).control;
+}
+
 /**
  * The managed stack `name` if the caller holds at least `need` on it; null if there is no managed stack of
  * that name. A stack the caller has no grant on is reported as missing.
@@ -123,13 +127,13 @@ async function managedStack(name: string, ctx: ToolContext, need: GrantLevel): P
   return stack;
 }
 
-/** A managed stack whose .env values the caller may reach: manage access, and an admin allowed it for agents. */
+/** A managed stack whose .env values the caller may reach: manage access, and a stack admin allowed it for agents. */
 async function stackWithEnvAccess(name: string, ctx: ToolContext): Promise<Stack> {
   const stack = await managedStack(name, ctx, 'manage');
   if (!stack) throw notFound(`No managed stack '${name}'`);
   if (!stack.mcp_env_access)
     throw forbidden(
-      `AI agents may not access the .env values of '${name}'. An admin can allow it in the web UI, under the ` +
+      `AI agents may not access the .env values of '${name}'. A stack admin can allow it in the web UI, under the ` +
         "stack's Settings & access."
     );
   return stack;
@@ -272,7 +276,7 @@ export const TOOLS = [
   tool({
     name: 'get_stack',
     description:
-      'Details of one stack: its containers and their state; for managed stacks also the compose file, the names (not values) of its .env variables, whether agents may access the values (env_access: get_env, update_env) and recent deploys.',
+      'Details of one stack: its containers and their state; for managed stacks also recent deploys, whether agents may access the values (env_access: get_env, update_env) and, with manage access, the compose file and the names (not values) of its .env variables.',
     access: 'read',
     input: z.object({ name: z.string().min(1) }),
     inputSchema: obj({ name: str('Stack name') }, ['name']),
@@ -284,7 +288,7 @@ export const TOOLS = [
         const { stack: ext } = await getExternal(ctx.driver, name);
         return { data: { type: 'external', environment: ctx.envSlug, ...ext, containers } };
       }
-      const envKeys = envNames(envContentFor(stack) ?? '');
+      const canManage = hasLevel(await stackLevelForUser(ctx.user, stack), 'manage');
       const jobs = (await latestJobs(stack.id, 5)).map((j) => ({
         id: j.id,
         action: j.action,
@@ -299,8 +303,9 @@ export const TOOLS = [
           environment: (await envSlugs()).get(stack.environment_id) ?? String(stack.environment_id),
           last_deploy_status: stack.last_deploy_status,
           last_deploy_error: stack.last_deploy_error,
-          compose_yaml: stack.compose_yaml,
-          env_variable_names: envKeys,
+          ...(canManage
+            ? { compose_yaml: stack.compose_yaml, env_variable_names: envNames(envContentFor(stack) ?? '') }
+            : {}),
           env_access: stack.mcp_env_access,
           containers,
           recent_deploys: jobs
@@ -311,7 +316,7 @@ export const TOOLS = [
   tool({
     name: 'get_env',
     description:
-      "A managed stack's .env file with its values, which can be secrets: read it only when you need them (get_stack lists the names). Only for stacks where an admin allowed it (env_access in get_stack); needs manage access to the stack.",
+      "A managed stack's .env file with its values, which can be secrets: read it only when you need them (get_stack lists the names). Only for stacks where a stack admin allowed it (env_access in get_stack); needs manage access to the stack.",
     access: 'read',
     input: z.object({ stack: z.string().min(1) }),
     inputSchema: obj({ stack: str('Managed stack name') }, ['stack']),
@@ -362,7 +367,7 @@ export const TOOLS = [
   tool({
     name: 'get_container',
     description:
-      'Details of a container: state, health, restart count, image, ports, mounts, networks and the names (not values) of its environment variables.',
+      'Details of a container: state, health, restart count, image, ports, mounts, networks and, if you may control it, the names (not values) of its environment variables.',
     access: 'read',
     input: z.object({ container: z.string().min(1) }),
     inputSchema: obj({ container: str('Container name or id') }, ['container']),
@@ -386,7 +391,9 @@ export const TOOLS = [
           restart_policy: i.HostConfig.RestartPolicy?.Name ?? null,
           stack: i.Config.Labels?.['com.docker.compose.project'] ?? null,
           // Values can hold secrets; agents get the variable names only.
-          env_variable_names: (i.Config.Env ?? []).map((e) => e.split('=')[0]),
+          ...((await mayControl(i, ctx))
+            ? { env_variable_names: (i.Config.Env ?? []).map((e) => e.split('=')[0]) }
+            : {}),
           ports: i.NetworkSettings.Ports,
           mounts: i.Mounts.map((m) => ({
             type: m.Type,
@@ -623,7 +630,7 @@ export const TOOLS = [
   tool({
     name: 'update_env',
     description:
-      "Replace a managed stack's .env file. Pass the complete file: get the current one with get_env first, variables you leave out are removed. It takes effect with the next deploy (stack_action). Only for stacks where an admin allowed it (env_access in get_stack); needs manage access to the stack.",
+      "Replace a managed stack's .env file. Pass the complete file: get the current one with get_env first, variables you leave out are removed. It takes effect with the next deploy (stack_action). Only for stacks where a stack admin allowed it (env_access in get_stack); needs manage access to the stack.",
     access: 'operate',
     input: z.object({ stack: z.string().min(1), env: z.string().max(MAX_ENV_BYTES) }),
     inputSchema: obj(
@@ -648,17 +655,17 @@ export const TOOLS = [
   }),
   tool({
     name: 'container_action',
-    description: 'Start, stop or restart a container. Waits until Docker has finished the action.',
+    description:
+      'Start, stop or restart a container. Waits until Docker has finished the action. For containers of a managed stack it needs manage access to that stack.',
     access: 'operate',
-    globalOnly: true,
     input: z.object({ container: z.string().min(1), action: z.enum(['start', 'stop', 'restart']) }),
     inputSchema: obj(
       { container: str('Container name or id'), action: { type: 'string', enum: ['start', 'stop', 'restart'] } },
       ['container', 'action']
     ),
     run: async ({ container, action }, ctx) => {
-      if (!ctx.scope.all) throw forbidden('Stack members cannot control single containers; use stack_action');
-      const info = await inspectContainer(ctx.driver.docker(), container);
+      const info = await inspectVisible(container, ctx);
+      if (!(await mayControl(info, ctx))) throw forbidden('You do not have sufficient access to this container');
       if (action !== 'start' && ctx.driver.isOwnContainer(info.Id))
         throw forbidden('This container runs Docker Web UI itself');
       const name = await containerNameFor(ctx.driver.docker(), info.Id);

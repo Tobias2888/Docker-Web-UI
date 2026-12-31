@@ -1,6 +1,7 @@
 /** The "Backups" tab of a stack: its volume backups, and the versions it can be rolled back to. */
 import { useCallback, useEffect, useState } from 'react';
 import { api, envUrl, errorMessage, fmtSize, short, timeAgo } from './api';
+import { hasLevel } from './access';
 import { confirmDialog } from './confirm';
 import { ScheduleField } from './schedule';
 import { Badge, Button, Card, Field, Input, Spinner, toast, type Tone } from './ui';
@@ -50,13 +51,17 @@ interface VersionInfo {
 }
 
 interface Overview {
-  settings: BackupSettings;
-  nextRun: string | null;
-  /** Null while the server cannot be reached. */
-  volumes:
-    { kind: 'volume' | 'folder'; name: string; own?: boolean; excluded: boolean; reason: string | null }[] | null;
-  /** Names of the storage locations backups are copied to. */
-  targets: string[];
+  /** Only for admins of the stack. */
+  config: {
+    settings: BackupSettings;
+    /** Null while the server cannot be reached. */
+    volumes:
+      { kind: 'volume' | 'folder'; name: string; own?: boolean; excluded: boolean; reason: string | null }[] | null;
+    /** Names of the storage locations backups are copied to. */
+    targets: string[];
+  } | null;
+  /** What a backup now would hold: `none` without volumes and folders, `excluded` if all of them are left out. */
+  content: 'some' | 'none' | 'excluded' | 'unknown';
   folder: string | null;
   backups: BackupInfo[];
   versions: VersionInfo[];
@@ -80,14 +85,12 @@ export const when = (iso: string) =>
 
 export function BackupsTab({
   stack,
-  isAdmin,
   busy,
   refreshKey,
   onRun,
   onDirty
 }: {
   stack: StackDetail;
-  isAdmin: boolean;
   /** Something is running for the stack already. */
   busy: boolean;
   /** Reloads when it changes, e.g. after a job. */
@@ -96,8 +99,9 @@ export function BackupsTab({
   onDirty: (dirty: boolean) => void;
 }) {
   const base = `/api/stacks/${stack.name}`;
-  const canManage = stack.level === 'manage';
-  const canDeploy = canManage || stack.level === 'deploy';
+  const isStackAdmin = hasLevel(stack.level, 'admin');
+  const canManage = hasLevel(stack.level, 'manage');
+  const canDeploy = hasLevel(stack.level, 'deploy');
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState('');
   const [edits, setEdits] = useState<Partial<BackupSettings>>({});
@@ -123,8 +127,8 @@ export function BackupsTab({
   }, [dirty]);
 
   if (!data) return error ? <p className="text-sm text-rose-400">{error}</p> : <Spinner label="Loading backups…" />;
-  const { backups, versions, volumes } = data;
-  const settings = { ...data.settings, ...edits };
+  const { backups, versions, config, content } = data;
+  const settings = config && { ...config.settings, ...edits };
   const edit = (part: Partial<BackupSettings>) => setEdits((e) => ({ ...e, ...part }));
 
   async function save() {
@@ -180,7 +184,7 @@ export function BackupsTab({
   async function rollBack(v: VersionInfo) {
     // Read when the dialog closes; uncontrolled checkboxes need no state inside the dialog.
     let restoreData = false;
-    let stopSchedule = isAdmin && !!stack.auto_redeploy_cron;
+    let stopSchedule = isStackAdmin && !!stack.auto_redeploy_cron;
     const ok = await confirmDialog({
       title: `Go back to the version from ${when(v.created_at)}?`,
       message: (
@@ -205,7 +209,7 @@ export function BackupsTab({
             </p>
           )}
           {stack.auto_redeploy_cron &&
-            (isAdmin ? (
+            (isStackAdmin ? (
               <label className="flex items-start gap-2 text-slate-300">
                 <input
                   type="checkbox"
@@ -237,7 +241,7 @@ export function BackupsTab({
           canDeploy && (
             <Button
               onClick={() => onRun({ action: 'backup', path: `${base}/backups` })}
-              disabled={busy || volumes?.every((v) => v.excluded || v.reason)}
+              disabled={busy || content === 'none' || content === 'excluded'}
             >
               Back up now
             </Button>
@@ -246,7 +250,7 @@ export function BackupsTab({
       >
         {backups.length === 0 ? (
           <p className="text-sm text-slate-500">
-            {volumes?.length === 0
+            {content === 'none'
               ? 'This stack has no volumes or folders of its own, so there is nothing to back up.'
               : 'No backups yet.'}
           </p>
@@ -364,7 +368,7 @@ export function BackupsTab({
         )}
       </Card>
 
-      {isAdmin && (
+      {config && settings && (
         <Card title="Backup settings">
           <div className="space-y-5 text-sm">
             <ScheduleField
@@ -391,8 +395,8 @@ export function BackupsTab({
                 onChange={(offsite) => edit({ offsite })}
                 label="Also copy backups off-site"
                 hint={
-                  data.targets.length
-                    ? `To ${data.targets.join(', ')}. Deleting a backup deletes its copies too.`
+                  config.targets.length
+                    ? `To ${config.targets.join(', ')}. Deleting a backup deletes its copies too.`
                     : 'To the storage locations under Admin → Backups. There are none yet.'
                 }
               />
@@ -405,11 +409,11 @@ export function BackupsTab({
                 <NumberInput value={settings.keepUpdates} max={100} onChange={(keepUpdates) => edit({ keepUpdates })} />
               </Field>
             </div>
-            {volumes && volumes.length > 0 && (
+            {config.volumes && config.volumes.length > 0 && (
               <div>
                 <div className="mb-1.5 text-xs text-slate-400">Volumes and folders</div>
                 <div className="space-y-2">
-                  {volumes.map((v) => (
+                  {config.volumes.map((v) => (
                     <Check
                       key={v.name}
                       checked={!v.reason && isIncluded(v, settings)}
@@ -487,7 +491,7 @@ export function CopyBadges({ copies }: { copies: BackupCopy[] }) {
   ));
 }
 
-type Choice = NonNullable<Overview['volumes']>[number];
+type Choice = NonNullable<NonNullable<Overview['config']>['volumes']>[number];
 type Chosen = Pick<BackupSettings, 'exclude' | 'include'>;
 /** Volumes and the stack's own folders are in unless left out, other folders the other way round. */
 const optIn = (v: Choice) => v.kind === 'folder' && !v.own;

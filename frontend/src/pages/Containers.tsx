@@ -12,7 +12,6 @@ import {
   short,
   errorMessage
 } from '../api';
-import { usePermissions } from '../auth';
 import { containerKey, containerOp, isActive, OpInline, useOps, useRefreshWhileRunning } from '../ops';
 import { useEvents } from '../ws';
 import { Badge, Button, Card, Input, MiniBtn, PageHeader, SortableTh, Spinner } from '../ui';
@@ -31,7 +30,7 @@ import {
 import { useSort } from '../hooks/useSort';
 import { UpdateBadge, UpdatesBar, useUpdates } from '../updates';
 import { PortLinks, portsText, toPortMappings } from '../ports';
-import type { ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
+import type { ContainerAccess, ContainerStats, ContainerSummary, LiveContainer, PortMapping, StatsMap } from '../types';
 
 interface Row {
   id: string;
@@ -47,12 +46,12 @@ interface Row {
   portList: PortMapping[];
   created: number;
   self: boolean;
+  access: ContainerAccess;
 }
 
 type BulkAction = 'start' | 'stop' | 'restart' | 'delete';
 
 export default function Containers() {
-  const { canManage } = usePermissions();
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
   // Until the first answer, an empty list means "loading", not "none".
   const [loaded, setLoaded] = useState(false);
@@ -126,7 +125,8 @@ export default function Containers() {
           ports: portsText(toPortMappings(c.Ports)),
           portList: toPortMappings(c.Ports),
           created: c.Created,
-          self: !!c.Self
+          self: !!c.Self,
+          access: c.access
         };
       });
   }, [containers, live, stats, q]);
@@ -144,8 +144,10 @@ export default function Containers() {
   const sel = useSelection(
     rows,
     (r) => r.id,
-    (r) => !r.self
+    (r) => !r.self && r.access.control
   );
+  const anyControl = rows.some((r) => r.access.control);
+  const canDeleteSelected = sel.selectedItems.every((c) => c.access.remove);
   const selRunning = sel.selectedItems.filter((c) => isRunningStatus(c.displayStatus));
   const selStopped = sel.selectedItems.filter((c) => !isRunningStatus(c.displayStatus));
 
@@ -195,8 +197,8 @@ export default function Containers() {
     await load();
   }
 
-  const th = (label: string, key: keyof Row) => (
-    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  const th = (label: string, key: keyof Row, className?: string) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} className={className} />
   );
 
   return (
@@ -219,7 +221,7 @@ export default function Containers() {
           <p className="text-sm text-slate-500">No containers.</p>
         ) : (
           <div className="overflow-x-auto">
-            {canManage && (
+            {anyControl && (
               <SelectionBar sel={sel} busy={!!bulkBusy}>
                 <Button
                   variant="secondary"
@@ -254,27 +256,29 @@ export default function Containers() {
                   Restart
                   {partCount(selRunning.length)}
                 </Button>
-                <Button
-                  variant="danger"
-                  className="text-xs"
-                  loading={bulkBusy === 'delete'}
-                  disabled={!!bulkBusy}
-                  onClick={() => void bulkDelete()}
-                >
-                  Delete selected
-                </Button>
+                {canDeleteSelected && (
+                  <Button
+                    variant="danger"
+                    className="text-xs"
+                    loading={bulkBusy === 'delete'}
+                    disabled={!!bulkBusy}
+                    onClick={() => void bulkDelete()}
+                  >
+                    Delete selected
+                  </Button>
+                )}
               </SelectionBar>
             )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
-                  {canManage && <SelectAllTh sel={sel} noun="containers" disabled={!!bulkBusy} />}
+                  {anyControl && <SelectAllTh sel={sel} noun="containers" disabled={!!bulkBusy} />}
                   {th('Name', 'name')}
                   {th('Status', 'displayStatus')}
-                  {th('CPU', 'cpuPct')}
-                  {th('Memory', 'memUsage')}
-                  {th('Image', 'image')}
-                  {th('Ports', 'ports')}
+                  {th('CPU', 'cpuPct', 'hidden sm:table-cell')}
+                  {th('Memory', 'memUsage', 'hidden sm:table-cell')}
+                  {th('Image', 'image', 'hidden sm:table-cell')}
+                  {th('Ports', 'ports', 'hidden sm:table-cell')}
                   <th className="pb-2 text-right">Actions</th>
                 </tr>
               </thead>
@@ -285,12 +289,18 @@ export default function Containers() {
                   const busy = isActive(op);
                   return (
                     <tr key={c.id} className={`border-t border-slate-800 ${selectedRowClass(sel.isSelected(c.id))}`}>
-                      {canManage && (
+                      {anyControl && (
                         <SelectTd
                           sel={sel}
                           id={c.id}
                           label={c.name}
-                          reason={c.self ? 'Docker Web UI runs in this container' : undefined}
+                          reason={
+                            c.self
+                              ? 'Docker Web UI runs in this container'
+                              : !c.access.control
+                                ? 'You may only view this container'
+                                : undefined
+                          }
                           disabled={!!bulkBusy}
                         />
                       )}
@@ -301,7 +311,7 @@ export default function Containers() {
                           </Link>
                           <UpdateBadge update={updates.forContainer(c.id)} />
                         </div>
-                        <div className="text-xs text-slate-600">{short(c.id, 18)}</div>
+                        <div className="hidden text-xs text-slate-600 sm:block">{short(c.id, 18)}</div>
                       </td>
                       <td className="py-2">
                         {op ? (
@@ -310,19 +320,21 @@ export default function Containers() {
                           <Badge tone={containerStatusTone(c.state, c.health)}>{c.displayStatus}</Badge>
                         )}
                       </td>
-                      <td className="py-2 text-slate-400">{c.cpuPct !== null ? fmtCpu(c.cpuPct) : '—'}</td>
-                      <td className="py-2 text-slate-400">
+                      <td className="hidden py-2 text-slate-400 sm:table-cell">
+                        {c.cpuPct !== null ? fmtCpu(c.cpuPct) : '—'}
+                      </td>
+                      <td className="hidden py-2 text-slate-400 sm:table-cell">
                         {c.stats
                           ? `${fmtSize(c.stats.memUsage)} / ${fmtSize(c.stats.memLimit)} (${c.stats.memPct.toFixed(1)}%)`
                           : '—'}
                       </td>
-                      <td className="max-w-[220px] truncate py-2 text-slate-400">{c.image}</td>
-                      <td className="py-2">
+                      <td className="hidden max-w-[220px] truncate py-2 text-slate-400 sm:table-cell">{c.image}</td>
+                      <td className="hidden py-2 sm:table-cell">
                         <PortLinks ports={c.portList} />
                       </td>
                       <td className="py-2">
                         <div className="flex justify-end gap-1">
-                          {canManage &&
+                          {c.access.control &&
                             (running ? (
                               <>
                                 <MiniBtn
@@ -355,15 +367,17 @@ export default function Containers() {
                                   disabled={busy}
                                   onClick={() => act(c.id, c.name, 'start')}
                                 />
-                                <MiniBtn
-                                  label="Delete"
-                                  tone="danger"
-                                  disabled={busy || c.self}
-                                  onClick={() => void removeOne(c)}
-                                />
+                                {c.access.remove && (
+                                  <MiniBtn
+                                    label="Delete"
+                                    tone="danger"
+                                    disabled={busy || c.self}
+                                    onClick={() => void removeOne(c)}
+                                  />
+                                )}
                               </>
                             ))}
-                          <Link to={`/containers/${c.id}`}>
+                          <Link to={`/containers/${c.id}`} className={c.access.control ? 'hidden sm:block' : ''}>
                             <MiniBtn label="Logs" />
                           </Link>
                         </div>

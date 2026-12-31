@@ -29,9 +29,9 @@ reaches more than its creator can in the web UI:
 
 | Creator | Agent can |
 |---|---|
-| admin, global_operator | see the whole host; with an operate token, act on every stack and container |
-| global_auditor | see the whole host; read-only tokens only |
-| stack_member | see only granted stacks and their containers, images, volumes and networks; with an operate token, deploy or take down stacks where they have `deploy` or `manage`, and edit compose files where they have `manage`. No single-container actions, no external stacks, no imports |
+| admin, global_maintainer, global_operator | see the whole host; with an operate token, act on every stack and container |
+| global_auditor | see the whole host, without compose files and variable names; read-only tokens only |
+| stack_member | see only granted stacks and their containers, images, volumes and networks; with an operate token, deploy or take down stacks where they have `deploy` or `manage`, and where they have `manage` or `admin` also see and edit compose files and start, stop or restart single containers. No external stacks, no imports |
 
 If the creator is disabled or deleted, their tokens stop working. Users see and manage their own tokens;
 admins see and can manage everyone's.
@@ -42,7 +42,7 @@ creator can restore a token that is only revoked, even if an admin revoked it.
 
 ## .env values
 
-By default agents see only the names of a stack's `.env` variables. An admin can change that for each stack: turn on
+By default agents see only the names of a stack's `.env` variables. An admin or stack admin can change that for each stack: turn on
 **Let AI agents (MCP) view and edit the .env variables** in the stack's **Settings & access**. Then, for that stack:
 
 - `get_env` returns the `.env` with its values, also to read-only tokens.

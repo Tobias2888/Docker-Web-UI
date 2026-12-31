@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, errorMessage, short, wsUrl } from '../api';
-import { usePermissions } from '../auth';
 import { Badge, Button, Card, PageHeader, Spinner, stateTone, toast } from '../ui';
 import { deleteContainer } from '../deleteContainer';
 import { ContainerLogsCard } from '../logs';
@@ -16,7 +15,6 @@ import { ContainerUsageCard } from '../usage';
 
 export default function ContainerDetail() {
   const { id = '' } = useParams();
-  const { canManage, isAdmin } = usePermissions();
   const navigate = useNavigate();
   const [insp, setInsp] = useState<ContainerInspect | null>(null);
   const updates = useUpdates();
@@ -56,6 +54,7 @@ export default function ContainerDetail() {
 
   if (!insp) return <Spinner label="Loading container…" />;
 
+  const { access } = insp;
   const name = insp.Name?.replace(/^\//, '') ?? short(id);
   const state = insp.State?.Status;
   const labels = Object.entries(insp.Config?.Labels ?? {});
@@ -70,7 +69,7 @@ export default function ContainerDetail() {
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={stateTone(state)}>{state ?? 'unknown'}</Badge>
-            {canManage &&
+            {access.control &&
               (state === 'running' ? (
                 <>
                   <Button
@@ -95,7 +94,7 @@ export default function ContainerDetail() {
                   Start
                 </Button>
               ))}
-            {canManage && (
+            {access.remove && (
               <Button variant="danger" onClick={() => void remove()} disabled={busy}>
                 Delete
               </Button>
@@ -169,13 +168,13 @@ export default function ContainerDetail() {
             <MountList mounts={mounts} />
           )}
         </Card>
-        {insp && <ContainerBandwidthCard id={id} canManage={canManage} />}
+        {insp && <ContainerBandwidthCard id={id} canManage={access.control} />}
       </div>
 
       <ContainerLogsCard key={id} id={id} name={name} />
 
-      {isAdmin && (
-        <Card title="Terminal (admin)">
+      {access.terminal && (
+        <Card title="Terminal">
           <TerminalMount containerId={id} />
         </Card>
       )}

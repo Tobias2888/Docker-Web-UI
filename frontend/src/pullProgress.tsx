@@ -6,6 +6,7 @@
  * into one state per layer, shown as progress bars instead of hundreds of log lines.
  */
 import { useState } from 'react';
+import type { ImagePull } from './types';
 
 type Phase = 'waiting' | 'downloading' | 'verifying' | 'downloaded' | 'extracting' | 'done';
 
@@ -25,14 +26,20 @@ export interface PullState {
   layers: Layers;
   /** Images (services with older compose versions) that are still being pulled. */
   pulling: string[];
+  /** Images, or services, that were pulled. */
+  pulled: string[];
+  /** What will be downloaded, as the registries say; null until the server has asked them. */
+  expected: ImagePull[] | null;
 }
 
-export const NO_PULL: PullState = { layers: {}, pulling: [] };
+export const NO_PULL: PullState = { layers: {}, pulling: [], pulled: [], expected: null };
 
 const LAYER_RE =
   /^\s*([0-9a-f]{12})\s+(Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b(.*)$/;
 /** ` Image nginx:latest Pulling` / `… Pulled`; older compose versions name the service: ` web Pulled`. */
 const IMAGE_RE = /^\s*(?:Image\s+)?(\S+)\s+(Pulling|Pulled)\s*$/;
+/** Compose starts on the containers once all images are there. */
+const PULLS_OVER_RE = /^\s*Container\s+\S+\s+(Creat|Recreat|Start|Running)/;
 const BYTES_RE = /([\d.]+)\s*([kMGT]?B)\s*\/\s*([\d.]+)\s*([kMGT]?B)/;
 const UNITS: Record<string, number> = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
 
@@ -58,20 +65,70 @@ const toBytes = (n: string, unit: string) => Number(n) * (UNITS[unit] ?? 1);
 export function applyPullLine(state: PullState, line: string): PullState {
   const image = IMAGE_RE.exec(line);
   if (image) return applyImageLine(state, image[1], image[2] === 'Pulled');
+  if (PULLS_OVER_RE.test(line)) return settlePull(state);
   const layers = applyLayerLine(state.layers, line);
   return layers === state.layers ? state : { ...state, layers };
+}
+
+const isFor = (names: string[], p: ImagePull) => names.includes(p.image) || p.services.some((s) => names.includes(s));
+
+/** Forgets the layers of these images that never came up: Docker had them already after all. */
+function dropUnseen({ layers }: PullState, images: ImagePull[], which: (p: ImagePull) => boolean): ImagePull[] {
+  return images.map((p) =>
+    which(p) ? { ...p, layers: Object.fromEntries(Object.entries(p.layers).filter(([id]) => layers[id])) } : p
+  );
+}
+
+/** Adds what a pull that just started will download; an earlier step may have pulled the same images. */
+export function applySizes(state: PullState, images: ImagePull[]): PullState {
+  const expected = [...(state.expected ?? [])];
+  for (const p of dropUnseen(state, images, (i) => isFor(state.pulled, i))) {
+    const at = expected.findIndex((e) => e.image === p.image);
+    if (at < 0) expected.push(p);
+    else expected[at] = { ...p, layers: { ...expected[at].layers, ...p.layers } };
+  }
+  return { ...state, expected };
+}
+
+/** Whether the registries named the sizes for every image that is being or was pulled. */
+export const sizesKnown = ({ expected, pulling, pulled }: PullState) =>
+  !!expected?.length && [...pulling, ...pulled].every((name) => expected.some((p) => isFor([name], p)));
+
+/** No more layers will come. */
+export function settlePull(state: PullState): PullState {
+  return { ...state, expected: dropUnseen(state, state.expected ?? [], () => true) };
+}
+
+const expectedSizes = (expected: ImagePull[] | null): Record<string, number> =>
+  Object.assign({}, ...(expected ?? []).map((p) => p.layers));
+
+/** Every layer that was or will be pulled, with its size from the registry where that is known. */
+export function allLayers(state: PullState): LayerState[] {
+  const { layers, expected } = state;
+  const sizes = expectedSizes(expected);
+  // Anything else that comes along is information about an image, not part of it.
+  const known = sizesKnown(state);
+  const toCome = Object.keys(sizes).filter((id) => !layers[id]);
+  return [
+    ...Object.values(layers).map((l) => ({ ...l, size: sizes[l.id] ?? (known ? null : l.size) })),
+    ...toCome.map((id): LayerState => ({ id, phase: 'waiting', current: null, total: null, size: sizes[id] }))
+  ];
 }
 
 /**
  * Some downloads (image config, attestations) only ever report "Download complete", never "Pull complete".
  * Lines do not say which image a layer belongs to, so all layers are done once no image is being pulled anymore.
  */
-function applyImageLine({ layers, pulling }: PullState, image: string, pulled: boolean): PullState {
-  const others = pulling.filter((i) => i !== image);
-  if (!pulled) return { layers, pulling: [...others, image] };
-  if (others.length > 0) return { layers, pulling: others };
+function applyImageLine(state: PullState, image: string, isPulled: boolean): PullState {
+  const { layers } = state;
+  const others = state.pulling.filter((i) => i !== image);
+  const pulled = state.pulled.filter((i) => i !== image);
+  if (!isPulled) return { ...state, pulling: [...others, image], pulled };
+  const expected = state.expected && dropUnseen(state, state.expected, (p) => isFor([image], p));
+  const next = { ...state, pulling: others, pulled: [...pulled, image], expected };
+  if (others.length > 0 || Object.keys(expectedSizes(expected)).some((id) => !layers[id])) return next;
   const done = Object.values(layers).map((l): LayerState => ({ ...l, phase: 'done', current: null, total: null }));
-  return { layers: Object.fromEntries(done.map((l) => [l.id, l])), pulling: [] };
+  return { ...next, layers: Object.fromEntries(done.map((l) => [l.id, l])) };
 }
 
 function applyLayerLine(layers: Layers, line: string): Layers {
@@ -115,14 +172,14 @@ function layerFraction(l: LayerState): number {
   }
 }
 
-export function pullSummary(layers: Layers) {
-  const list = Object.values(layers);
+/** `known`: the registries named the sizes, so a layer without one is no part of the download. */
+export function pullSummary(list: LayerState[], known = false) {
   const sizes = list.map((l) => l.size).filter((s): s is number => !!s);
-  const fallback = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
+  const average = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : 1;
   let weighted = 0;
   let weights = 0;
   for (const l of list) {
-    const w = l.size ?? fallback;
+    const w = l.size ?? (known ? 0 : average);
     weighted += w * layerFraction(l);
     weights += w;
   }
@@ -156,11 +213,11 @@ const PHASE_LABEL: Record<Phase, string> = {
   done: 'Done'
 };
 
-export function PullProgress({ layers }: { layers: Layers }) {
+export function PullProgress({ pull }: { pull: PullState }) {
   const [showAll, setShowAll] = useState(false);
-  const list = Object.values(layers);
+  const list = allLayers(pull);
   if (list.length === 0) return null;
-  const s = pullSummary(layers);
+  const s = pullSummary(list, sizesKnown(pull));
   const complete = s.done === s.total;
   const active = list.filter((l) => l.phase !== 'done' && l.phase !== 'waiting');
   const shown = showAll ? list : active;
@@ -171,8 +228,9 @@ export function PullProgress({ layers }: { layers: Layers }) {
         <span className={complete ? 'text-emerald-300' : 'text-slate-300'}>
           {complete ? 'Images pulled' : 'Pulling images'} · {s.done} of {s.total} layers
         </span>
-        <span className="font-mono text-slate-500">
-          {s.size > 0 && `${fmtBytes(s.downloaded)} / ${fmtBytes(s.size)} · `}
+        <span className="shrink-0 whitespace-nowrap font-mono text-slate-500">
+          {/* Until the registries answered, the sizes known so far would look like the whole download. */}
+          {s.size > 0 && (pull.expected ? `${fmtBytes(s.downloaded)} / ${fmtBytes(s.size)} · ` : 'Adding up sizes… ')}
           {Math.round(s.fraction * 100)}%
         </span>
       </div>

@@ -2,22 +2,48 @@
 
 ## Roles & permissions
 
-| Capability | admin | global_operator | global_auditor | stack_member |
+What a role sees or may do is enforced by the API; the web UI only leaves out what the API would refuse.
+
+### Roles
+
+| Capability | admin | global_maintainer | global_operator | global_auditor | stack_member |
+|---|---|---|---|---|---|
+| Level on every stack | `admin` | `admin` | `manage` | `view` | as granted |
+| Create, import and delete stacks | ✅ | — | — | — | — |
+| Turn on **Trusted** and **Allow build** | ✅ | — | — | — | — |
+| Containers outside managed stacks: start, stop, limit, delete | ✅ | ✅ | ✅ | view | — |
+| Containers outside managed stacks: terminal | ✅ | — | — | — | — |
+| Images, volumes, networks | ✅ | ✅ | ✅ | view | own stacks only (view) |
+| System usage (whole host) | ✅ | ✅ | ✅ | view | — |
+| AI-agent (MCP) tokens for themselves | ✅ | ✅ | ✅ | read-only | ✅ (own stacks) |
+| Users, servers, registries, webhooks, API tokens, storage locations, activity log | ✅ | — | — | — | — |
+
+### Levels on a stack
+
+| Capability | `view` | `deploy` | `manage` | `admin` |
 |---|---|---|---|---|
-| Stacks | all | all | all (view) | granted only |
-| Create / delete stacks | ✅ | — | — | — |
-| Edit manifests / env | ✅ | ✅ | — | granted `manage` |
-| Deploy / down | ✅ | ✅ | — | granted `deploy` or `manage` |
-| Containers / images / volumes / networks | ✅ | ✅ | view | own stacks only (view) |
-| System usage (whole host) | ✅ | ✅ | view | — |
-| Terminal / exec | ✅ | — | — | — |
-| AI-agent (MCP) tokens for themselves | ✅ | ✅ | read-only | ✅ (own stacks) |
-| Registries, webhooks, users, API tokens, activity log | ✅ | — | — | — |
+| Status, logs, health, usage, list of backups | ✅ | ✅ | ✅ | ✅ |
+| Deploy, down, roll back, back up now | — | ✅ | ✅ | ✅ |
+| Compose file and `.env` | — | — | ✅ | ✅ |
+| Start, stop, restart, pause and kill its containers | — | — | ✅ | ✅ |
+| Bandwidth limits of the stack and its containers | — | — | ✅ | ✅ |
+| Restore, download and delete backups | — | — | ✅ | ✅ |
+| Backup settings, automatic redeploys, `.env` access for AI agents | — | — | — | ✅ |
+| Terminal in its containers, delete single containers | — | — | — | ✅ |
+| Browse, export and import the volumes it created | — | — | — | ✅ |
+| Give and take away access to the stack | — | — | — | ✅ |
 
-Per-stack grant levels: `view` (status, logs, health), `deploy` (also deploy and down), `manage` (also edit
-the compose file and `.env`).
+An operator may also delete single containers and browse, export and import volumes, on the whole host.
 
-AI agents see `.env` values only of stacks where an admin [turned that on](mcp.md#env-values).
+Stack admins and maintainers can give access only to active `stack_member` accounts, and stack members cannot change
+their own grant. Taking access away, or changing a role, also closes that user's open terminals and live logs of
+containers. The container Docker Web UI runs in cannot be controlled through a grant, and only admins get a terminal in it.
+
+> **Trusted stacks:** whoever has `manage` or `admin` on a stack marked **trusted** can edit its compose file without the
+> checks below, and with that take over the server it runs on. Give those levels on a trusted stack only to people you
+> would also make an admin.
+
+AI agents see `.env` values only of stacks where an admin or stack admin [turned that on](mcp.md#env-values).
 
 ## Safe-compose policy
 

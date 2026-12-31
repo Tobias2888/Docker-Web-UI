@@ -4,7 +4,7 @@ import type Docker from 'dockerode';
 import { z } from 'zod';
 import { driverFor } from '../environments/registry';
 import { LOCAL_ENV_ID, type EnvironmentDriver } from '../environments/types';
-import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
+import { isGlobalManager, requireGlobalManage, requireGlobalRead } from '../auth/guard';
 import { badRequest, notFound } from '../lib/errors';
 import { listStacks } from '../db/repos/stacks';
 import { containerStatusesForProject } from '../compose/jobs';
@@ -142,11 +142,12 @@ export default async function externalStackRoutes(app: FastifyInstance): Promise
   });
 
   app.get('/api/external-stacks/:name/volumes', async (req) => {
-    requireGlobalRead(req);
+    const user = requireGlobalRead(req);
     const { name } = nameParam.parse(req.params);
     const driver = driverFor(req);
     await getExternal(driver, name);
-    return { volumes: await stackVolumes(driver.docker(), name, { showForeignNames: true }) };
+    const volumes = await stackVolumes(driver.docker(), name, { showForeignNames: true });
+    return { volumes: volumes.map((v) => ({ ...v, files: isGlobalManager(user) })) };
   });
 
   app.delete('/api/external-stacks/:name', async (req) => {

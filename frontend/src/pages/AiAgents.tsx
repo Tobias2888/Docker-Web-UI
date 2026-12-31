@@ -52,7 +52,7 @@ export function CopyBlock({ label, text }: { label: string; text: string }) {
 /** What an agent can reach, in the words of the current user's role. */
 function reachFor(role: string | undefined): string {
   if (role === 'stack_member')
-    return 'Your agents see only the stacks you have access to, and can deploy or take down only those where you have deploy or manage access.';
+    return 'Your agents see only the stacks you have access to, and can deploy or take down only those where you have deploy access or more. With manage access they can also control single containers.';
   if (role === 'global_auditor') return 'As an auditor, your agents can read everything but change nothing.';
   return 'Your agents can see the whole host.';
 }

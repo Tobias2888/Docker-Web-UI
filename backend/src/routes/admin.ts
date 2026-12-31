@@ -9,6 +9,7 @@ import { deletePasskeysForUser, disableTotp } from '../db/repos/twoFactor';
 import * as sessionsRepo from '../db/repos/sessions';
 import { findStack } from '../db/repos/stacks';
 import { getEnvironmentBySlug } from '../db/repos/environments';
+import { closeSocketsOfUser } from '../streaming/sockets';
 import { auditActors, auditUser, listAudit } from '../audit';
 import { idParam, parseLimit } from '../lib/params';
 
@@ -22,7 +23,7 @@ const auditQuery = z.object({
   since: z.coerce.date().optional(),
   failures: z.string().optional()
 });
-const roleSchema = z.enum(['admin', 'global_operator', 'global_auditor', 'stack_member']);
+const roleSchema = z.enum(['admin', 'global_maintainer', 'global_operator', 'global_auditor', 'stack_member']);
 const emailSchema = z
   .string()
   .email()
@@ -90,6 +91,8 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
     const updated = await usersRepo.updateUser(id, patch);
     // A new password, or a disabled account, ends the user's sessions: whoever had them is signed out.
     if (password || fields.isActive === false) await sessionsRepo.deleteSessionsForUser(id);
+    // What an open terminal or live view may show was checked with the old role.
+    if (updated.role !== current.role) closeSocketsOfUser(id);
     const changed = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
     if (password) changed.push('password');
     await auditUser(req, admin, {
@@ -121,6 +124,7 @@ export default async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (id === admin.id) throw badRequest('You cannot delete your own account');
     const current = await usersRepo.findById(id);
     if (!current) throw notFound('User not found');
+    await sessionsRepo.deleteSessionsForUser(id);
     await usersRepo.deleteUser(id);
     await auditUser(req, admin, { action: 'user.delete', resource: 'user', resourceId: current.email });
     return { ok: true };

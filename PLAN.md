@@ -27,19 +27,7 @@ Reverse proxy / TLS -> app (Secure cookies, trust-proxy)
 
 ## Role & permission matrix
 
-| Capability                          | admin | global_operator | global_auditor | stack member |
-|-------------------------------------|-------|-----------------|----------------|--------------|
-| Global containers/images/volumes/networks | manage | manage | read-only | none |
-| Create/adopt stacks                 | yes   | no              | no             | no           |
-| All stacks                          | all   | deploy/down/manage | read-only | only granted |
-| Users, grants, tokens, registries, webhooks | yes | no         | read-only audit | no |
-| Trusted / allow-build flags         | yes   | no              | no             | no           |
-| Terminal (exec)                     | yes   | configurable    | no             | no           |
-
-Per-stack grant levels:
-- `view` — status, logs, health
-- `deploy` — also start/stop/redeploy-latest
-- `manage` — also edit YAML and `.env`
+See [docs/security.md](docs/security.md#roles--permissions).
 
 ## Registries (UI-managed, admin-only)
 

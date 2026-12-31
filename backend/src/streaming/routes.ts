@@ -1,17 +1,14 @@
-import { dockerFor } from '../environments/registry';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Duplex, Readable } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import { containerNameFor } from '../dockerclient/client';
 import { normalizeStats, type RawStats } from '../dockerclient/stream';
 import { hub } from './hub';
 import { trackSocket } from './sockets';
 import { followLogs } from '../compose/logs';
 import { auditUser } from '../audit';
-import { requireUser, requireAdmin } from '../auth/guard';
-import { AppError, forbidden, badRequest } from '../lib/errors';
-import { findStack, levelForUser } from '../db/repos/stacks';
+import { containerFor } from '../auth/access';
+import { badRequest } from '../lib/errors';
 
 const containerQuery = z.object({ container: z.string().optional(), cmd: z.string().optional() });
 
@@ -22,24 +19,24 @@ export default async function wsRoutes(app: FastifyInstance): Promise<void> {
       socket.close(4001, 'unauthenticated');
       return;
     }
-    trackSocket(req.authSessionId, socket);
+    trackSocket(req.authSessionId, socket, req.authUser?.id);
     const id = hub.add(socket, user, req.envId);
     socket.on('close', () => hub.remove(id));
     socket.send(JSON.stringify({ type: 'ready' }));
   });
 
   app.get('/api/ws/logs', { websocket: true }, (socket, req) => {
-    trackSocket(req.authSessionId, socket);
+    trackSocket(req.authSessionId, socket, req.authUser?.id);
     void attachLogs(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 
   app.get('/api/ws/stats', { websocket: true }, (socket, req) => {
-    trackSocket(req.authSessionId, socket);
+    trackSocket(req.authSessionId, socket, req.authUser?.id);
     void attachStats(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 
   app.get('/api/ws/terminal', { websocket: true }, (socket, req) => {
-    trackSocket(req.authSessionId, socket);
+    trackSocket(req.authSessionId, socket, req.authUser?.id);
     void attachTerminal(socket, req).catch((err: unknown) => closeWithError(socket, err));
   });
 }
@@ -70,27 +67,13 @@ function requireContainerId(req: FastifyRequest): string {
   return id;
 }
 
-/** Stack members may only open streams for containers belonging to a stack they have a grant on. */
-async function authorizeContainer(req: FastifyRequest): Promise<string> {
-  const user = requireUser(req);
-  const id = requireContainerId(req);
-  if (user.role !== 'stack_member') return id;
-  try {
-    const info = await dockerFor(req).getContainer(id).inspect();
-    const project = info.Config?.Labels?.['com.docker.compose.project'];
-    if (!project) throw forbidden('container does not belong to a stack you can access');
-    const stack = await findStack(req.envId, project);
-    if (!stack || !(await levelForUser(stack.id, user.id))) throw forbidden();
-  } catch (err) {
-    if (err instanceof AppError) throw err;
-    throw forbidden();
-  }
-  return id;
+/** The container a stream is for. Stack members only reach those of the stacks they have a grant on. */
+async function authorizeContainer(req: FastifyRequest, need: 'terminal' | null = null) {
+  return containerFor(req, requireContainerId(req), need);
 }
 
 async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void> {
-  const id = await authorizeContainer(req);
-  const docker = dockerFor(req);
+  const { id, docker } = await authorizeContainer(req).then((c) => ({ id: c.info.Id, docker: c.driver.docker() }));
   const find = async () => {
     const { Name, State } = await docker.getContainer(id).inspect();
     return [{ id, name: Name.replace(/^\//, ''), running: State.Running || State.Restarting }];
@@ -102,8 +85,8 @@ async function attachLogs(socket: WebSocket, req: FastifyRequest): Promise<void>
 }
 
 async function attachStats(socket: WebSocket, req: FastifyRequest): Promise<void> {
-  const id = await authorizeContainer(req);
-  const stream = (await dockerFor(req).getContainer(id).stats({ stream: true })) as Readable;
+  const { driver, info } = await authorizeContainer(req);
+  const stream = (await driver.docker().getContainer(info.Id).stats({ stream: true })) as Readable;
   let last: RawStats | null = null;
   let lastTime = 0;
   stream.on('data', (buf: Buffer) => {
@@ -140,8 +123,6 @@ const NO_SHELL_MESSAGE =
   'This container has no shell (/bin/sh not found). Images built FROM scratch or "distroless" contain none.';
 
 async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<void> {
-  const admin = requireAdmin(req);
-  const id = requireContainerId(req);
   const cmd = containerQuery.parse(req.query).cmd || DEFAULT_SHELL_CMD;
   // The browser sends its terminal size (and maybe keystrokes) right away: keep them until the shell runs.
   const early: TerminalMessage[] = [];
@@ -156,19 +137,21 @@ async function attachTerminal(socket: WebSocket, req: FastifyRequest): Promise<v
     if (handle) handle(msg);
     else if (early.length < 1000) early.push(msg);
   });
-  const name = await containerNameFor(dockerFor(req), id);
+  const { user, driver, info, name } = await authorizeContainer(req, 'terminal');
+  const id = info.Id;
   const openedAt = Date.now();
   const detail = { id: id.slice(0, 12), cmd };
-  await auditUser(req, admin, { action: 'container.terminal.open', resource: 'container', resourceId: name, detail });
+  await auditUser(req, user, { action: 'container.terminal.open', resource: 'container', resourceId: name, detail });
   socket.on('close', () => {
-    void auditUser(req, admin, {
+    void auditUser(req, user, {
       action: 'container.terminal.close',
       resource: 'container',
       resourceId: name,
       detail: { ...detail, durationMs: Date.now() - openedAt }
     });
   });
-  const exec = await dockerFor(req)
+  const exec = await driver
+    .docker()
     .getContainer(id)
     .exec({
       AttachStdin: true,

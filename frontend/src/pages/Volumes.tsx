@@ -39,6 +39,8 @@ export default function Volumes() {
   const [loadError, setLoadError] = useState('');
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
+  /** Stack admins get no more than the files of their stacks' volumes. */
+  const anyActions = canManage || volumes.some((v) => v.files);
   const [busy, setBusy] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   /** "Restore backup" dialog (into a new volume). */
@@ -138,8 +140,8 @@ export default function Volumes() {
     await load();
   }
 
-  const th = (label: string, key: keyof VolumeSummary) => (
-    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} />
+  const th = (label: string, key: keyof VolumeSummary, className?: string) => (
+    <SortableTh label={label} sortKey={key} sort={sort} onSort={handleSort} className={className} />
   );
 
   return (
@@ -186,10 +188,10 @@ export default function Volumes() {
                 <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
                   {canManage && <SelectAllTh sel={sel} noun="volumes not in use" disabled={bulkBusy} />}
                   {th('Name', 'Name')}
-                  {th('Driver', 'Driver')}
-                  {th('Size', 'size')}
+                  {th('Driver', 'Driver', 'hidden sm:table-cell')}
+                  {th('Size', 'size', 'hidden sm:table-cell')}
                   {th('In use', 'refCount')}
-                  {canManage && <th className="pb-2 text-right">Actions</th>}
+                  {anyActions && <th className="pb-2 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -212,8 +214,8 @@ export default function Volumes() {
                           disabled={bulkBusy}
                         />
                       )}
-                      <td className="py-2 font-medium text-slate-200">
-                        {canManage ? (
+                      <td className="break-all py-2 font-medium text-slate-200">
+                        {v.files ? (
                           <Link
                             to={`/volumes/${encodeURIComponent(v.Name)}/files`}
                             title="Browse and edit the volume's files"
@@ -225,8 +227,8 @@ export default function Volumes() {
                           v.Name
                         )}
                       </td>
-                      <td className="py-2 text-slate-400">{v.Driver}</td>
-                      <td className="py-2 text-slate-500">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
+                      <td className="hidden py-2 text-slate-400 sm:table-cell">{v.Driver}</td>
+                      <td className="hidden py-2 text-slate-500 sm:table-cell">{v.size > 0 ? fmtSize(v.size) : '—'}</td>
                       <td className="py-2">
                         {inUse && (
                           <UsedByBadge
@@ -240,23 +242,27 @@ export default function Volumes() {
                           />
                         )}
                       </td>
-                      {canManage && (
+                      {anyActions && (
                         <td className="whitespace-nowrap py-2 text-right">
-                          <VolumeBackupActions
-                            name={v.Name}
-                            activeUsers={runningUsers(v.Name)}
-                            onDone={() => void load()}
-                          />
-                          <Button
-                            variant="ghost"
-                            className="text-xs text-rose-400"
-                            loading={busy === v.Name}
-                            onClick={() => void remove(v.Name)}
-                            disabled={inUse}
-                            title={inUse ? 'Volume is in use by containers' : undefined}
-                          >
-                            Delete
-                          </Button>
+                          {v.files && (
+                            <VolumeBackupActions
+                              name={v.Name}
+                              activeUsers={runningUsers(v.Name)}
+                              onDone={() => void load()}
+                            />
+                          )}
+                          {canManage && (
+                            <Button
+                              variant="ghost"
+                              className="text-xs text-rose-400"
+                              loading={busy === v.Name}
+                              onClick={() => void remove(v.Name)}
+                              disabled={inUse}
+                              title={inUse ? 'Volume is in use by containers' : undefined}
+                            >
+                              Delete
+                            </Button>
+                          )}
                         </td>
                       )}
                     </tr>

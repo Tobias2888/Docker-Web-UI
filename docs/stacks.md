@@ -22,7 +22,7 @@ redeployed on a schedule, by [webhooks](API.md) or from [CI](github-actions.md).
 After every successful deploy or rollback, however it was started, the stack's images are looked up in their registries
 again, so its update badge is current.
 
-**Settings → Redeploy automatically** (admins) pulls and redeploys a stack every day, week or month at a time you
+**Settings → Redeploy automatically** (admins and stack admins) pulls and redeploys a stack every day, week or month at a time you
 pick, or on a cron expression. Times are in your browser's time zone when you switch it on, and follow daylight
 saving. Only containers whose image or settings changed are recreated, and a stack that is down is started. Tags like
 `latest` move to newer versions this way; pinned ones like `postgres:17.2` do not.
@@ -33,7 +33,7 @@ its named volumes, images and files on the host, so `docker compose up` brings i
 
 ## Backups
 
-The **Backups** tab of a stack lists its backups and lets an admin set a schedule. A backup holds every named volume the
+The **Backups** tab of a stack lists its backups and lets admins and stack admins set a schedule. A backup holds every named volume the
 stack created and the host folders in its stack folder that its containers mount (such as `./data`), one `.tar.gz` each. Backups are taken
 
 - **on a schedule** (daily, weekly, monthly or a cron expression); those due at the same time run one after the other,
@@ -48,7 +48,7 @@ take minutes. If Docker Web UI is stopped in between, it resumes the containers 
 Docker calls a paused container unhealthy until its next health check succeeds, so a backup only ends (and an update only
 goes on) once the containers that have such a check passed it, at most 5 minutes later.
 
-Folders elsewhere on the server (`/mnt/photos`) are listed in the settings and only backed up if an admin ticks them; any
+Folders elsewhere on the server (`/mnt/photos`) are listed in the settings and only backed up if a global admin or stack admin ticks them; any
 volume or folder can be left out there.
 
 **Not backed up:** system folders, `external` volumes, network shares mounted as volumes (NFS, CIFS) and volumes of other

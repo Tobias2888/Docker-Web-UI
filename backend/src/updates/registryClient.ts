@@ -86,7 +86,7 @@ async function registryRequest(
   init: { method: 'GET' | 'HEAD'; accept?: string },
   notFound = 'tag not found in the registry'
 ): Promise<Response> {
-  const ref = parseImageRef(imageRef);
+  const ref = parseImageRef(imageRef.replace(/@.*$/, ''));
   if (!ref) throw new Error('pinned to a digest');
   const creds = await registryAuthFor(imageRef);
   const basic =
@@ -140,6 +140,60 @@ export async function remoteDigest(imageRef: string): Promise<string> {
   const digest = res.headers.get('docker-content-digest');
   if (!digest) throw new Error('the registry did not say which digest the tag has');
   return digest;
+}
+
+export interface Platform {
+  os: string;
+  architecture: string;
+  variant?: string;
+}
+
+interface Blob {
+  digest: string;
+  size: number;
+}
+
+export interface Manifest {
+  config: Blob;
+  layers: Blob[];
+}
+
+interface Index {
+  manifests: (Blob & { platform?: Platform })[];
+}
+
+/** The manifest an index has for a platform, preferring the exact variant (arm/v7). */
+export function pickPlatform(index: Index, want: Platform): string | null {
+  const fits = index.manifests.filter(
+    (m) => m.platform?.os === want.os && m.platform.architecture === want.architecture
+  );
+  return (fits.find((m) => m.platform?.variant === want.variant) ?? fits[0])?.digest ?? null;
+}
+
+/** An image's manifest for a platform: its layers with their download sizes. Null if there is none for it. */
+export async function manifestFor(imageRef: string, platform: Platform): Promise<Manifest | null> {
+  const get = async (reference: string) => {
+    const res = await registryRequest(imageRef, () => `manifests/${reference}`, {
+      method: 'GET',
+      accept: MANIFEST_TYPES
+    });
+    return (await res.json()) as Partial<Manifest & Index>;
+  };
+  const at = imageRef.indexOf('@');
+  const tag = parseImageRef(imageRef)?.tag ?? 'latest';
+  let manifest = await get(at < 0 ? encodeURIComponent(tag) : imageRef.slice(at + 1));
+  if (manifest.manifests) {
+    const digest = pickPlatform(manifest as Index, platform);
+    if (!digest) return null;
+    manifest = await get(digest);
+  }
+  return manifest.config && manifest.layers ? (manifest as Manifest) : null;
+}
+
+/** Ids of an image's unpacked layers, in the order of its manifest's layers. */
+export async function imageConfigDiffIds(imageRef: string, config: Blob): Promise<string[]> {
+  const res = await registryRequest(imageRef, () => `blobs/${config.digest}`, { method: 'GET' });
+  return ((await res.json()) as { rootfs?: { diff_ids?: string[] } }).rootfs?.diff_ids ?? [];
 }
 
 const TAG_PAGE = 1000;
