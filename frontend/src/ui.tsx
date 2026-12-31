@@ -223,17 +223,22 @@ export function SortableTh<K>({
   label,
   sortKey,
   sort,
-  onSort
+  onSort,
+  className = ''
 }: {
   label: string;
   sortKey: K;
   sort: SortConfig<K>;
   onSort: (key: K) => void;
+  className?: string;
 }) {
   const active = sort.key === sortKey && sort.direction !== 'none';
   const indicator = !active ? '⇅' : sort.direction === 'asc' ? '↑' : '↓';
   return (
-    <th className="pb-2" aria-sort={!active ? 'none' : sort.direction === 'asc' ? 'ascending' : 'descending'}>
+    <th
+      className={`pb-2 ${className}`}
+      aria-sort={!active ? 'none' : sort.direction === 'asc' ? 'ascending' : 'descending'}
+    >
       <button
         type="button"
         onClick={() => onSort(sortKey)}

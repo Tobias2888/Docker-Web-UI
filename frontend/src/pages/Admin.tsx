@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage, getCurrentEnv, timeAgo } from '../api';
 import { confirmDialog } from '../confirm';
 import { useNavigate } from 'react-router-dom';
+import { ROLES } from '../access';
 import { useAuth } from '../auth';
 import UserEditModal from '../UserEdit';
 import { Badge, Button, Card, Field, Input, Modal, NotAdmin, PageHeader, PasswordInput, Select, toast } from '../ui';
@@ -344,9 +345,9 @@ export default function Admin() {
               onChange={(e) => setUserForm({ ...userForm, role: e.target.value as Role })}
               className="w-full"
             >
-              <option value="stack_member">stack_member</option>
-              <option value="global_operator">global_operator</option>
-              <option value="global_auditor">global_auditor</option>
+              {ROLES.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
             </Select>
           </Field>
         </form>

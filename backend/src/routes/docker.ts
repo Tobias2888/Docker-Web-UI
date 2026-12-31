@@ -3,43 +3,19 @@ import { createGzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import type Docker from 'dockerode';
 import { z } from 'zod';
-import { containerNameFor, pullImage, registryAuthFor } from '../dockerclient/client';
+import { registryAuthFor } from '../dockerclient/client';
 import { dockerFor, driverFor } from '../environments/registry';
-import { activeVolumeUsers, exportVolume, importVolume } from '../dockerclient/volumeArchive';
+import { exportVolume, importVolume } from '../dockerclient/volumeArchive';
 import { releaseExplorer } from '../dockerclient/volumeExplorer';
 import { isRecorded, latestSnapshot, snapshotsSince } from '../dockerclient/statsHistory';
 import { USAGE_RANGES, usageHistory, type UsageFilter, type UsageRange } from '../db/repos/usage';
-import { requireGlobalManage, requireGlobalRead } from '../auth/guard';
-import { hostScope, inScope, PROJECT_LABEL, visibleContainers, visibleRefs, type HostScope } from '../auth/scope';
+import { requireActiveUser, requireGlobalManage, requireGlobalRead } from '../auth/guard';
+import { containerAccess, containerFor, stackLevels, volumeFilesAccess, volumeForFiles } from '../auth/access';
+import { hostScope, inScope, PROJECT_LABEL, visibleContainers, visibleRefs } from '../auth/scope';
 import { badRequest, conflict, forbidden, invalidInput, notFound, unprocessable } from '../lib/errors';
 import { auditUser } from '../audit';
 import { SSE_HEADERS } from '../compose/logs';
 import { stopAndRemove } from '../compose/remove';
-
-const createContainerSchema = z.object({
-  name: z.string().min(1).max(63).optional(),
-  image: z.string().min(1),
-  cmd: z.array(z.string()).optional(),
-  entrypoint: z.array(z.string()).optional(),
-  env: z.object({ key: z.string(), value: z.string() }).array().optional(),
-  ports: z
-    .object({
-      host: z.number().int().min(0).max(65535),
-      container: z.number().int().min(1).max(65535),
-      protocol: z.enum(['tcp', 'udp']).optional()
-    })
-    .array()
-    .optional(),
-  volumes: z
-    .object({ source: z.string().optional(), container: z.string().min(1), ro: z.boolean().optional() })
-    .array()
-    .optional(),
-  restart: z.enum(['no', 'always', 'unless-stopped', 'on-failure']).optional(),
-  network: z.string().optional(),
-  tty: z.boolean().optional(),
-  labels: z.record(z.string()).optional(),
-  privileged: z.boolean().optional()
-});
 
 const usageQuery = z.object({
   range: z.enum(Object.keys(USAGE_RANGES) as [UsageRange, ...UsageRange[]]),
@@ -147,54 +123,36 @@ function visibleStats<T>(stats: Record<string, T>, visible: Set<string>): Record
   return Object.fromEntries(Object.entries(stats).filter(([id]) => visible.has(id)));
 }
 
-function buildCreateOptions(body: z.infer<typeof createContainerSchema>): Docker.ContainerCreateOptions {
-  const exposedPorts: Record<string, object> = {};
-  const portBindings: Record<string, Array<{ HostPort: string }>> = {};
-  for (const p of body.ports ?? []) {
-    const key = `${p.container}/${p.protocol ?? 'tcp'}`;
-    exposedPorts[key] = {};
-    portBindings[key] = [{ HostPort: String(p.host) }];
-  }
+/** The fields of a container the UI shows. Its command and environment stay out: they can hold passwords. */
+const publicContainer = (c: Docker.ContainerInfo) => ({
+  Id: c.Id,
+  Names: c.Names,
+  Image: c.Image,
+  ImageID: c.ImageID,
+  State: c.State,
+  Status: c.Status,
+  Health: (c as { Health?: { Status: string } }).Health,
+  Created: c.Created,
+  Ports: c.Ports,
+  Labels: c.Labels,
+  Mounts: (c.Mounts ?? []).map(({ Type, Name, Source, Destination }) => ({ Type, Name, Source, Destination }))
+});
 
-  const binds: string[] = [];
-  const anonymousVolumes: Record<string, object> = {};
-  for (const v of body.volumes ?? []) {
-    if (v.source) binds.push(`${v.source}:${v.container}${v.ro ? ':ro' : ''}`);
-    else anonymousVolumes[v.container] = {};
-  }
-
-  const create: Docker.ContainerCreateOptions = {
-    name: body.name,
-    Image: body.image,
-    Cmd: body.cmd,
-    Entrypoint: body.entrypoint,
-    Env: body.env?.map((e) => `${e.key}=${e.value}`) ?? [],
-    Tty: body.tty,
-    ExposedPorts: exposedPorts,
-    HostConfig: {
-      PortBindings: portBindings,
-      Binds: binds,
-      RestartPolicy: { Name: body.restart ?? 'no' },
-      Privileged: body.privileged ?? false,
-      ...(body.network ? { NetworkMode: body.network } : {})
-    },
-    Labels: body.labels
-  };
-  if (Object.keys(anonymousVolumes).length) create.Volumes = anonymousVolumes;
-  return create;
-}
-
-async function inspectVisible(docker: Docker, scope: HostScope, id: string): Promise<Docker.ContainerInspectInfo> {
-  let info: Docker.ContainerInspectInfo;
-  try {
-    info = await docker.getContainer(id).inspect();
-  } catch {
-    throw notFound('Container not found');
-  }
-  // Out of scope looks the same as missing, so names of other containers do not leak.
-  if (!inScope(scope, info.Config?.Labels)) throw notFound('Container not found');
-  return info;
-}
+const publicInspect = (i: Docker.ContainerInspectInfo) => ({
+  Id: i.Id,
+  Name: i.Name,
+  Created: i.Created,
+  Config: { Image: i.Config?.Image, Labels: i.Config?.Labels ?? null },
+  State: {
+    Status: i.State?.Status,
+    Pid: i.State?.Pid,
+    ExitCode: i.State?.ExitCode,
+    Health: i.State?.Health ? { Status: i.State.Health.Status } : undefined
+  },
+  HostConfig: { RestartPolicy: i.HostConfig?.RestartPolicy, Memory: i.HostConfig?.Memory },
+  NetworkSettings: { Ports: i.NetworkSettings?.Ports },
+  Mounts: (i.Mounts ?? []).map(({ Type, Name, Source, Destination, RW }) => ({ Type, Name, Source, Destination, RW }))
+});
 
 export default async function dockerRoutes(app: FastifyInstance): Promise<void> {
   // ---- status / overview ----
@@ -237,10 +195,17 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   // ---- containers ----
   // `Self` marks the container Docker Web UI runs in, so the UI can keep it out of bulk actions.
   app.get('/api/containers', async (req) => {
+    const user = requireActiveUser(req);
     const driver = driverFor(req);
-    return (await visibleContainers(driver.docker(), await hostScope(req))).map((c) =>
-      driver.isOwnContainer(c.Id) ? { ...c, Self: true } : c
-    );
+    const levelOf = await stackLevels(user, req.envId);
+    return (await visibleContainers(driver.docker(), await hostScope(req))).map((c) => {
+      const own = driver.isOwnContainer(c.Id);
+      return {
+        ...publicContainer(c),
+        access: containerAccess(user, levelOf(c.Labels), own),
+        ...(own ? { Self: true } : {})
+      };
+    });
   });
 
   app.get('/api/containers/stats', async (req) => {
@@ -276,7 +241,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const scope = await hostScope(req);
     const filter: UsageFilter = {};
     if (container) {
-      const info = await inspectVisible(driver.docker(), scope, container);
+      const { info } = await containerFor(req, container);
       filter.container = {
         project: info.Config?.Labels?.[PROJECT_LABEL] ?? '',
         name: info.Name.replace(/^\//, '')
@@ -298,49 +263,16 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   app.get('/api/containers/:id', async (req) => {
     const { id } = idParam.parse(req.params);
-    return inspectVisible(dockerFor(req), await hostScope(req), id);
-  });
-
-  app.post('/api/containers', async (req) => {
-    const docker = dockerFor(req);
-    const u = requireGlobalManage(req);
-    const parsed = createContainerSchema.safeParse(req.body);
-    if (!parsed.success) throw invalidInput('Invalid container config', parsed.error);
-    const body = parsed.data;
-    const create = buildCreateOptions(body);
-    const auth = await registryAuthFor(body.image);
-    try {
-      let container: Docker.Container;
-      try {
-        container = await docker.createContainer(create);
-      } catch (err) {
-        if (asDockerError(err).statusCode !== 404) throw err;
-        await pullImage(docker, body.image, auth);
-        container = await docker.createContainer(create);
-      }
-      await auditUser(req, u, {
-        action: 'container.create',
-        resource: 'container',
-        resourceId: body.name ?? container.id
-      });
-      return { id: container.id, warned: false };
-    } catch (err) {
-      const e = asDockerError(err);
-      if (e.statusCode === 404) throw badRequest('Image not found locally and could not be pulled');
-      if (/auth|unauthorized|denied/i.test(e.reason || e.message || ''))
-        throw badRequest('Registry authentication failed for this image');
-      throw unprocessable(e.message ?? String(err));
-    }
+    const { info, access } = await containerFor(req, id);
+    return { ...publicInspect(info), access };
   });
 
   for (const [action, run] of Object.entries(CONTAINER_ACTIONS)) {
     app.post(`/api/containers/:id/${action}`, async (req) => {
-      const docker = dockerFor(req);
-      const u = requireGlobalManage(req);
-      const { id } = idParam.parse(req.params);
-      const name = await containerNameFor(docker, id);
+      const { user: u, driver, info, name } = await containerFor(req, idParam.parse(req.params).id, 'control');
+      const id = info.Id;
       try {
-        await run(docker.getContainer(id));
+        await run(driver.docker().getContainer(id));
       } catch (err) {
         const e = asDockerError(err);
         if (e.statusCode === 304) return { ok: true, already: true };
@@ -364,19 +296,11 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
   }
 
   app.delete('/api/containers/:id', async (req) => {
-    const docker = dockerFor(req);
-    const u = requireGlobalManage(req);
-    const { id } = idParam.parse(req.params);
-    const name = await containerNameFor(docker, id);
-    let fullId: string;
+    const { user: u, driver, info, name } = await containerFor(req, idParam.parse(req.params).id, 'remove');
+    const id = info.Id;
+    if (driver.isOwnContainer(id)) throw forbidden('This container runs Docker Web UI itself');
     try {
-      fullId = (await docker.getContainer(id).inspect()).Id;
-    } catch {
-      throw notFound('Container not found');
-    }
-    if (driverFor(req).isOwnContainer(fullId)) throw forbidden('This container runs Docker Web UI itself');
-    try {
-      await stopAndRemove(docker, fullId);
+      await stopAndRemove(driver.docker(), id);
     } catch (err) {
       const { statusCode, reason, message } = asDockerError(err);
       if (statusCode === 404) throw notFound('Container not found');
@@ -396,7 +320,16 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const docker = dockerFor(req);
     const refs = await visibleRefs(docker, await hostScope(req));
     const images = await docker.listImages({ all: false });
-    return refs ? images.filter((i) => refs.images.has(i.Id)) : images;
+    return images
+      .filter((i) => !refs || refs.images.has(i.Id))
+      .map(({ Id, RepoTags, RepoDigests, Size, Created, Containers }) => ({
+        Id,
+        RepoTags,
+        RepoDigests,
+        Size,
+        Created,
+        Containers
+      }));
   });
 
   app.get('/api/images/pull', async (req, reply) => {
@@ -460,20 +393,6 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
         // already closed
       }
     });
-  });
-
-  app.get('/api/images/:id', async (req) => {
-    const docker = dockerFor(req);
-    const refs = await visibleRefs(docker, await hostScope(req));
-    const { id } = idParam.parse(req.params);
-    let info: Docker.ImageInspectInfo;
-    try {
-      info = await docker.getImage(id).inspect();
-    } catch {
-      throw notFound('Image not found');
-    }
-    if (refs && !refs.images.has(info.Id)) throw notFound('Image not found');
-    return info;
   });
 
   app.delete('/api/images/:id', async (req) => {
@@ -563,6 +482,7 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   // ---- volumes ----
   app.get('/api/volumes', async (req) => {
+    const user = requireActiveUser(req);
     const docker = dockerFor(req);
     const scope = await hostScope(req);
     const refs = await visibleRefs(docker, scope);
@@ -574,26 +494,16 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const volumes = (v.Volumes ?? []).filter(
       (vol) => !refs || refs.volumes.has(vol.Name) || inScope(scope, vol.Labels)
     );
+    const levelOf = await stackLevels(user, req.envId);
+    // Without the driver options: for network shares they hold the password.
     return volumes.map((vol) => ({
-      ...vol,
+      Name: vol.Name,
+      Driver: vol.Driver,
+      CreatedAt: (vol as { CreatedAt?: string }).CreatedAt,
+      files: volumeFilesAccess(user, levelOf(vol.Labels)),
       size: usage.get(vol.Name)?.size ?? 0,
       refCount: usage.get(vol.Name)?.refCount ?? 0
     }));
-  });
-
-  app.get('/api/volumes/:name', async (req) => {
-    const docker = dockerFor(req);
-    const scope = await hostScope(req);
-    const refs = await visibleRefs(docker, scope);
-    const { name } = nameParam.parse(req.params);
-    let info: Docker.VolumeInspectInfo;
-    try {
-      info = await docker.getVolume(name).inspect();
-    } catch {
-      throw notFound('Volume not found');
-    }
-    if (refs && !refs.volumes.has(info.Name) && !inScope(scope, info.Labels)) throw notFound('Volume not found');
-    return info;
   });
 
   app.post('/api/volumes', async (req) => {
@@ -608,16 +518,10 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
 
   // Backups: the volume's files as .tar.gz, and restoring such an archive into an existing or a new volume.
   app.get('/api/volumes/:name/export', async (req, reply) => {
-    const docker = dockerFor(req);
-    const u = requireGlobalManage(req);
     const { name } = volumeNameParam.parse(req.params);
-    try {
-      await docker.getVolume(name).inspect();
-    } catch {
-      throw notFound('Volume not found');
-    }
+    const { user: u, docker, activeUsers } = await volumeForFiles(req, name);
     await releaseExplorer(driverFor(req), name);
-    const users = await activeVolumeUsers(docker, name);
+    const users = await activeUsers();
     if (users.length > 0) {
       throw conflict(`Stop the containers using this volume before exporting it: ${users.join(', ')}`, 'VOLUME_IN_USE');
     }
@@ -652,9 +556,11 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     raw.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
     raw.post('/api/volumes/:name/import', async (req) => {
       const docker = dockerFor(req);
-      const u = requireGlobalManage(req);
       const { name } = volumeNameParam.parse(req.params);
       const { create } = importQuery.parse(req.query);
+      // A new volume belongs to no stack.
+      const target = create ? null : await volumeForFiles(req, name);
+      const u = target?.user ?? requireGlobalManage(req);
       const body = req.body as Readable | undefined;
       if (!body || typeof body.pipe !== 'function') throw badRequest('Send the archive as the request body');
 
@@ -667,9 +573,9 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
       if (create && exists) throw conflict(`A volume named ${name} already exists`);
       if (!create && !exists) throw notFound('Volume not found');
       // Replacing files under a running container (e.g. a database) can damage its live data.
-      if (!create) {
+      if (target) {
         await releaseExplorer(driverFor(req), name);
-        const users = await activeVolumeUsers(docker, name);
+        const users = await target.activeUsers();
         if (users.length > 0) {
           throw conflict(
             `Stop the containers using this volume before restoring into it: ${users.join(', ')}`,
@@ -726,22 +632,20 @@ export default async function dockerRoutes(app: FastifyInstance): Promise<void> 
     const scope = await hostScope(req);
     const refs = await visibleRefs(docker, scope);
     const networks = await docker.listNetworks();
-    return refs ? networks.filter((n) => refs.networks.has(n.Id) || inScope(scope, n.Labels)) : networks;
-  });
-
-  app.get('/api/networks/:id', async (req) => {
-    const docker = dockerFor(req);
-    const scope = await hostScope(req);
-    const refs = await visibleRefs(docker, scope);
-    const { id } = idParam.parse(req.params);
-    let info: Docker.NetworkInspectInfo;
-    try {
-      info = (await docker.getNetwork(id).inspect()) as Docker.NetworkInspectInfo;
-    } catch {
-      throw notFound('Network not found');
-    }
-    if (refs && !refs.networks.has(info.Id) && !inScope(scope, info.Labels)) throw notFound('Network not found');
-    return info;
+    return networks
+      .filter((n) => !refs || refs.networks.has(n.Id) || inScope(scope, n.Labels))
+      .map((n) => ({
+        Id: n.Id,
+        Name: n.Name,
+        Driver: n.Driver,
+        Scope: n.Scope,
+        // Only which containers: with their names and addresses, stack members would learn about other stacks.
+        Containers: Object.fromEntries(
+          Object.keys(n.Containers ?? {})
+            .filter((id) => !refs || refs.containers.has(id))
+            .map((id) => [id, {}])
+        )
+      }));
   });
 
   app.post('/api/networks', async (req) => {

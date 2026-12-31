@@ -101,7 +101,7 @@ export function usePermissions(): { isAdmin: boolean; canManage: boolean; canVie
   const role = user?.role;
   return {
     isAdmin: role === 'admin',
-    canManage: role === 'admin' || role === 'global_operator',
+    canManage: role === 'admin' || role === 'global_maintainer' || role === 'global_operator',
     /** Global roles see host-wide resources; stack members only see stacks granted to them. */
     canViewHost: !!role && role !== 'stack_member'
   };

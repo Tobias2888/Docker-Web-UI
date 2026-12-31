@@ -2,9 +2,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type Docker from 'dockerode';
 import { z } from 'zod';
 import { driverFor, driverForStack, envIdFor } from '../environments/registry';
-import { requireGlobalManage, requireStackLevel, requireUser } from '../auth/guard';
-import { hostScope, inScope } from '../auth/scope';
-import { invalidInput, notFound } from '../lib/errors';
+import { requireStackLevel, requireUser } from '../auth/guard';
+import { containerFor } from '../auth/access';
+import { invalidInput } from '../lib/errors';
 import { auditUser } from '../audit';
 import { getStack } from '../db/repos/stacks';
 import { getLimit, setLimit, type Rates } from '../db/repos/bandwidth';
@@ -41,19 +41,6 @@ function parseRates(body: unknown): Rates {
   return { downKbit: toKbit(parsed.data.downMbit), upKbit: toKbit(parsed.data.upMbit) };
 }
 
-async function inspectInScope(req: FastifyRequest): Promise<Docker.ContainerInspectInfo> {
-  const scope = await hostScope(req);
-  const { id } = idParam.parse(req.params);
-  let info: Docker.ContainerInspectInfo;
-  try {
-    info = await driverFor(req).docker().getContainer(id).inspect();
-  } catch {
-    throw notFound('Container not found');
-  }
-  if (!inScope(scope, info.Config?.Labels)) throw notFound('Container not found');
-  return info;
-}
-
 async function containerBandwidth(req: FastifyRequest, info: Docker.ContainerInspectInfo) {
   const env = envIdFor(req);
   const name = containerName(info);
@@ -72,13 +59,12 @@ async function containerBandwidth(req: FastifyRequest, info: Docker.ContainerIns
 
 export default async function bandwidthRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/containers/:id/bandwidth', async (req) => {
-    const info = await inspectInScope(req);
+    const { info } = await containerFor(req, idParam.parse(req.params).id);
     return containerBandwidth(req, info);
   });
 
   app.put('/api/containers/:id/bandwidth', async (req) => {
-    const u = requireGlobalManage(req);
-    const info = await inspectInScope(req);
+    const { user: u, info } = await containerFor(req, idParam.parse(req.params).id, 'control');
     const rates = parseRates(req.body);
     const name = containerName(info);
     await setLimit(envIdFor(req), 'container', name, rates, u.id);
@@ -96,7 +82,7 @@ export default async function bandwidthRoutes(app: FastifyInstance): Promise<voi
     const user = requireUser(req);
     const { name } = nameParam.parse(req.params);
     const stack = await getStack(req.envId, name);
-    await requireStackLevel(user, stack, 'view');
+    await requireStackLevel(user, stack, 'manage');
     return { stack: stack.name, limit: toMbit(await getLimit(stack.environment_id, 'stack', stack.name)) };
   });
 

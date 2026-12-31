@@ -11,8 +11,8 @@ import {
   clearSessionCookie,
   sessionTokenFromRequest
 } from '../auth/session';
-import { requireUser } from '../auth/guard';
-import { levelForUser, listStacks } from '../db/repos/stacks';
+import { requireUser, stackLevelForUser } from '../auth/guard';
+import { listStacks } from '../db/repos/stacks';
 import { assertNotDisabled, checkSecondFactor, completeLogin, loginFailed } from '../auth/signIn';
 import { auditUser } from '../audit';
 import { config } from '../config';
@@ -139,16 +139,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/auth/me', async (req) => {
     const u = requireUser(req);
-    let stacks: { name: string; level: string | null }[] = [];
-    if (u.role === 'admin' || u.role === 'global_operator' || u.role === 'global_auditor') {
-      const all = await listStacks();
-      stacks = all.map((s) => ({ name: s.name, level: u.role === 'global_auditor' ? 'view' : 'manage' }));
-    } else {
-      const all = await listStacks();
-      for (const s of all) {
-        const lvl = await levelForUser(s.id, u.id);
-        if (lvl) stacks.push({ name: s.name, level: lvl });
-      }
+    const stacks: { name: string; level: string }[] = [];
+    for (const s of await listStacks()) {
+      const level = await stackLevelForUser(u, s);
+      if (level) stacks.push({ name: s.name, level });
     }
     return { user: u, stacks, ui: { publicHost: config.publicHost } };
   });

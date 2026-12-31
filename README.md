@@ -11,7 +11,7 @@ Self-hosted web UI and API to manage Docker stacks, containers, images, volumes 
     official access for other apps yet; rclone's may break when Proton changes something.
 - **Containers, images, volumes, networks** with live logs, resource graphs, an admin terminal and volume backups (export / restore as `.tar.gz`) and a volume file explorer (browse, edit, upload, download, rename and delete files)
 - **Image update check**: shows which containers and stacks have newer images in their registries (checked every `UPDATE_CHECK_HOURS`, after each deploy of a stack, or on demand), with one-click Pull & redeploy
-- **Roles** (`admin`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants
+- **Roles** (`admin`, `global_maintainer`, `global_operator`, `global_auditor`, `stack_member`) with per-stack grants up to stack admin
 - **Registries**, **webhooks** (GitHub, Docker Hub, notifications), an **external API** and **MCP for AI agents**
 - Encrypted secrets, revocable sessions, login throttling and a full **activity log**
 

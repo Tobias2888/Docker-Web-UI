@@ -544,7 +544,7 @@ describe('docker-web-ui integration', () => {
       expect(r.json.manifest).toBe(NGINX_YAML);
       expect(r.json.env).toContain('FOO=bar');
       expect(r.json.has_manifest).toBe(true);
-      expect(r.json.level).toBe('manage');
+      expect(r.json.level).toBe('admin');
     });
 
     it('trusted stacks bypass safe-compose limits', async () => {
@@ -616,7 +616,10 @@ describe('docker-web-ui integration', () => {
       await expectStatus(mem, 'DELETE', `/api/stacks/alpha/grants/${memberId}`, 403);
       const r = await mem.get('/api/stacks/alpha');
       expect(r.json.env).toBeNull();
+      expect(r.json.manifest).toBeNull();
       expect(r.json.level).toBe('view');
+      await expectStatus(mem, 'GET', '/api/stacks/alpha/bandwidth', 403);
+      expect((await mem.get('/api/stacks/alpha/backups')).json.config).toBeNull();
     });
 
     it('upgrades grant to deploy then manage', { timeout: 180000 }, async () => {
@@ -677,6 +680,50 @@ describe('docker-web-ui integration', () => {
       await expectStatus(auditor, 'PUT', '/api/stacks/alpha/manifest', 403, { yaml: NGINX_YAML });
       const ar = await auditor.get('/api/stacks/alpha');
       expect(ar.json.env).toBeNull();
+      expect(ar.json.manifest).toBeNull();
+    });
+
+    it('lets stack admins run their stack, but not lift its limits or delete it', async () => {
+      const users = [
+        { email: 'stack-admin@example.com', name: 'Stack admin', role: 'stack_member' },
+        { email: 'maintainer@example.com', name: 'Maintainer', role: 'global_maintainer' }
+      ];
+      const ids: number[] = [];
+      const clients: Client[] = [];
+      for (const u of users) {
+        ids.push(
+          (await expectStatus(admin, 'POST', '/api/admin/users', 200, { ...u, password: PASSWORD })).json.user.id
+        );
+        const c = new ApiClient(server.url);
+        await c.login(u.email, PASSWORD);
+        clients.push(c);
+      }
+      const [stackAdmin] = clients;
+      try {
+        await expectStatus(stackAdmin, 'GET', '/api/stacks/alpha/grants', 403);
+        await expectStatus(admin, 'POST', '/api/stacks/alpha/grants', 200, { userId: ids[0], level: 'admin' });
+        const member2Id = (await member2.get('/api/auth/me')).json.user.id;
+        for (const c of clients) {
+          expect((await c.get('/api/stacks/alpha')).json.level).toBe('admin');
+          await expectStatus(c, 'PUT', '/api/stacks/alpha/flags', 200, { trusted: false, autoRedeployCron: null });
+          await expectStatus(c, 'PUT', '/api/stacks/alpha/flags', 403, { trusted: true });
+          await expectStatus(c, 'PUT', '/api/stacks/alpha/flags', 403, { allowBuild: true });
+          await expectStatus(c, 'POST', '/api/stacks/alpha/grants', 200, { userId: member2Id, level: 'view' });
+          // Only stack members need access, and only global admins see all users.
+          await expectStatus(c, 'POST', '/api/stacks/alpha/grants', 404, { userId: adminId, level: 'view' });
+          const offered = (await c.get('/api/stacks/alpha/grants')).json.users.map((u: any) => u.id);
+          expect(offered).toContain(member2Id);
+          expect(offered).not.toContain(adminId);
+          await expectStatus(c, 'DELETE', `/api/stacks/alpha/grants/${member2Id}`, 200);
+          expect((await c.get('/api/stacks/alpha/backups')).json.config).not.toBeNull();
+          await expectStatus(c, 'DELETE', '/api/stacks/alpha', 403);
+          await expectStatus(c, 'POST', '/api/stacks', 403, { name: 'not-mine' });
+          await expectStatus(c, 'GET', '/api/admin/users', 403);
+        }
+        await expectStatus(stackAdmin, 'DELETE', `/api/stacks/alpha/grants/${ids[0]}`, 400);
+      } finally {
+        for (const id of ids) await expectStatus(admin, 'DELETE', `/api/admin/users/${id}`, 200);
+      }
     });
   });
 
@@ -738,15 +785,15 @@ describe('docker-web-ui integration', () => {
     it('creates, starts, pauses, restarts, stops and removes a container', { timeout: 90000 }, async () => {
       if (!netOk) return;
       const name = `dwui-ui-lifecycle-${process.pid}`;
-      const created = await operator.post('/api/containers', {
-        name,
-        image: ALPINE,
-        cmd: ['sleep', '300'],
-        restart: 'no'
-      });
-      expect(created.status).toBe(200);
-      const containerId = created.json.id;
-      await expectStatus(operator, 'GET', `/api/containers/${containerId}`, 200);
+      // Not through the API: a container made there could be privileged or mount any folder of the server.
+      await expectStatus(admin, 'POST', '/api/containers', 404, { name, image: ALPINE });
+      const containerId = execFileSync(
+        dockerPath(),
+        ['create', '--name', name, '-e', 'PASSWORD=not-for-the-api', ALPINE, 'sleep', '300'],
+        { encoding: 'utf8' }
+      ).trim();
+      const shown = await expectStatus(operator, 'GET', `/api/containers/${containerId}`, 200);
+      expect(shown.text).not.toContain('not-for-the-api');
       await expectStatus(operator, 'POST', `/api/containers/${containerId}/start`, 200);
       await expectStatus(operator, 'POST', `/api/containers/${containerId}/pause`, 200);
       await expectStatus(operator, 'POST', `/api/containers/${containerId}/unpause`, 200);
@@ -767,12 +814,11 @@ describe('docker-web-ui integration', () => {
       await admin.del('/api/images/' + encodeURIComponent('busybox:1.36')).catch(() => {});
     });
 
-    it('tags and inspects images, prunes unused', async () => {
+    it('tags images, prunes unused', async () => {
       const images = await operator.get('/api/images');
       expect(images.status).toBe(200);
       const first = images.json[0];
       expect(first).toBeDefined();
-      await expectStatus(operator, 'GET', `/api/images/${first.Id}`, 200);
       await expectStatus(operator, 'POST', `/api/images/${first.Id}/tag`, 200, { repo: 'uitest/tagged', tag: 'v1' });
       const pruned = await operator.post('/api/images/prune');
       expect(pruned.status).toBe(200);
@@ -791,11 +837,11 @@ describe('docker-web-ui integration', () => {
 
     it('manages volumes', async () => {
       await expectStatus(operator, 'POST', '/api/volumes', 200, { name: 'uitest-vol' });
-      await expectStatus(operator, 'GET', '/api/volumes/uitest-vol', 200);
       const list = await operator.get('/api/volumes');
       expect(list.json.some((v: any) => v.Name === 'uitest-vol')).toBe(true);
       await expectStatus(operator, 'DELETE', '/api/volumes/uitest-vol', 200);
-      await expectStatus(operator, 'GET', '/api/volumes/uitest-vol', 404);
+      const after = await operator.get('/api/volumes');
+      expect(after.json.some((v: any) => v.Name === 'uitest-vol')).toBe(false);
     });
 
     it('exports a volume as .tar.gz and restores it into a new or existing volume', { timeout: 120000 }, async () => {
@@ -909,7 +955,7 @@ describe('docker-web-ui integration', () => {
         expect(
           (await upload(operator, `/api/volumes/${junk}/import?create=true`, new Uint8Array(4096).fill(7))).status
         ).toBe(400);
-        await expectStatus(operator, 'GET', `/api/volumes/${junk}`, 404);
+        await expectStatus(operator, 'GET', `/api/volumes/${junk}/files`, 404);
 
         const helpers = docker('ps', '-aq', '--filter', 'label=dwui.volume-helper');
         expect(helpers.trim()).toBe('');
@@ -1146,7 +1192,7 @@ describe('docker-web-ui integration', () => {
           expect(baseDown).toBeGreaterThan(16);
           expect(baseUp).toBeGreaterThan(2);
 
-          // Only global operators and admins may set limits.
+          // Not for a member without access to the container.
           expect(
             (await member.req('PUT', `/api/containers/${cli}/bandwidth`, { downMbit: 8, upMbit: 1 })).status
           ).not.toBe(200);
@@ -1242,11 +1288,11 @@ describe('docker-web-ui integration', () => {
       const created = await operator.post('/api/networks', { name: netName, driver: 'bridge' });
       expect(created.status).toBe(200);
       const id = created.json.id;
-      await expectStatus(operator, 'GET', `/api/networks/${id}`, 200);
       const list = await operator.get('/api/networks');
       expect(list.json.some((n: any) => n.Name === netName)).toBe(true);
       await expectStatus(operator, 'DELETE', `/api/networks/${id}`, 200);
-      await expectStatus(operator, 'GET', `/api/networks/${id}`, 404);
+      const after = await operator.get('/api/networks');
+      expect(after.json.some((n: any) => n.Name === netName)).toBe(false);
     });
   });
 
@@ -2412,7 +2458,7 @@ describe('docker-web-ui integration', () => {
       it("scopes a stack member's agent to the stacks they have a grant on", async () => {
         const tools = (await rpc(memberOps, 'tools/list')).json.result.tools.map((t: any) => t.name);
         expect(tools).toContain('stack_action');
-        expect(tools).not.toContain('container_action');
+        expect(tools).toContain('container_action');
         expect(tools).toContain('update_compose');
         expect(tools).not.toContain('import_stack');
         expect(tools).not.toContain('preview_import');
@@ -2432,7 +2478,11 @@ describe('docker-web-ui integration', () => {
           expect(names(await call(auditorRead, 'list_containers'))).toContain(fixture);
         }
         const action = await call(memberOps, 'container_action', { container: containers[0].name, action: 'restart' });
-        expect(action.isError).toBe(true);
+        expect(action.isError).toBeFalsy();
+        if (fixture) {
+          const foreign = await call(memberOps, 'container_action', { container: fixture, action: 'restart' });
+          expect(foreign.isError).toBe(true);
+        }
 
         const info = (await call(memberOps, 'system_info')).structuredContent;
         expect(info.containers.total).toBe((await member.get('/api/status')).json.counts.total);
@@ -2984,7 +3034,7 @@ describe('docker-web-ui integration', () => {
       if (!netOk) return;
       await expectStatus(admin, 'PUT', `${base}/manifest`, 200, { yaml: yaml().replace(REF, ALPINE) });
       await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
-      const { backups, settings } = await overview();
+      const { backups, config } = await overview();
       expect(backups[0]).toMatchObject({ kind: 'update', status: 'success' });
 
       // A file where the folder of its backups should be: nothing can be written (not even by root).
@@ -3002,7 +3052,7 @@ describe('docker-web-ui integration', () => {
         expect(job.output).toContain('Not updated, because the backup before it failed');
         expect(docker('inspect', '-f', '{{.Id}}', `${STACK}-app-1`)).toBe(before);
 
-        const off = { ...settings, beforeUpdate: false };
+        const off = { ...config.settings, beforeUpdate: false };
         await expectStatus(admin, 'PUT', `${base}/backups/settings`, 200, off);
         await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
       } finally {
@@ -3088,7 +3138,7 @@ describe('docker-web-ui integration', () => {
 
     it('checks settings and cleans up old backups', { timeout: 120000 }, async () => {
       if (!netOk) return;
-      const { settings, volumes } = await overview();
+      const { settings, volumes } = (await overview()).config;
       expect(volumes).toEqual([{ kind: 'volume', name: VOLUME, excluded: false, reason: null }]);
       const put = (over: object, status: number) =>
         expectStatus(admin, 'PUT', `${base}/backups/settings`, status, { ...settings, ...over });
@@ -3096,7 +3146,7 @@ describe('docker-web-ui integration', () => {
       await put({ keep: 0 }, 422);
       await put({ cron: '30 3 * * *', timezone: 'Europe/Vienna', beforeUpdate: true, keepUpdates: 1 }, 200);
       const saved = await overview();
-      expect(saved.nextRun).not.toBeNull();
+      expect(saved.config.settings.cron).toBe('30 3 * * *');
       for (let i = 0; i < 2; i++) await ok('POST', `${base}/deploy`, { action: 'up', pull: 'always' });
       const { backups, versions } = await overview();
       const needed = versions.slice(0, 2).map((v: any) => backups.find((b: any) => b.version_id === v.id)?.id);
@@ -3125,7 +3175,7 @@ describe('docker-web-ui integration', () => {
         )
       });
       await ok('POST', `${base}/deploy`, { action: 'up', pull: 'missing' });
-      const { volumes } = await overview();
+      const { volumes } = (await overview()).config;
       const folder = volumes.find((v: any) => v.name === path.join(dir, 'data'));
       expect(folder).toEqual({
         kind: 'folder',

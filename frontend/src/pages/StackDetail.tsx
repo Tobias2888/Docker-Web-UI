@@ -21,7 +21,8 @@ import {
   isRunningStatus,
   envUrl
 } from '../api';
-import { usePermissions } from '../auth';
+import { hasLevel } from '../access';
+import { useAuth, usePermissions } from '../auth';
 import { Badge, Button, Card, JobStatusPill, MiniBtn, PageHeader, Select, Spinner, toast, stateTone } from '../ui';
 import {
   containerKey,
@@ -49,12 +50,21 @@ import type {
 
 type Tab = 'overview' | 'logs' | 'config' | 'backups' | 'settings';
 
+/** What each level adds to the ones before it. */
+const LEVEL_HINTS: Record<GrantLevel, string> = {
+  view: 'Sees status, logs, volumes and backups.',
+  deploy: 'Can also deploy, take down, back up and roll back.',
+  manage: 'Can also edit the compose file and .env, control containers, set bandwidth limits and restore backups.',
+  admin: 'Can also change settings and access, open terminals, delete containers and use the files in volumes.'
+};
+
 const MAX_LINES = 2000;
 const appendLine = (prev: string[], line: string) => [...prev.slice(-(MAX_LINES - 1)), line];
 
 export default function StackDetail() {
   const { name = '' } = useParams();
   const { isAdmin } = usePermissions();
+  const { user } = useAuth();
   const [stack, setStack] = useState<Stack | null>(null);
   const [jobs, setJobs] = useState<DeployJob[]>([]);
   const [containers, setContainers] = useState<StackContainer[]>([]);
@@ -92,7 +102,9 @@ export default function StackDetail() {
   const tab = (searchParams.get('tab') as Tab | null) ?? 'overview';
   const setTab = (t: Tab) => setSearchParams(t === 'overview' ? {} : { tab: t }, { replace: true });
   // Reloads (e.g. after a deploy) must not overwrite edits that are not saved yet.
-  const bandwidth = useStackBandwidth(name);
+  const loadedLevel = stack?.name === name ? stack.level : null;
+  const isStackAdmin = hasLevel(loadedLevel, 'admin');
+  const bandwidth = useStackBandwidth(name, hasLevel(loadedLevel, 'manage'));
   /** Unsaved changes anywhere on the "Compose & env" tab. */
   const configDirty = dirty || bandwidth.dirty;
   const dirtyRef = useRef(false);
@@ -132,7 +144,6 @@ export default function StackDetail() {
   }
 
   async function loadGrants() {
-    if (!isAdmin) return;
     try {
       setGrants(await api.get<GrantsResponse>(`/api/stacks/${name}/grants`));
     } catch (e) {
@@ -146,7 +157,6 @@ export default function StackDetail() {
     loadStack().catch((e: unknown) => toast(errorMessage(e), 'error'));
     void loadJobs();
     void loadContainers();
-    void loadGrants();
     const t = setInterval(() => {
       void loadJobs();
       void loadContainers();
@@ -159,6 +169,12 @@ export default function StackDetail() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload everything when the stack changes
   }, [name]);
+
+  useEffect(() => {
+    setGrants({ grants: [], users: [] });
+    if (isStackAdmin) void loadGrants();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when the stack or the right to see them changes
+  }, [name, isStackAdmin]);
 
   /** Saves everything changed on the "Compose & env" tab: compose file, .env and bandwidth limit. */
   async function saveManifest(): Promise<boolean> {
@@ -380,15 +396,15 @@ export default function StackDetail() {
 
   if (!stack) return <Spinner label="Loading stack…" />;
 
-  const canManage = stack.level === 'manage';
-  const canDeploy = stack.level === 'manage' || stack.level === 'deploy';
+  const canManage = hasLevel(stack.level, 'manage');
+  const canDeploy = hasLevel(stack.level, 'deploy');
 
   const tabs: Array<{ id: Tab; label: string; show: boolean; dot?: boolean }> = [
     { id: 'overview', label: 'Overview', show: true },
     { id: 'logs', label: 'Logs', show: true },
     { id: 'config', label: 'Compose & env', show: canManage, dot: configDirty },
     { id: 'backups', label: 'Backups', show: true, dot: backupsDirty },
-    { id: 'settings', label: 'Settings & access', show: isAdmin }
+    { id: 'settings', label: 'Settings & access', show: isStackAdmin }
   ];
   const activityFilter = { resource: 'stack', resourceId: stack.name };
   const activeTab = tabs.find((t) => t.id === tab && t.show) ? tab : 'overview';
@@ -497,7 +513,7 @@ export default function StackDetail() {
                     <th className="pb-1">Name</th>
                     <th className="pb-1">Status</th>
                     <th className="pb-1">Ports</th>
-                    <th className="pb-1">Volumes</th>
+                    <th className="hidden pb-1 sm:table-cell">Volumes</th>
                     {canManage && <th className="pb-1 text-right">Actions</th>}
                   </tr>
                 </thead>
@@ -524,7 +540,7 @@ export default function StackDetail() {
                       <td className="py-1.5">
                         <PortLinks ports={c.ports} />
                       </td>
-                      <td className="py-1.5">
+                      <td className="hidden py-1.5 sm:table-cell">
                         <MountList mounts={c.mounts ?? []} compact />
                       </td>
                       {canManage && (
@@ -585,7 +601,6 @@ export default function StackDetail() {
         <BackupsTab
           key={name}
           stack={stack}
-          isAdmin={isAdmin}
           busy={acting}
           refreshKey={jobs[0] ? `${jobs[0].id}:${jobs[0].status}` : ''}
           onRun={(request) => runJob(request.action, { request })}
@@ -623,7 +638,7 @@ export default function StackDetail() {
               />
             </Card>
           </div>
-          <StackBandwidthCard state={bandwidth} canManage={canManage} />
+          <StackBandwidthCard state={bandwidth} />
           <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 rounded-lg border border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur sm:gap-3 sm:px-4">
             <span className={`mr-auto text-xs ${configDirty ? 'text-amber-300' : 'text-slate-500'}`}>
               {configDirty ? 'Unsaved changes' : 'All changes saved'}
@@ -654,7 +669,7 @@ export default function StackDetail() {
         </>
       )}
 
-      {activeTab === 'settings' && isAdmin && (
+      {activeTab === 'settings' && isStackAdmin && (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <Card title="Stack settings">
             <div className="space-y-3 text-sm">
@@ -662,12 +677,19 @@ export default function StackDetail() {
                 checked={flagEdits.trusted ?? stack.trusted}
                 onChange={(trusted) => setFlagEdits((f) => ({ ...f, trusted }))}
                 label="Trusted (does not have to meet the requirements below)"
+                disabled={!isAdmin}
               />
               <Toggle
                 checked={flagEdits.allowBuild ?? stack.allow_build}
                 onChange={(allowBuild) => setFlagEdits((f) => ({ ...f, allowBuild }))}
                 label="Allow build (docker compose build)"
+                disabled={!isAdmin}
               />
+              {!isAdmin && (
+                <p className="text-xs text-slate-500">
+                  Only global admins can change these two: they give the stack control over the server it runs on.
+                </p>
+              )}
               <RequirementsList
                 stackName={stack.name}
                 version={stack.updated_at}
@@ -718,12 +740,14 @@ export default function StackDetail() {
                     <option value="view">view</option>
                     <option value="deploy">deploy</option>
                     <option value="manage">manage</option>
+                    <option value="admin">admin</option>
                   </Select>
                 </div>
                 <Button type="submit" disabled={!grantUserId}>
                   Add grant
                 </Button>
               </form>
+              <p className="text-xs text-slate-500">{LEVEL_HINTS[grantLevel]}</p>
               <table className="w-full text-sm">
                 <tbody>
                   {grants.grants.map((g) => (
@@ -733,13 +757,17 @@ export default function StackDetail() {
                         <Badge tone="violet">{g.level}</Badge>
                       </td>
                       <td className="py-1.5 text-right">
-                        <Button
-                          variant="ghost"
-                          className="text-xs text-rose-400"
-                          onClick={() => void revokeGrant(g.user_id)}
-                        >
-                          Revoke
-                        </Button>
+                        {g.user_id === user?.id && user.role === 'stack_member' ? (
+                          <span className="text-xs text-slate-500">you</span>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            className="text-xs text-rose-400"
+                            onClick={() => void revokeGrant(g.user_id)}
+                          >
+                            Revoke
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -747,17 +775,19 @@ export default function StackDetail() {
               </table>
             </div>
           </Card>
-          <Card title="Delete stack" className="border-rose-900/60 xl:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-              <p className="text-slate-400">
-                Removes the stack from Docker Web UI and everything it left in Docker: containers, networks, and by
-                default its volumes, files and images.
-              </p>
-              <Button variant="danger" onClick={() => void deleteStack()} loading={deleting} disabled={acting}>
-                Delete stack
-              </Button>
-            </div>
-          </Card>
+          {isAdmin && (
+            <Card title="Delete stack" className="border-rose-900/60 xl:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                <p className="text-slate-400">
+                  Removes the stack from Docker Web UI and everything it left in Docker: containers, networks, and by
+                  default its volumes, files and images.
+                </p>
+                <Button variant="danger" onClick={() => void deleteStack()} loading={deleting} disabled={acting}>
+                  Delete stack
+                </Button>
+              </div>
+            </Card>
+          )}
         </div>
       )}
     </div>
@@ -922,13 +952,24 @@ function FilesDir({ dir }: { dir: string }) {
   );
 }
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+function Toggle({
+  checked,
+  onChange,
+  label,
+  disabled = false
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-2">
+    <label className={`flex items-center justify-between gap-2 ${disabled ? 'opacity-60' : 'cursor-pointer'}`}>
       <span className="text-slate-300">{label}</span>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
         className="h-4 w-4 shrink-0 accent-cyan-500"
       />

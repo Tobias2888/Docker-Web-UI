@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage, timeAgo } from '../api';
+import { hasLevel } from '../access';
 import { usePermissions } from '../auth';
 import { isActive, OpInline, stackDeployOp, stackKey, useOps } from '../ops';
 import { ScheduleBadge } from '../schedule';
@@ -133,7 +134,7 @@ export default function Stacks() {
                     Open
                   </Button>
                 </Link>
-                {(s.level === 'deploy' || s.level === 'manage') && s.has_manifest && (
+                {hasLevel(s.level, 'deploy') && s.has_manifest && (
                   <Button
                     className="text-xs"
                     title="Deploy with the images already on this machine (missing ones are pulled)"
@@ -143,29 +144,27 @@ export default function Stacks() {
                     Deploy
                   </Button>
                 )}
-                {(s.level === 'deploy' || s.level === 'manage') &&
-                  s.has_manifest &&
-                  updates.forProject(s.name).length > 0 && (
-                    <Button
-                      variant="secondary"
-                      className="text-xs"
-                      title="Pull the newest version of every image, then redeploy"
-                      disabled={isActive(ops.get(stackKey(s.name)))}
-                      onClick={() =>
-                        void ops.run(
-                          stackDeployOp(s.name, 'up', {
-                            pullAll: true,
-                            onSettled: () => {
-                              void load();
-                              void updates.reload();
-                            }
-                          })
-                        )
-                      }
-                    >
-                      Update
-                    </Button>
-                  )}
+                {hasLevel(s.level, 'deploy') && s.has_manifest && updates.forProject(s.name).length > 0 && (
+                  <Button
+                    variant="secondary"
+                    className="text-xs"
+                    title="Pull the newest version of every image, then redeploy"
+                    disabled={isActive(ops.get(stackKey(s.name)))}
+                    onClick={() =>
+                      void ops.run(
+                        stackDeployOp(s.name, 'up', {
+                          pullAll: true,
+                          onSettled: () => {
+                            void load();
+                            void updates.reload();
+                          }
+                        })
+                      )
+                    }
+                  >
+                    Update
+                  </Button>
+                )}
                 <OpInline op={ops.get(stackKey(s.name))} className="ml-auto max-w-[12rem]" />
               </div>
             </Card>

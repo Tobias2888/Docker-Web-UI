@@ -1,9 +1,10 @@
-/** An admin editing someone else's name, email and password. Users edit their own on the profile page. */
+/** An admin editing someone else's name, email, role and password. Users edit their own on the profile page. */
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from './api';
+import { ROLES } from './access';
 import { confirmDialog } from './confirm';
-import { Button, Field, Input, Modal, PasswordInput, toast } from './ui';
-import type { PublicUser } from './types';
+import { Button, Field, Input, Modal, PasswordInput, Select, toast } from './ui';
+import type { PublicUser, Role } from './types';
 
 export default function UserEditModal({
   target,
@@ -17,6 +18,7 @@ export default function UserEditModal({
 }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [role, setRole] = useState<Role>('stack_member');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
@@ -26,6 +28,7 @@ export default function UserEditModal({
     if (!target) return;
     setName(target.name);
     setEmail(target.email);
+    setRole(target.role);
     setPassword('');
     setConfirm('');
     setError('');
@@ -33,7 +36,7 @@ export default function UserEditModal({
 
   if (!target) return null;
   const emailChanged = email.trim().toLowerCase() !== target.email;
-  const changed = name.trim() !== target.name || emailChanged || password.length > 0;
+  const changed = name.trim() !== target.name || emailChanged || role !== target.role || password.length > 0;
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -42,6 +45,7 @@ export default function UserEditModal({
     const body: Record<string, string> = {};
     if (name.trim() !== target.name) body.name = name.trim();
     if (emailChanged) body.email = email.trim();
+    if (role !== target.role) body.role = role;
     setBusy(true);
     setError('');
     try {
@@ -120,6 +124,13 @@ export default function UserEditModal({
             className="w-full"
             autoComplete="off"
           />
+        </Field>
+        <Field label="Role">
+          <Select value={role} onChange={(e) => setRole(e.target.value as Role)} className="w-full">
+            {(target.role === 'admin' ? [...ROLES, target.role] : ROLES).map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </Select>
         </Field>
         <Field label="New password (min 12, leave empty to keep)">
           <PasswordInput

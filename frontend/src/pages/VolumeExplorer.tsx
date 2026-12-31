@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, api, envUrl, errorMessage, fmtSize, uploadFile, type ApiErrorBody } from '../api';
-import { usePermissions } from '../auth';
 import { confirmDialog } from '../confirm';
 import { Button, Card, Input, MiniBtn, Modal, NotAdmin, PageHeader, Spinner, Textarea, toast } from '../ui';
 
@@ -49,7 +48,6 @@ function filesUrl(volume: string, suffix: string, params: Record<string, string 
 }
 
 export default function VolumeExplorer() {
-  const { canManage } = usePermissions();
   const { name: volume = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const dir = searchParams.get('path') ?? '';
@@ -57,6 +55,7 @@ export default function VolumeExplorer() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [denied, setDenied] = useState(false);
   const [busy, setBusy] = useState('');
   const [upload, setUpload] = useState<{ name: string; progress: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -74,16 +73,17 @@ export default function VolumeExplorer() {
     } catch (e) {
       setListing(null);
       setLoadError(errorMessage(e));
+      setDenied(e instanceof ApiError && e.status === 403);
     } finally {
       setLoading(false);
     }
   }, [volume, dir]);
 
   useEffect(() => {
-    if (canManage) void load();
-  }, [load, canManage]);
+    void load();
+  }, [load]);
 
-  if (!canManage) return <NotAdmin />;
+  if (denied) return <NotAdmin />;
 
   const entries = [...(listing?.entries ?? [])].sort(
     (a, b) => Number(b.type === 'dir') - Number(a.type === 'dir') || a.name.localeCompare(b.name)

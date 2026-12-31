@@ -1,13 +1,12 @@
 /**
  * The volume explorer: list, read, write, create, move and delete files inside a volume. A volume's files can
- * hold anything (secrets included), so even reading them needs the same role as backups and changes.
+ * hold anything (secrets included), so even reading them needs the same rights as backups and changes.
  */
 import type { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { driverFor } from '../environments/registry';
-import { requireGlobalManage } from '../auth/guard';
-import { activeVolumeUsers } from '../dockerclient/volumeArchive';
+import { volumeForFiles } from '../auth/access';
 import {
   cleanName,
   cleanPath,
@@ -62,16 +61,10 @@ async function explorerCall<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function target(req: FastifyRequest) {
-  const user = requireGlobalManage(req);
   const parsed = volumeParam.safeParse(req.params);
   if (!parsed.success) throw invalidInput('Invalid volume', parsed.error);
-  const driver = driverFor(req);
-  try {
-    await driver.docker().getVolume(parsed.data.name).inspect();
-  } catch {
-    throw notFound('Volume not found');
-  }
-  return { user, driver, volume: parsed.data.name };
+  const { user, activeUsers } = await volumeForFiles(req, parsed.data.name);
+  return { user, activeUsers, driver: driverFor(req), volume: parsed.data.name };
 }
 
 /** `a b/ü.txt` → a Content-Disposition header that works for any file name. */
@@ -82,12 +75,9 @@ function attachment(fileName: string): string {
 
 export default async function volumeFileRoutes(app: FastifyInstance) {
   app.get('/api/volumes/:name/files', async (req) => {
-    const { driver, volume } = await target(req);
+    const { driver, volume, activeUsers } = await target(req);
     const p = await explorerCall(async () => cleanPath(pathQuery.parse(req.query).path));
-    const [entries, users] = await Promise.all([
-      explorerCall(() => listDir(driver, volume, p)),
-      activeVolumeUsers(driver.docker(), volume)
-    ]);
+    const [entries, users] = await Promise.all([explorerCall(() => listDir(driver, volume, p)), activeUsers()]);
     return { path: p, entries, activeUsers: users };
   });
 

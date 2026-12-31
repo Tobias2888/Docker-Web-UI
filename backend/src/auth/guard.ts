@@ -20,28 +20,50 @@ export function requireAdmin(req: FastifyRequest): PublicUser {
   return u;
 }
 
+/** Roles that may change what is on every server: containers, images, volumes, networks and external stacks. */
+export const isGlobalManager = (u: Pick<PublicUser, 'role'>): boolean =>
+  u.role === 'admin' || u.role === 'global_maintainer' || u.role === 'global_operator';
+
 export function requireGlobalManage(req: FastifyRequest): PublicUser {
   const u = requireActiveUser(req);
-  if (u.role !== 'admin' && u.role !== 'global_operator') throw forbidden();
+  if (!isGlobalManager(u)) throw forbidden();
   return u;
 }
 
 export function requireGlobalRead(req: FastifyRequest): PublicUser {
   const u = requireActiveUser(req);
-  if (!['admin', 'global_operator', 'global_auditor'].includes(u.role)) throw forbidden();
+  if (!isGlobalManager(u) && u.role !== 'global_auditor') throw forbidden();
   return u;
 }
 
+const RANK: Record<GrantLevel, number> = { view: 1, deploy: 2, manage: 3, admin: 4 };
+
+/** Whether `level` is `need` or more: each level includes the ones below it. */
+export const hasLevel = (level: GrantLevel | null | undefined, need: GrantLevel): boolean =>
+  !!level && RANK[level] >= RANK[need];
+
+/** The level a global role has on every stack; null for stack members, whose level comes from their grants. */
+export function roleLevel(user: Pick<PublicUser, 'role'>): GrantLevel | null {
+  switch (user.role) {
+    case 'admin':
+    case 'global_maintainer':
+      return 'admin';
+    case 'global_operator':
+      return 'manage';
+    case 'global_auditor':
+      return 'view';
+    default:
+      return null;
+  }
+}
+
 export async function stackLevelForUser(user: PublicUser, stack: Stack): Promise<GrantLevel | null> {
-  if (user.role === 'admin' || user.role === 'global_operator') return 'manage';
-  if (user.role === 'global_auditor') return 'view';
-  return levelForUser(stack.id, user.id);
+  return roleLevel(user) ?? levelForUser(stack.id, user.id);
 }
 
 export async function requireStackLevel(user: PublicUser, stack: Stack, need: GrantLevel): Promise<GrantLevel> {
   const level = await stackLevelForUser(user, stack);
-  const rank: Record<GrantLevel, number> = { view: 1, deploy: 2, manage: 3 };
-  if (!level || rank[level] < rank[need]) throw forbidden('You do not have sufficient access to this stack');
+  if (!level || !hasLevel(level, need)) throw forbidden('You do not have sufficient access to this stack');
   return level;
 }
 

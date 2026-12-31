@@ -1,7 +1,7 @@
 import { query, queryOne } from '../pool';
 import { conflict, notFound } from '../../lib/errors';
 
-export type Role = 'admin' | 'global_operator' | 'global_auditor' | 'stack_member';
+export type Role = 'admin' | 'global_maintainer' | 'global_operator' | 'global_auditor' | 'stack_member';
 
 export interface User {
   id: number;
